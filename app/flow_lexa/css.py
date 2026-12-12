@@ -224,19 +224,10 @@ def _css_oscuro(p=px, radio=RADIO_VENTANA):
     color: #ff7a87;
 }}
 {o} box.chip-meta,
-{o} box.tarjeta-ayuda-voz,
 {o} box.evento-cal-celda,
 {o} label.kbd,
 {o} .kbd {{
     background: rgba(255, 255, 255, 0.10);
-}}
-{o} box.tarjeta-ayuda-voz {{
-    background-color: rgba(12, 13, 15, 0.95);
-    background-image: linear-gradient(180deg, rgba(22, 24, 26, 0.96) 0%,
-                                      rgba(6, 7, 8, 0.94) 100%);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07),
-                0 0 0 1px rgba(255, 255, 255, 0.06),
-                0 12px 28px rgba(0, 0, 0, 0.45);
 }}
 {o} label.tecla-f12, {o} .tecla-f12 {{
     background: rgba(255, 255, 255, 0.12);
@@ -731,9 +722,6 @@ box.segmento button.chip.activo {{
     font-weight: 400;
     box-shadow: 0 1px 2px rgba(15, 42, 30, 0.16), 0 6px 14px rgba(15, 42, 30, 0.12);
 }}
-box.fila-chips.segmento button.chip {{
-    padding: {p(8)}px {p(10)}px;
-}}
 label.titulo-tarea {{
     font-size: {p(17)}px;
     font-weight: 500;
@@ -795,12 +783,12 @@ box.entra-bloque-b, flowbox.entra-bloque-b {{
     animation: bloque-entra-b 250ms ease-out both;
 }}
 box.tarjeta, box.tarjeta-kpi, box.heroe-lexa, box.tarjeta-hist,
-box.tarjeta-ayuda-voz, box.tarea-card {{
+box.tarea-card {{
     transition: transform 240ms {curva}, box-shadow 240ms ease-out,
                 background-color 200ms ease-out, opacity 200ms ease-out;
 }}
 box.tarjeta:hover, box.tarjeta-kpi:hover, box.heroe-lexa:hover,
-box.tarjeta-hist:hover, box.tarjeta-ayuda-voz:hover, box.tarea-card:hover {{
+box.tarjeta-hist:hover, box.tarea-card:hover {{
     transform: translateY(-2px);
 }}
 button.boton-vidrio,
@@ -1652,16 +1640,6 @@ box.detalle-notas {{
     background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.70) 0%,
                                       rgba(255, 255, 255, 0.48) 100%);
 }}
-box.tarjeta-ayuda-voz {{
-    background-color: rgba(255, 255, 255, 0.55);
-    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%,
-                                      rgba(248, 249, 251, 0.50) 100%);
-    border-radius: {RADIO_TARJETA}px;
-    padding: {p(12)}px {p(14)}px;
-    min-height: {p(48)}px;
-    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.65),
-                0 0 0 1px rgba(16, 18, 27, 0.08);
-}}
 label.tecla-f12, .tecla-f12 {{
     background: rgba(16, 18, 27, 0.08);
     color: #1d1d1f;
@@ -2454,9 +2432,6 @@ button.chip.activo {{
     background: #1d1d1f;
     color: #ffffff;
 }}
-box.fila-chips {{
-    padding: {p(4)}px 0 {p(2)}px;
-}}
 expander.mas-opciones {{
     min-height: {p(40)}px;
     margin-top: {p(6)}px;
@@ -2704,7 +2679,7 @@ window.flow-lexa box.indicador-nav {{
 }}
 window.flow-lexa box.tarjeta, window.flow-lexa box.tarjeta-kpi,
 window.flow-lexa box.heroe-lexa, window.flow-lexa box.tarjeta-hist,
-window.flow-lexa box.tarjeta-ayuda-voz, window.flow-lexa box.tarea-card {{
+window.flow-lexa box.tarea-card {{
     background-color: rgba(255, 255, 255, 0.92);
     background-image: none;
     box-shadow: 0 1px 2px rgba(16, 18, 27, 0.10);
@@ -2722,7 +2697,7 @@ window.flow-lexa.tema-oscuro box.lado label.meta {{
 window.flow-lexa.tema-oscuro box.indicador-nav,
 window.flow-lexa.tema-oscuro box.tarjeta, window.flow-lexa.tema-oscuro box.tarjeta-kpi,
 window.flow-lexa.tema-oscuro box.heroe-lexa, window.flow-lexa.tema-oscuro box.tarjeta-hist,
-window.flow-lexa.tema-oscuro box.tarjeta-ayuda-voz, window.flow-lexa.tema-oscuro box.tarea-card {{
+window.flow-lexa.tema-oscuro box.tarea-card {{
     background-color: rgba(18, 19, 22, 0.92);
     background-image: none;
     box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.06);

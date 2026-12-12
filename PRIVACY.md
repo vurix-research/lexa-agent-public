@@ -19,6 +19,7 @@ Lexa Agent is designed to keep personal data on your machine. This page lists wh
 | Cloud speech-to-text | Groq (optional) | Audio for Whisper | When hyprwhspr uses the REST backend for dictation, and, if you added a Groq key, in talk mode and for phrases starting with "Lexa" while the bubble is open |
 | Calendar | Google Calendar | Event titles/times via OAuth | When you connect Calendar |
 | Update check | GitHub (`raw.githubusercontent.com`) | A plain HTTPS request for the `VERSION` file (your IP, no personal data) | A few seconds after Lexa opens and at most once every 24 hours; on by default, turn it off in Settings → General. Nothing is downloaded until you tap "Update" |
+| Install and first-use downloads | GitHub Releases, PyPI, Hugging Face (local speech model), hyprwhspr.com (dictation installer) | Plain HTTPS downloads (your IP, no personal data) | While installing or updating, and the first time you use local transcription (the model is downloaded once) |
 
 Local scripts handle everyday commands with **0 tokens**. The AI provider you choose is a fallback for phrases the local match does not cover, and for cleanup/summaries you request. Lexa has no built-in provider and never picks one for you.
 

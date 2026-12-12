@@ -205,9 +205,11 @@ def registrar(
     if estimado:
         fila["precio_estimado"] = True  # modelo sin precio: se cobró al más caro para no burlar el tope
     path = Path(uso_path) if uso_path else config.uso_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.parent.is_dir():
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)  # gasto = dato privado
     rotar_uso(path, ts[:7])
-    with open(path, "a", encoding="utf-8") as f:
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)  # nace 600, sin ventana
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
         f.write(json.dumps(fila, ensure_ascii=False) + "\n")
     try:
         os.chmod(path, 0o600)
@@ -223,7 +225,7 @@ def rotar_uso(path: Path, mes: str, max_bytes: int | None = None) -> bool:
     try:
         if tope <= 0 or path.stat().st_size <= tope:
             return False
-        lineas = path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+        lineas = [ln + "\n" for ln in path.read_text(encoding="utf-8", errors="replace").split("\n") if ln]  # no splitlines: U+2028 parte filas
     except OSError:
         return False
     viejas, quedan = [], []

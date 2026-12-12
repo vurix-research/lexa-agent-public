@@ -12,7 +12,7 @@ set -u
 # Language: English unless the system (or LEXA_IDIOMA) is Spanish. L "español" "English" prints the right one.
 case "${LEXA_IDIOMA:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}" in es*|ES*) EN=0 ;; *) EN=1 ;; esac
 L() { if [ "$EN" -eq 1 ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
-FUENTE_TAR="${LEXA_FUENTE_TAR:-https://github.com/vurix-research/lexa-agent-public/archive/refs/heads/main.tar.gz}"
+FUENTE_TAR="${LEXA_FUENTE_TAR:-https://github.com/vurix-research/lexa-agent-public/releases/latest/download/lexa.tar.gz}"
 HW_INSTALL="${LEXA_HW_INSTALL:-https://hyprwhspr.com/install.sh}"
 # yay-bin del AUR fijado a un commit revisado (solo se usa en Arch sin yay ni paru en los repos)
 YAY_BIN_COMMIT="a2812a593d4017a657bbedf98761db78072b5e4c"
@@ -300,14 +300,37 @@ dictado_arch() {
   esac
 }
 
+# Firma: gpg con un GNUPGHOME temporal que solo tiene la clave pública de Lexa (huella fija de packaging/lexa-firma.asc).
+HUELLA_FIRMA=62B776C648B78D4FD892C2A25B6505C18F40D566
+verificar_firma() {  # verificar_firma TAR ASC CLAVE TMP: 0 si la firma es de la huella de Lexa
+  command -v gpg >/dev/null 2>&1 || { echo "[instalar-lexa] falta gpg: no puedo verificar la descarga" >>"$LOG"; return 1; }
+  mkdir -m 700 "$4/gnupg"
+  gpg --homedir "$4/gnupg" --batch --no-tty --no-autostart --quiet --import "$3" >>"$LOG" 2>&1 || true   # manda la verificación
+  gpg --homedir "$4/gnupg" --batch --no-tty --no-autostart --status-fd 1 --verify "$2" "$1" 2>>"$LOG" \
+    | awk -v h="$HUELLA_FIRMA" '$1=="[GNUPG:]" && $2=="VALIDSIG" && ($3==h || $NF==h) {ok=1} END {exit !ok}'
+}
+
+# Rechaza el tar con rutas absolutas, ".." o enlaces que salen de la carpeta.
+tar_seguro() {  # tar_seguro TAR
+  tar tzf "$1" | awk '/^\// || /(^|\/)\.\.(\/|$)/ {bad=1} END {exit bad}' || return 1
+  tar tvzf "$1" | awk '{t=""} /^l/ {n=split($0, a, " -> "); t=a[n]} /^h/ {n=split($0, a, " link to "); t=a[n]}
+    t ~ /^\// || t ~ /(^|\/)\.\.(\/|$)/ {bad=1} END {exit bad}'
+}
+
 trabajo() {
   set -o pipefail
   echo "# $(L "Bajando Lexa…" "Downloading Lexa…")"; echo 5
   tmp="$(mktemp -d)"
-  if ! curl -fsSL "$FUENTE_TAR" -o "$tmp/lexa.tar.gz" >>"$LOG" 2>&1; then
+  CLAVE_URL="${LEXA_CLAVE_FIRMA_URL:-https://vurix-research.github.io/lexa-agent-public/lexa-firma.asc}"
+  if ! { curl -fsSL "$FUENTE_TAR" -o "$tmp/lexa.tar.gz" && curl -fsSL "$FUENTE_TAR.asc" -o "$tmp/lexa.tar.gz.asc" \
+         && curl -fsSL "$CLAVE_URL" -o "$tmp/lexa-firma.asc"; } >>"$LOG" 2>&1; then
     echo "# ERROR:descarga"; return 10
   fi
-  mkdir -p "$tmp/x" && tar xzf "$tmp/lexa.tar.gz" -C "$tmp/x" >>"$LOG" 2>&1 || { echo "# ERROR:descarga"; return 10; }
+  if ! verificar_firma "$tmp/lexa.tar.gz" "$tmp/lexa.tar.gz.asc" "$tmp/lexa-firma.asc" "$tmp" >>"$LOG" 2>&1; then
+    echo "# ERROR:descarga"; return 10   # la firma no es de Lexa (o no hay gpg): no se instala
+  fi
+  tar_seguro "$tmp/lexa.tar.gz" >>"$LOG" 2>&1 || { echo "# ERROR:descarga"; return 10; }
+  mkdir -p "$tmp/x" && tar xzf "$tmp/lexa.tar.gz" -C "$tmp/x" --no-same-owner >>"$LOG" 2>&1 || { echo "# ERROR:descarga"; return 10; }
   raiz="$(dirname "$(find "$tmp/x" -maxdepth 2 -name install.sh -print -quit)")"
   [ -f "$raiz/install.sh" ] || { echo "# ERROR:descarga"; return 10; }
   rm -rf "$FUENTE.nueva" && mv "$raiz" "$FUENTE.nueva" && rm -rf "$FUENTE.vieja"

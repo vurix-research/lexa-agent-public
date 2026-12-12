@@ -1,11 +1,14 @@
 """Tareas unificadas: propias + de llamadas. SQLite + papelera + recurrencia."""
 import datetime
+import logging
 import os
 
 from flow_lexa.paths import hoy as fecha_hoy
 from flow_lexa.store import conectar
 from flow_lexa import textos as tx
 from flow_lexa.util import con_zona
+
+_log = logging.getLogger(__name__)
 
 PRIORIDADES = ("p1", "p2", "p3")
 PRIO_ALIAS = {
@@ -523,13 +526,16 @@ def marcar(uid, hecha, path=None, ahora=None, serie="esta"):
     if d is None:
         return False
     with conectar(path) as conn:
+        # Al marcar hecha solo cambia si seguía pendiente: así un segundo "hecha" no clona de nuevo.
         cur = conn.execute(
-            "UPDATE tareas SET hecha = ?, hecha_en = ? WHERE id = ?",
+            "UPDATE tareas SET hecha = ?, hecha_en = ? WHERE id = ?"
+            + (" AND hecha = 0" if hecha else ""),
             (hecha, _ahora(ahora).isoformat(timespec="seconds") if hecha else "", int(tid)),
         )
         conn.commit()
-        ok = cur.rowcount > 0
-    if ok and hecha:
+        cambio = cur.rowcount > 0
+        ok = cambio or bool(hecha)  # ya estaba hecha: sigue siendo éxito, pero sin efectos
+    if cambio and hecha:
         try:
             from flow_lexa import recordatorios
             recordatorios.completar_de_tarea(tid, path=path, ahora=ahora)
@@ -539,7 +545,7 @@ def marcar(uid, hecha, path=None, ahora=None, serie="esta"):
             try:
                 _clonar_siguiente(d, _ahora(ahora), path)
             except Exception:
-                pass
+                _log.exception("no se pudo crear la siguiente tarea recurrente de %s", tid)
     return ok
 
 

@@ -24,11 +24,27 @@ def leer():
         config, gasto = _lexa_bot()
         return {"gastado": float(gasto.gasto_mes()), "presupuesto": float(config.presupuesto_usd())}
     except Exception:
+        # App instalada sin service/: gasto propio de la app y tope guardado en el .env de voz.
         try:
-            tope = float(os.environ.get("LEXA_BOT_BUDGET_USD") or DEFECTO_USD)
-        except ValueError:
-            tope = DEFECTO_USD
-        return {"gastado": 0.0, "presupuesto": tope}
+            from flow_lexa import gasto as _g
+            gastado = float(_g.leer_gasto_mes().get("usd_mes") or 0.0)
+        except Exception:
+            gastado = 0.0
+        return {"gastado": gastado, "presupuesto": _tope_fallback()}
+
+
+def _tope_fallback():
+    crudo = os.environ.get("LEXA_BOT_BUDGET_USD")
+    if not (crudo or "").strip():
+        try:
+            crudo = claves._parse_env(voz_env_path()).get("LEXA_BOT_BUDGET_USD")
+        except Exception:
+            crudo = None
+    try:
+        v = float(str(crudo).strip().replace(",", "."))
+    except (TypeError, ValueError):
+        return DEFECTO_USD
+    return v if v > 0 and v != float("inf") else DEFECTO_USD
 
 
 def guardar(texto):

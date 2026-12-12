@@ -97,7 +97,7 @@ def _migrar_legacy_si_hace_falta():
         # log JSONL y archivos gasto-*-AAAA-MM-DD
         logp = legacy.with_name(legacy.name + ".log")
         try:
-            for line in logp.read_text(encoding="utf-8", errors="replace").splitlines():
+            for line in logp.read_text(encoding="utf-8", errors="replace").split("\n"):
                 line = line.strip()
                 if not line:
                     continue
@@ -120,8 +120,9 @@ def _migrar_legacy_si_hace_falta():
         except OSError:
             pass
 
-        uso.parent.mkdir(parents=True, exist_ok=True)
-        with open(uso, "a", encoding="utf-8") as fh:
+        uso.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(uso, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
             for d in filas:
                 fecha = str(d.get("fecha") or "")[:10]
                 try:

@@ -41,6 +41,62 @@ import threading
 import time
 import urllib.parse
 
+# --- idioma de la interfaz (mismo origen que la app: FLOW_LEXA_IDIOMA > ajuste 'idioma' en
+# flow-lexa.db > locale). Sin la app o sin base, cae en español. ---
+_EN_UI = {
+    "Te escucho": "Listening",
+    "Pensando": "Thinking",
+    "Hablando": "Speaking",
+    "Cerrar": "Close",
+    "Listo": "Done",
+    "Cerrar esfera": "Close orb",
+    "Decí «Lexa» y lo que necesites": "Say “Lexa” and what you need",
+}
+_IDIOMA_CACHE = [0.0, "es"]
+
+
+def _idioma_ui():
+    import time as _time
+    ahora = _time.monotonic()
+    if _IDIOMA_CACHE[0] and ahora - _IDIOMA_CACHE[0] < 10:
+        return _IDIOMA_CACHE[1]
+    idioma = ""
+    try:
+        v = (os.environ.get("FLOW_LEXA_IDIOMA") or "").strip().lower()[:2]
+        if v in ("es", "en"):
+            idioma = v
+        else:
+            datos = os.environ.get("FLOW_LEXA_DATA_DIR") or os.path.join(
+                os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "flow-lexa")
+            ruta = os.path.join(datos, "flow-lexa.db")
+            if os.path.exists(ruta):
+                import sqlite3
+                con = sqlite3.connect("file:" + ruta + "?mode=ro", uri=True, timeout=0.2)
+                try:
+                    fila = con.execute("SELECT valor FROM ajustes WHERE clave = 'idioma'").fetchone()
+                finally:
+                    con.close()
+                v = str(fila[0] if fila else "").strip().lower()[:2]
+                if v in ("es", "en"):
+                    idioma = v
+            if not idioma:
+                for var in ("LC_ALL", "LC_MESSAGES", "LANG"):
+                    lv = os.environ.get(var, "").strip()
+                    if lv and lv not in ("C", "POSIX"):
+                        idioma = "es" if lv.lower().startswith("es") else "en"
+                        break
+    except Exception:
+        idioma = ""
+    _IDIOMA_CACHE[0] = ahora
+    _IDIOMA_CACHE[1] = idioma or "es"
+    return _IDIOMA_CACHE[1]
+
+
+def _t(es):
+    """Texto fijo en el idioma de la app (español si no se sabe)."""
+    return _EN_UI.get(es, es) if _idioma_ui() == "en" else es
+
+
 USO = """uso: voz-tarjeta aviso TITULO [SUBTITULO] [--segundos N] [--id aviso]
        voz-tarjeta respuesta TEXTO [--titulo Lexa] [--consulta Q] [--fuentes a.com,b.org] [--segundos N] [--centro] [--id NOMBRE]
        voz-tarjeta confirmar PREGUNTA [DETALLE] [--segundos N] [--cerca X,Y] [--si Tocar] [--no No] [--id NOMBRE]
@@ -1289,7 +1345,7 @@ def armar_respuesta(Gtk, cairo, d):
     hueco.set_hexpand(True)
     cabeza.append(hueco)
     x = boton(Gtk, "×", "boton-vidrio cerrar", lambda: cerrar(0))
-    x.set_tooltip_text("Cerrar")
+    x.set_tooltip_text(_t("Cerrar"))
     for child in (x.get_child(),):
         if child is not None:
             child.add_css_class("cerrar-x")
@@ -1363,7 +1419,7 @@ def armar_mirar(Gtk, Gdk, GLib, cairo, d):
     hueco.set_hexpand(True)
     cabeza.append(hueco)
     x = boton(Gtk, "×", "boton-vidrio cerrar", lambda: cerrar(0))
-    x.set_tooltip_text("Cerrar")
+    x.set_tooltip_text(_t("Cerrar"))
     if x.get_child() is not None:
         x.get_child().add_css_class("cerrar-x")
     cabeza.append(x)
@@ -1411,7 +1467,7 @@ def armar_mirar(Gtk, Gdk, GLib, cairo, d):
 
     pt.set_draw_func(puntos)
     pens.append(pt)
-    pens.append(etiqueta(Gtk, "Pensando", "m-estado", wrap=False))
+    pens.append(etiqueta(Gtk, _t("Pensando"), "m-estado", wrap=False))
     card.append(pens)
 
     def latido():
@@ -1571,7 +1627,7 @@ def armar_centro(Gtk, cairo, d):
     hueco = Gtk.Box()
     hueco.set_hexpand(True)
     pie.append(hueco)
-    pie.append(boton(Gtk, "Listo", "boton-principal boton-alto", lambda: cerrar(0)))
+    pie.append(boton(Gtk, _t("Listo"), "boton-principal boton-alto", lambda: cerrar(0)))
     card.append(pie)
     return card, ANCHO_CENTRO
 
@@ -1612,7 +1668,7 @@ def armar_confirmar(Gtk, cairo, d):
 
 def actualizar_ui_charla(ui):
     st = ui["st"]
-    ui["estado"].set_text(TEXTOS_ESTADO.get(st.get("estado") or "escuchando", "Te escucho"))
+    ui["estado"].set_text(_t(TEXTOS_ESTADO.get(st.get("estado") or "escuchando", "Te escucho")))
     yo = (st.get("yo") or "").strip()
     ui["yo"].set_text(st.get("yo") or "")
     ui["yo"].set_visible(bool(yo))
@@ -1651,7 +1707,7 @@ def armar_charla(Gtk, cairo, GLib, st):
     xbox.set_size_request(24, 24)
     xbox.set_halign(Gtk.Align.CENTER)
     xbox.set_valign(Gtk.Align.CENTER)
-    xbox.set_tooltip_text("Cerrar")
+    xbox.set_tooltip_text(_t("Cerrar"))
     try:
         xbox.set_focusable(False)
         x.set_focusable(False)
@@ -1666,7 +1722,7 @@ def armar_charla(Gtk, cairo, GLib, st):
     orb_box.append(esfera_charla(Gtk, cairo, GLib, st))
     card.append(orb_box)
 
-    lab_est = etiqueta(Gtk, TEXTOS_ESTADO.get(st.get("estado") or "escuchando", "Te escucho"),
+    lab_est = etiqueta(Gtk, _t(TEXTOS_ESTADO.get(st.get("estado") or "escuchando", "Te escucho")),
                        "estado-charla", wrap=False)
     lab_est.set_xalign(0.5)
     lab_est.set_halign(Gtk.Align.CENTER)

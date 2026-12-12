@@ -962,8 +962,8 @@ def clic(que):
         return 1
     etiqueta = " ".join(str(d.get("etiqueta") or que).split())[:60] or que
     riesgo = str(d.get("riesgo") or "").lower()
-    if riesgo not in RIESGOS and RE_RIESGO.search(f"{etiqueta} {que}"):
-        riesgo = "dudoso"
+    if riesgo not in RIESGOS and (RE_RIESGO.search(f"{etiqueta} {que}") or not etiqueta_coincide(etiqueta, que)):
+        riesgo = "dudoso"  # el modelo que lee la pantalla no decide solo: si la etiqueta no es lo pedido, se confirma
     # Primero el cursor se apoya en el botón, así se ve dónde va a tocar.
     if accion(["hyprctl", "dispatch", f"hl.dsp.cursor.move({{ x = {xy[0]}, y = {xy[1]} }})"]) != 0:
         avisar("No pude mover el mouse.")
@@ -984,6 +984,24 @@ def clic(que):
     avisar(f"Toqué «{etiqueta}».")
     hablar(f"Listo, toqué {etiqueta}.")
     return 0
+
+
+def _palabras(texto):
+    import unicodedata
+    t = unicodedata.normalize("NFKD", str(texto or "").lower())
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return re.findall(r"[a-z0-9]+", t)
+
+
+def etiqueta_coincide(etiqueta, pedido):
+    """True si la etiqueta devuelta por el modelo se parece a lo que pidió el usuario (comparten una palabra de 3+ letras
+    o una contiene a la otra). Si no, el clic pide confirmación."""
+    a, b = _palabras(etiqueta), _palabras(pedido)
+    if not a or not b:
+        return False
+    if " ".join(a) in " ".join(b) or " ".join(b) in " ".join(a):
+        return True
+    return any(len(w) >= 3 and w in set(b) for w in a)
 
 
 def ventana_foco():

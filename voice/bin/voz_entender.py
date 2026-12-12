@@ -37,6 +37,8 @@ def cortesia_local(frase):
 
 def _haiku(system, texto, max_tokens, timeout):
     import voz_llm
+    if not voz_llm.permitir("entender"):  # tope mensual: falla cerrado; los llamadores ya tienen su fallback
+        raise RuntimeError("tope de gasto")
     r = voz_llm.consultar_texto(
         system, texto, modelo=voz_llm.modelo_rapido(), max_tokens=max_tokens,
         sin_pensar=True, timeout=timeout,

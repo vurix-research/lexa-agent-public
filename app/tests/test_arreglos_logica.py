@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from tests.test_fase1 import entorno_falso  # noqa: E402
 from tests.test_fase2 import _entorno  # noqa: E402
-from tests.test_actualizar import _entorno as _entorno_act  # noqa: E402
+from tests.test_actualizar import _entorno as _entorno_act, _firmar  # noqa: E402
 
 
 def _modo(p):
@@ -229,6 +229,7 @@ def test_actualizar_texto_honesto_esquemas_y_timeout_mata_el_grupo():
                 ti = tarfile.TarInfo(rel)
                 ti.size, ti.mode = len(b), modo
                 tf.addfile(ti, io.BytesIO(b))
+        _firmar(ruta)  # el updater exige la firma (.asc) del tar
         os.environ["LEXA_FUENTE_TAR"] = ruta.as_uri()
         ok, msg = actualizar.actualizar(inicio=inicio, timeout_instalar=2)
         assert not ok and msg == actualizar.ERR_INSTALAR

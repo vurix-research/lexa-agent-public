@@ -15,6 +15,62 @@ import time
 
 import cairo
 
+# --- idioma de la interfaz (mismo origen que la app: FLOW_LEXA_IDIOMA > ajuste 'idioma' en
+# flow-lexa.db > locale). Sin la app o sin base, cae en español. ---
+_EN_UI = {
+    "Te escucho": "Listening",
+    "Pensando": "Thinking",
+    "Hablando": "Speaking",
+    "Cerrar": "Close",
+    "Listo": "Done",
+    "Cerrar esfera": "Close orb",
+    "Decí «Lexa» y lo que necesites": "Say “Lexa” and what you need",
+}
+_IDIOMA_CACHE = [0.0, "es"]
+
+
+def _idioma_ui():
+    import time as _time
+    ahora = _time.monotonic()
+    if _IDIOMA_CACHE[0] and ahora - _IDIOMA_CACHE[0] < 10:
+        return _IDIOMA_CACHE[1]
+    idioma = ""
+    try:
+        v = (os.environ.get("FLOW_LEXA_IDIOMA") or "").strip().lower()[:2]
+        if v in ("es", "en"):
+            idioma = v
+        else:
+            datos = os.environ.get("FLOW_LEXA_DATA_DIR") or os.path.join(
+                os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "flow-lexa")
+            ruta = os.path.join(datos, "flow-lexa.db")
+            if os.path.exists(ruta):
+                import sqlite3
+                con = sqlite3.connect("file:" + ruta + "?mode=ro", uri=True, timeout=0.2)
+                try:
+                    fila = con.execute("SELECT valor FROM ajustes WHERE clave = 'idioma'").fetchone()
+                finally:
+                    con.close()
+                v = str(fila[0] if fila else "").strip().lower()[:2]
+                if v in ("es", "en"):
+                    idioma = v
+            if not idioma:
+                for var in ("LC_ALL", "LC_MESSAGES", "LANG"):
+                    lv = os.environ.get(var, "").strip()
+                    if lv and lv not in ("C", "POSIX"):
+                        idioma = "es" if lv.lower().startswith("es") else "en"
+                        break
+    except Exception:
+        idioma = ""
+    _IDIOMA_CACHE[0] = ahora
+    _IDIOMA_CACHE[1] = idioma or "es"
+    return _IDIOMA_CACHE[1]
+
+
+def _t(es):
+    """Texto fijo en el idioma de la app (español si no se sabe)."""
+    return _EN_UI.get(es, es) if _idioma_ui() == "en" else es
+
+
 try:
     import gi
 
@@ -749,11 +805,11 @@ def dibujar_cinta(cr, datos, ancho, alto, t, progreso):
         _barras_voz(cr, 0, cy - 15, w, 30, nivel, t, n=max(8, int(w // 9)))
     elif est == "pensando":
         _spinner(cr, 0, cy, t)
-        _texto_centrado(cr, "Pensando", 28, cy, 16, TXT, 500)
+        _texto_centrado(cr, _t("Pensando"), 28, cy, 16, TXT, 500)
     elif est == "hablando":
         _karaoke(cr, w, cy, datos, t)
     else:
-        _texto_centrado(cr, "Decí «Lexa» y lo que necesites", 0, cy, 15.5, TXT3)
+        _texto_centrado(cr, _t("Decí «Lexa» y lo que necesites"), 0, cy, 15.5, TXT3)
     cr.restore()
     if datos.get("oido_on", True):         # sin oído prendido (una orden por F12) no hay hora ni botón de apagado
         hora_fin = g["hora_fin"]

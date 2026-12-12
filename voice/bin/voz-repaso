@@ -90,6 +90,8 @@ def ordenes_nuevas(desde):
 
 def preguntar(ordenes, fijos, aprendidas):
     import voz_llm
+    if not voz_llm.permitir("repaso"):  # tope mensual: no se llama a la IA (falla cerrado)
+        return None
     lista = "\n".join(
         f"{f} -> {' + '.join(e for e, _ in pares)}" for f, pares in aprendidas
         if not ap.es_trabajo(f) and not _PRIVADO.search(f)
@@ -150,6 +152,9 @@ def repasar(simular=False):
     fijos, _ = ap.cargar_comandos(ap.COMANDOS)
     aprendidas = v.cargar_aprendidas(APRENDIDAS)
     d = preguntar(ordenes, fijos, aprendidas)
+    if d is None:
+        print("Tope de gasto mensual de IA: no se repasa (el estado queda igual para la próxima).")
+        return 1
     corr, texto = filtrar_correcciones(d.get("correcciones"), ordenes, fijos)
     corr = corr[:MAX_CAMBIOS]
     malas = filtrar_aprendidas(d.get("aprendidas_malas"), aprendidas)[:MAX_CAMBIOS - len(corr)]
@@ -164,7 +169,9 @@ def repasar(simular=False):
             actual = ap.sumar(actual, c["mala"], c["buena"], ap.contenido_otros())
         ap.guardar(actual, len(corr))
     if malas:
-        shutil.copy2(APRENDIDAS, ap.siguiente_backup(APRENDIDAS))
+        _bak = ap.siguiente_backup(APRENDIDAS)
+        shutil.copy2(APRENDIDAS, _bak)
+        os.chmod(_bak, 0o600)
         fuera = {m["frase"] for m in malas}
         v.guardar_aprendidas([a for a in aprendidas if a[0] not in fuera], APRENDIDAS)
     filas = leer_registro()

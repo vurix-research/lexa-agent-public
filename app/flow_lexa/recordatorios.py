@@ -10,6 +10,7 @@ from pathlib import Path
 
 from flow_lexa.paths import data_dir, es_test, exigir_escritura_ok, runtime_dir
 from flow_lexa.store import conectar
+from flow_lexa.util import con_zona
 
 INTERVALO_S = 20
 POSPONER_MIN = 10
@@ -93,7 +94,7 @@ def crear(texto, cuando, origen="app", tarea_id=None, path=None, ahora_dt=None):
         except ValueError:
             raise ValueError("fecha inválida")
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=ahora(ahora_dt).tzinfo)
+            dt = con_zona(dt, ahora(ahora_dt).tzinfo)
     with conectar(path) as conn:
         cur = conn.execute(
             "INSERT INTO recordatorios "
@@ -201,8 +202,23 @@ def frase_perdidos(n):
     return f"perdiste {n} recordatorios"
 
 
-def tomar_vencidos(path=None, ahora_dt=None):
-    """Marca disparado de forma atómica. Evita doble aviso entre GUI y background."""
+def reclamar(rid, path=None, ahora_dt=None):
+    """Marca UN recordatorio como disparado, atómico. True si lo ganó este proceso."""
+    t = ahora(ahora_dt)
+    with conectar(path) as conn:
+        cur = conn.execute(
+            "UPDATE recordatorios SET estado = 'disparado', disparado_en = ? "
+            "WHERE id = ? AND estado IN ('pendiente', 'pospuesto')",
+            (t.isoformat(), rid),
+        )
+        conn.commit()
+        return bool(cur.rowcount)
+
+
+def tomar_vencidos(path=None, ahora_dt=None, reclamar_ya=True):
+    """Marca disparado de forma atómica. Evita doble aviso entre GUI y background.
+
+    reclamar_ya=False solo lista los vencidos; quien llama los reclama uno a uno con reclamar()."""
     t = ahora(ahora_dt)
     with conectar(path) as conn:
         rows = conn.execute(
@@ -212,6 +228,9 @@ def tomar_vencidos(path=None, ahora_dt=None):
             (t.isoformat(),),
         ).fetchall()
         out = []
+        if not reclamar_ya:
+            conn.rollback()
+            return [dict(r) for r in rows]
         for r in rows:
             cur = conn.execute(
                 "UPDATE recordatorios SET estado = 'disparado', disparado_en = ? "
@@ -362,7 +381,10 @@ def tick(path=None, ahora_dt=None):
     hechos = []
     from flow_lexa import ajustes
     auto = ajustes.avisos_automaticos(path=path)     # apagado: nada sale solo, ni recordatorios ni avisos de eventos ni resumen
-    for it in (tomar_vencidos(path=path, ahora_dt=ahora_dt) if auto else []):
+    for it in (tomar_vencidos(path=path, ahora_dt=ahora_dt, reclamar_ya=False) if auto else []):
+        # Se reclama justo antes de mostrarlo: si la sesión se apaga mientras uno espera, el resto sigue pendiente.
+        if not reclamar(it["id"], path=path, ahora_dt=ahora_dt):
+            continue
         acc = avisar(it.get("texto") or "Recordatorio", rid=it["id"], path=path, ahora_dt=ahora_dt)
         if acc == "listo":
             completar(it["id"], path=path)
@@ -498,9 +520,10 @@ def parsear_a(bruto, ahora_dt=None):
         raise ValueError("hora inválida")
     if not (0 <= h <= 23 and 0 <= mi <= 59):
         raise ValueError("hora inválida")
-    cand = t.replace(hour=h, minute=mi, second=0, microsecond=0)
+    base = t.replace(hour=h, minute=mi, second=0, microsecond=0, tzinfo=None)
+    cand = con_zona(base, t.tzinfo)
     if cand <= t:
-        cand = cand + datetime.timedelta(days=1)
+        cand = con_zona(base + datetime.timedelta(days=1), t.tzinfo)
     return cand
 
 
@@ -513,7 +536,7 @@ def parsear_el(bruto, ahora_dt=None):
         except ValueError:
             raise ValueError("fecha inválida")
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=tz)
+            dt = con_zona(dt, tz)
         return dt
     partes = s.split(" ", 1)
     try:
@@ -526,7 +549,7 @@ def parsear_el(bruto, ahora_dt=None):
         hp = hora.split(":")
         h = int(hp[0])
         mi = int(hp[1]) if len(hp) > 1 else 0
-    return datetime.datetime(d.year, d.month, d.day, h, mi, tzinfo=tz)
+    return con_zona(datetime.datetime(d.year, d.month, d.day, h, mi), tz)
 
 
 def parsear_cli(argv, ahora_dt=None):

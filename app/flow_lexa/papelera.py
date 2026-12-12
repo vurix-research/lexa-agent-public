@@ -329,7 +329,7 @@ def tirar_llamada(lid, path=None, ahora=None):
             return None
         d = dict(row)
         tareas = [dict(t) for t in conn.execute(
-            "SELECT id, texto, hecha, orden, responsable FROM tareas_llamada "
+            "SELECT id, texto, hecha, orden, responsable, hecha_en FROM tareas_llamada "
             "WHERE llamada_id = ? ORDER BY orden, id",
             (lid,),
         ).fetchall()]
@@ -451,6 +451,7 @@ def tirar_tarea(tid, path=None, ahora=None):
             "rrule_texto": d.get("rrule_texto") or "",
             "recordar_en": d.get("recordar_en") or "",
             "recordar_min": d.get("recordar_min"),
+            "hecha_en": d.get("hecha_en") or "",
         },
         path=path, ahora=ahora,
     )
@@ -496,7 +497,7 @@ def _restaurar_tarea(item, path):
     cols = (
         "texto", "hecha", "vencimiento", "prioridad", "responsable", "creada",
         "orden", "calendar_event_id", "notas", "proyecto_id", "rrule",
-        "rrule_texto", "recordar_en", "recordar_min",
+        "rrule_texto", "recordar_en", "recordar_min", "hecha_en",
     )
     vals = (
         texto, int(bool(p.get("hecha"))), p.get("vencimiento") or None,
@@ -505,6 +506,7 @@ def _restaurar_tarea(item, path):
         p.get("calendar_event_id") or "", p.get("notas") or "",
         p.get("proyecto_id"), p.get("rrule") or "", p.get("rrule_texto") or "",
         p.get("recordar_en") or None, p.get("recordar_min"),
+        p.get("hecha_en") or "",
     )
     with conectar(path) as conn:
         try:
@@ -573,7 +575,7 @@ def _restaurar_llamada(item, path):
             pass
     cols = (
         "id, titulo, fecha, duracion, resumen, decisiones, transcripcion, "
-        "audio_yo, audio_otra, plantilla, estado, cerebro_path, cerebro_fecha"
+        "audio_yo, audio_otra, plantilla, estado, cerebro_path, cerebro_fecha, mis_notas"
     )
     vals = (
         lid, fila.get("titulo") or "Llamada", fila.get("fecha") or "",
@@ -584,11 +586,12 @@ def _restaurar_llamada(item, path):
         else json.dumps(fila.get("transcripcion") or [], ensure_ascii=False),
         yo, otra, fila.get("plantilla") or "reunion", fila.get("estado") or "",
         fila.get("cerebro_path") or None, fila.get("cerebro_fecha") or None,
+        fila.get("mis_notas") or "",
     )
     with conectar(path) as conn:
         try:
             conn.execute(
-                f"INSERT INTO llamadas ({cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                f"INSERT INTO llamadas ({cols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 vals,
             )
             nuevo_id = lid
@@ -596,8 +599,8 @@ def _restaurar_llamada(item, path):
             conn.execute(
                 "INSERT INTO llamadas (titulo, fecha, duracion, resumen, decisiones, "
                 "transcripcion, audio_yo, audio_otra, plantilla, estado, "
-                "cerebro_path, cerebro_fecha) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "cerebro_path, cerebro_fecha, mis_notas) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 vals[1:],
             )
             nuevo_id = conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
@@ -607,13 +610,13 @@ def _restaurar_llamada(item, path):
                 continue
             tid = t.get("id")
             campos = (nuevo_id, texto, int(bool(t.get("hecha"))), int(t.get("orden") or 0),
-                      t.get("responsable") or "")
+                      t.get("responsable") or "", t.get("hecha_en") or "")
             if tid is not None:
                 try:
                     conn.execute(
                         "INSERT INTO tareas_llamada "
-                        "(id, llamada_id, texto, hecha, orden, responsable) "
-                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        "(id, llamada_id, texto, hecha, orden, responsable, hecha_en) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
                         (int(tid),) + campos,
                     )
                     continue
@@ -621,8 +624,8 @@ def _restaurar_llamada(item, path):
                     pass
             conn.execute(
                 "INSERT INTO tareas_llamada "
-                "(llamada_id, texto, hecha, orden, responsable) "
-                "VALUES (?, ?, ?, ?, ?)",
+                "(llamada_id, texto, hecha, orden, responsable, hecha_en) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 campos,
             )
         conn.commit()

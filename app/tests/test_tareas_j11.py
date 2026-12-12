@@ -455,10 +455,8 @@ def test_ui_tareas_layout_aviso_y_mas_opciones():
     assert tx.CHIP_A_LA_HORA == "a la hora"
     assert tx.TAREAS_DECILE == "Decile a Lexa"
     assert "expander.mas-opciones" in css.CSS
-    assert "tarjeta-ayuda-voz" in css.CSS
     assert "tecla-f12" in css.CSS
     assert "aviso-campana" in css.CSS
-    assert "fila-chips" in css.CSS
 
 
 def test_lista_dicha_en_voz_sin_dos_puntos_se_crea():

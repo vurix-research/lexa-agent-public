@@ -7,6 +7,9 @@
   por entorno o en config.txt). Pueden ser file:// para probar sin internet.
 - Si algo falla (sin red, 404, repo privado) NO se le muestra nada a la persona: solo se registra.
 - Una copia de desarrollo (repo git que no está en ~/.local/share/lexa/fuente) nunca busca ni ofrece nada.
+- Lo que se baja de GitHub es lexa.tar.gz del último release y su firma lexa.tar.gz.asc (la hace publicar.yml).
+  Se verifica con gpg contra la clave pública que ya tiene la app instalada, y solo se instala si la firma es
+  de la huella HUELLA_FIRMA. Sin gpg, sin firma o con otra clave: no se instala.
 """
 import json
 import logging
@@ -17,6 +20,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -27,7 +31,10 @@ from flow_lexa import paths
 log = logging.getLogger("lexa.actualizar")
 
 FUENTE_VERSION = "https://raw.githubusercontent.com/vurix-research/lexa-agent-public/main/VERSION"
-FUENTE_TAR = "https://github.com/vurix-research/lexa-agent-public/archive/refs/heads/main.tar.gz"
+# Tar del último release (publicar.yml lo sube junto con su firma .asc). Con LEXA_FUENTE_TAR se cambia para pruebas.
+FUENTE_TAR = "https://github.com/vurix-research/lexa-agent-public/releases/latest/download/lexa.tar.gz"
+# Huella de la clave con la que se firma el tar (packaging/lexa-firma.asc).
+HUELLA_FIRMA = "62B776C648B78D4FD892C2A25B6505C18F40D566"
 CADA_SEGUNDOS = 24 * 3600
 MAX_TAR_BYTES = 300 * 1024 * 1024
 MAX_VERSION_BYTES = 256
@@ -38,6 +45,9 @@ ERR_SIN_RED = "No pude bajar la versión nueva. Revisá tu conexión a internet 
 ERR_ARCHIVO = "La versión nueva no vino completa. Probá de nuevo en un rato."
 ERR_INSTALAR = "La actualización no terminó y Lexa pudo quedar a medias. Probá actualizar de nuevo; si algo no anda, volvé a instalar Lexa."
 ERR_DESARROLLO = "Esta copia de Lexa se actualiza a mano, no desde acá."
+ERR_PUBLICANDO = "La versión nueva todavía se está publicando. Probá más tarde."
+ERR_FIRMA = "La versión nueva no tiene la firma de Lexa, así que no la instalé. Si pasa de nuevo, avisá."
+ERR_SIN_GPG = "Para verificar la versión nueva hace falta GnuPG (el paquete gnupg). Instalalo y probá de nuevo."
 
 
 # ------------------------------------------------------------------ rutas y configuración
@@ -346,6 +356,59 @@ def _raiz_instalador(carpeta):
     return None
 
 
+class SinGpg(Exception):
+    """No hay gpg en esta compu: sin verificar la firma no se instala nada."""
+
+
+def clave_firma():
+    """Clave pública de Lexa que ya tiene la app instalada (nunca la del tar que se baja).
+    Paquete .deb/.rpm/pacman: /usr/share/lexa/lexa-firma.asc (o LEXA_PAQUETE_DIR).
+    Instalación desde el código: packaging/lexa-firma.asc de la fuente instalada (~/.local/share/lexa/fuente).
+    Copia de desarrollo: el archivo del repo. None si no hay ninguno."""
+    candidatos = (dir_paquete() / "lexa-firma.asc",
+                  dir_fuente() / "packaging" / "lexa-firma.asc",
+                  Path(__file__).resolve().parents[2] / "packaging" / "lexa-firma.asc")
+    for c in candidatos:
+        if c.is_file():
+            return c
+    return None
+
+
+def _verificar_firma(tar, asc, clave=None, huella=None):
+    """True si `asc` es la firma de `tar` hecha con la clave de la huella esperada.
+    Corre gpg en un GNUPGHOME temporal que solo tiene la clave pública. Lanza SinGpg si no hay gpg."""
+    gpg = shutil.which("gpg")
+    if gpg is None:
+        raise SinGpg()
+    clave = clave or clave_firma()
+    if clave is None:
+        log.warning("no encuentro la clave pública de Lexa para verificar la descarga")
+        return False
+    huella = (huella or HUELLA_FIRMA).upper()
+    with tempfile.TemporaryDirectory(prefix="lexa-gpg-") as home:
+        os.chmod(home, 0o700)
+        base = [gpg, "--homedir", home, "--batch", "--no-tty", "--no-autostart", "--quiet"]
+        try:
+            # El import puede avisar del agente (sin agente igual deja la clave): manda la verificación.
+            subprocess.run(base + ["--import", str(clave)], capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+            ver = subprocess.run(base + ["--status-fd", "1", "--verify", str(asc), str(tar)],
+                                 capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as e:
+            log.warning("gpg no pudo verificar la descarga: %s", e)
+            return False
+    if ver.returncode != 0:
+        log.warning("firma no válida (código %s)", ver.returncode)
+        return False
+    for linea in ver.stdout.splitlines():
+        campos = linea.split()
+        # [GNUPG:] VALIDSIG <fpr-del-archivo> ... <fpr-de-la-clave-primaria>
+        if len(campos) >= 3 and campos[0] == "[GNUPG:]" and campos[1] == "VALIDSIG":
+            if huella in (campos[2].upper(), campos[-1].upper()):
+                return True
+    log.warning("la firma es de otra clave")
+    return False
+
+
 def _bajar(url, destino, timeout=30):
     total = 0
     with _abrir(url, timeout) as r, open(destino, "wb") as f:
@@ -436,13 +499,34 @@ def actualizar(progreso=None, timeout_instalar=TIMEOUT_INSTALAR, inicio=None):
         trabajo = Path(tempfile.mkdtemp(prefix="actualizar-", dir=datos))
         avanzar(0.05, "bajando")
         tar = trabajo / "lexa.tar.gz"
+        asc = trabajo / "lexa.tar.gz.asc"
+        elegida = None
         try:
             elegida = mejor_fuente(5)
-            _bajar(elegida[1] if elegida else fuente_tar(), tar)
+            url = elegida[1] if elegida else fuente_tar()
+            # El tar del paquete del sistema ya viene con la firma del gestor de paquetes (es de root): no se repite.
+            local = url == (dir_paquete() / "lexa.tar.gz").as_uri()
+            _bajar(url, tar)
+            if not local:
+                _bajar(url + ".asc", asc)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:  # la versión se anunció antes de que subiera el release
+                log.info("el release todavía no tiene el archivo: %s", e)
+                return False, ERR_PUBLICANDO
+            log.warning("no pude bajar la versión nueva: %s", e)
+            return False, ERR_SIN_RED
         except Exception as e:  # noqa: BLE001
             log.warning("no pude bajar la versión nueva: %s", e)
             return False, ERR_SIN_RED
         avanzar(0.35, "bajando")
+        if not local:
+            try:
+                firmada = _verificar_firma(tar, asc)
+            except SinGpg:
+                log.warning("no hay gpg: no verifico la versión nueva")
+                return False, ERR_SIN_GPG
+            if not firmada:
+                return False, ERR_FIRMA
         sacado = trabajo / "src"
         sacado.mkdir()
         try:
@@ -454,6 +538,14 @@ def actualizar(progreso=None, timeout_instalar=TIMEOUT_INSTALAR, inicio=None):
         if raiz is None:
             log.warning("la versión nueva no trae instalador")
             return False, ERR_ARCHIVO
+        # Lo que se instala no puede ser más viejo que lo que se anunció (el release puede ir atrasado).
+        try:
+            vtar = (raiz / "VERSION").read_text(encoding="utf-8").strip().splitlines()[0].strip()
+        except (OSError, IndexError):
+            vtar = ""
+        if elegida and parsear(elegida[0]) and (parsear(vtar) is None or parsear(vtar) < parsear(elegida[0])):
+            log.info("el release tiene %s y se anunció %s", vtar, elegida[0])
+            return False, ERR_PUBLICANDO
         tar.unlink(missing_ok=True)
         avanzar(0.45, "instalando")
         env = dict(os.environ, LEXA_NO_INTERACTIVO="1", LEXA_SKIP_SYSTEM="1")

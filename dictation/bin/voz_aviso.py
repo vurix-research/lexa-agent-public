@@ -133,7 +133,7 @@ def aviso(titulo, texto="", segundos=4, id="aviso"):
             return p
     try:
         return subprocess.Popen(
-            ["notify-send", "-u", "normal", "-a", titulo or "Lexa", titulo or "Lexa", texto or ""],
+            ["notify-send", "-u", "normal", "-a", titulo or "Lexa", "--", titulo or "Lexa", texto or ""],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             stdin=subprocess.DEVNULL,
         )
@@ -163,7 +163,7 @@ def pregunta(texto, detalle="", si="Sí", no="No", segundos=15, id="pregunta"):
     try:
         r = subprocess.run(
             ["notify-send", "-a", "Dictado", "-t", str(int(float(segundos) * 1000)),
-             "-A", f"si={si}", "-w", "Dictado", cuerpo],
+             "-A", f"si={si}", "-w", "--", "Dictado", cuerpo],
             capture_output=True, text=True, timeout=float(segundos) + 5, check=False,
         )
     except (OSError, subprocess.TimeoutExpired, ValueError):

@@ -5,12 +5,60 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.error
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from flow_lexa import actualizar  # noqa: E402
+
+# La verificación de firma usa la clave real de Lexa. En los tests se cambia por una huella de prueba y
+# se usa un gpg de mentira en PATH: la sandbox no deja crear sockets (gpg-agent) y sin agente gpg no firma.
+# El gpg de mentira entiende lo que usa actualizar.py: --import, y --verify FIRMA ARCHIVO con --status-fd 1.
+# Una "firma" de prueba es el texto "FIRMA-DE <huella> <sha256 del archivo>". Así se prueban las ramas reales
+# (VALIDSIG de la huella correcta, firma mala, otra clave, sin gpg).
+_ORIG_CLAVE_FIRMA = actualizar.clave_firma
+_ORIG_HUELLA = actualizar.HUELLA_FIRMA
+_ORIG_PATH = os.environ.get("PATH", "")
+_HUELLA_PRUEBA = "A" * 40
+_OTRA_HUELLA = "B" * 40
+_GPG_FALSO = """#!{python}
+import hashlib, sys
+a = sys.argv[1:]
+if "--import" in a:
+    sys.exit(0)
+if "--verify" in a:
+    i = a.index("--verify")
+    try:
+        firma = open(a[i + 1]).read().split()
+        datos = open(a[i + 2], "rb").read()
+    except (OSError, IndexError):
+        sys.exit(2)
+    if len(firma) == 3 and firma[0] == "FIRMA-DE" and firma[2] == hashlib.sha256(datos).hexdigest():
+        print("[GNUPG:] GOODSIG 0 prueba")
+        print("[GNUPG:] VALIDSIG " + firma[1] + " 2026-01-01 0 0 0 4 0 22 " + firma[1])
+        sys.exit(0)
+    print("[GNUPG:] BADSIG 0 prueba")
+    sys.exit(1)
+sys.exit(2)
+"""
+
+
+def _dir_gpg_falso(tmp):
+    """Carpeta con un gpg de mentira (para ponerla delante en PATH)."""
+    d = Path(tmp) / "gpg-falso"
+    d.mkdir(exist_ok=True)
+    g = d / "gpg"
+    g.write_text(_GPG_FALSO.replace("{python}", sys.executable))
+    g.chmod(0o755)
+    return d
+
+
+def _firmar(ruta, huella=_HUELLA_PRUEBA):
+    """Deja ruta.asc con una firma de prueba de `huella` sobre el contenido actual de ruta."""
+    import hashlib
+    Path(f"{ruta}.asc").write_text(f"FIRMA-DE {huella} {hashlib.sha256(Path(ruta).read_bytes()).hexdigest()}\n")
 
 
 def _entorno(tmp, instalada="1.3.0", remota=None):
@@ -24,14 +72,19 @@ def _entorno(tmp, instalada="1.3.0", remota=None):
     for k in ("FLOW_LEXA_CONFIG", "VOZ_CONFIG", "LEXA_FUENTE_VERSION", "LEXA_FUENTE_TAR", "LEXA_PAQUETE_DIR"):
         os.environ.pop(k, None)
     os.environ["LEXA_PAQUETE_DIR"] = str(tmp / "sin-paquete")
+    actualizar.clave_firma = lambda: tmp / "clave-prueba.asc"
+    (tmp / "clave-prueba.asc").write_text("clave de prueba\n")
+    actualizar.HUELLA_FIRMA = _HUELLA_PRUEBA
+    os.environ["PATH"] = str(_dir_gpg_falso(tmp)) + os.pathsep + _ORIG_PATH
     (tmp / "home").mkdir(exist_ok=True)
     if instalada:
         (tmp / "data" / "lexa").mkdir(parents=True, exist_ok=True)
         (tmp / "data" / "lexa" / "version").write_text(instalada + "\n")
+    f = tmp / "VERSION-remota"
     if remota is not None:
-        f = tmp / "VERSION-remota"
         f.write_text(remota + "\n")
-        os.environ["LEXA_FUENTE_VERSION"] = f.as_uri()
+    # Sin `remota`: un archivo que no existe, así el test nunca lee el VERSION real de GitHub.
+    os.environ["LEXA_FUENTE_VERSION"] = f.as_uri()
     inicio = tmp / "instalada" / "flow_lexa" / "actualizar.py"
     return tmp, inicio
 
@@ -53,6 +106,7 @@ def _tar_falso(tmp, version="1.4.0", install_ok=True, nombre="lexa.tar.gz"):
             ti.size, ti.mode = len(b), modo
             tf.addfile(ti, io.BytesIO(b))
     os.environ["LEXA_FUENTE_TAR"] = ruta.as_uri()
+    _firmar(ruta)
     return marca
 
 
@@ -128,6 +182,7 @@ def test_version_nueva_hay_nueva():
 def test_fuente_se_puede_fijar_en_config_txt():
     with tempfile.TemporaryDirectory() as t:
         tmp, inicio = _entorno(t)
+        os.environ.pop("LEXA_FUENTE_VERSION", None)  # acá se prueba config.txt, sin el entorno
         f = tmp / "remota-cfg"
         f.write_text("2.0.0\n")
         cfg = tmp / "config" / "voz"
@@ -141,7 +196,7 @@ def test_fuente_se_puede_fijar_en_config_txt():
         os.environ.pop("LEXA_FUENTE_TAR", None)
         (cfg / "config.txt").write_text("")
         assert "raw.githubusercontent.com" in actualizar.fuente_version()
-        assert "archive/refs/heads/main.tar.gz" in actualizar.fuente_tar()
+        assert actualizar.fuente_tar().endswith("/releases/latest/download/lexa.tar.gz")
 
 
 # ---------------------------------------------------------------- copia de desarrollo
@@ -271,6 +326,7 @@ def test_actualizar_deja_comando_lexa_apuntando_a_la_fuente():
                 ti = tarfile.TarInfo(rel)
                 ti.size, ti.mode = len(d.encode()), modo
                 tf.addfile(ti, io.BytesIO(d.encode()))
+        _firmar(tmp / "lexa2.tar.gz")
         os.environ["LEXA_FUENTE_TAR"] = (tmp / "lexa2.tar.gz").as_uri()
         ok, msg = actualizar.actualizar(inicio=inicio)
         assert ok, msg
@@ -313,6 +369,7 @@ def test_actualizar_archivo_roto_o_peligroso():
         tmp, inicio = _entorno(t)
         roto = tmp / "roto.tar.gz"
         roto.write_bytes(b"esto no es un tar")
+        _firmar(roto)
         os.environ["LEXA_FUENTE_TAR"] = roto.as_uri()
         ok, msg = actualizar.actualizar(inicio=inicio)
         assert not ok and msg == actualizar.ERR_ARCHIVO
@@ -321,6 +378,7 @@ def test_actualizar_archivo_roto_o_peligroso():
             ti = tarfile.TarInfo("../afuera.txt")
             ti.size = 1
             tf.addfile(ti, io.BytesIO(b"x"))
+        _firmar(mal)
         os.environ["LEXA_FUENTE_TAR"] = mal.as_uri()
         ok, msg = actualizar.actualizar(inicio=inicio)
         assert not ok and not (tmp / "data" / "afuera.txt").exists() and not (tmp / "afuera.txt").exists()
@@ -329,6 +387,7 @@ def test_actualizar_archivo_roto_o_peligroso():
             ti = tarfile.TarInfo("a/leeme.txt")
             ti.size = 1
             tf.addfile(ti, io.BytesIO(b"x"))
+        _firmar(sin)
         os.environ["LEXA_FUENTE_TAR"] = sin.as_uri()
         ok, msg = actualizar.actualizar(inicio=inicio)
         assert not ok and msg == actualizar.ERR_ARCHIVO
@@ -655,3 +714,125 @@ def test_sin_paquete_se_usa_github_como_siempre():
         assert actualizar.version_paquete() is None
         v, url = actualizar.mejor_fuente()
         assert v == "1.4.0" and url == actualizar.fuente_tar()
+
+
+# ---------------------------------------------------------------- firma de la descarga
+def test_firma_mala_no_instala():
+    with tempfile.TemporaryDirectory() as t:
+        tmp, inicio = _entorno(t, instalada="1.3.0")
+        marca = _tar_falso(tmp, "1.4.0")
+        ruta = tmp / "lexa.tar.gz"
+        ruta.write_bytes(ruta.read_bytes() + b"\0")          # cambiado después de firmarlo
+        ok, msg = actualizar.actualizar(inicio=inicio)
+        assert not ok and msg == actualizar.ERR_FIRMA, msg
+        assert not marca.exists() and actualizar.version_instalada() == "1.3.0"
+        assert not (tmp / "data" / "lexa" / "fuente").exists()
+
+
+def test_firma_de_otra_clave_no_instala():
+    with tempfile.TemporaryDirectory() as t:
+        tmp, inicio = _entorno(t, instalada="1.3.0")
+        marca = _tar_falso(tmp, "1.4.0")
+        _firmar(tmp / "lexa.tar.gz", _OTRA_HUELLA)
+        ok, msg = actualizar.actualizar(inicio=inicio)
+        assert not ok and msg == actualizar.ERR_FIRMA, msg
+        assert not marca.exists()
+
+
+def test_sin_firma_no_instala():
+    with tempfile.TemporaryDirectory() as t:
+        tmp, inicio = _entorno(t, instalada="1.3.0")
+        marca = _tar_falso(tmp, "1.4.0")
+        (tmp / "lexa.tar.gz.asc").unlink()
+        ok, msg = actualizar.actualizar(inicio=inicio)
+        assert not ok and msg == actualizar.ERR_SIN_RED, msg
+        assert not marca.exists() and actualizar.version_instalada() == "1.3.0"
+
+
+def test_sin_gpg_no_instala_y_lo_dice():
+    with tempfile.TemporaryDirectory() as t:
+        tmp, inicio = _entorno(t, instalada="1.3.0")
+        marca = _tar_falso(tmp, "1.4.0")
+        vacio = tmp / "sin-gpg"
+        vacio.mkdir()
+        os.environ["PATH"] = str(vacio)                       # ni gpg ni otros: no se puede verificar
+        try:
+            ok, msg = actualizar.actualizar(inicio=inicio)
+        finally:
+            os.environ["PATH"] = _ORIG_PATH
+        assert not ok and msg == actualizar.ERR_SIN_GPG, msg
+        assert "gnupg" in msg and not marca.exists()
+
+
+def test_sin_clave_de_la_app_no_instala():
+    with tempfile.TemporaryDirectory() as t:
+        tmp, inicio = _entorno(t, instalada="1.3.0")
+        marca = _tar_falso(tmp, "1.4.0")
+        actualizar.clave_firma = lambda: None
+        ok, msg = actualizar.actualizar(inicio=inicio)
+        assert not ok and msg == actualizar.ERR_FIRMA and not marca.exists()
+
+
+def test_firma_valida_con_release_al_dia_instala():
+    with tempfile.TemporaryDirectory() as t:
+        tmp, inicio = _entorno(t, instalada="1.3.0", remota="1.4.0")
+        marca = _tar_falso(tmp, "1.4.0")
+        ok, msg = actualizar.actualizar(inicio=inicio)
+        assert ok, msg
+        assert marca.exists() and actualizar.version_instalada() == "1.4.0"
+
+
+def test_release_atrasado_se_anuncio_mas_nuevo_no_instala():
+    with tempfile.TemporaryDirectory() as t:
+        tmp, inicio = _entorno(t, instalada="1.3.0", remota="1.5.0")
+        marca = _tar_falso(tmp, "1.4.0")                      # el release todavía es 1.4.0
+        ok, msg = actualizar.actualizar(inicio=inicio)
+        assert not ok and msg == actualizar.ERR_PUBLICANDO, msg
+        assert not marca.exists() and actualizar.version_instalada() == "1.3.0"
+
+
+def test_404_del_release_pide_esperar_sin_romper():
+    with tempfile.TemporaryDirectory() as t:
+        tmp, inicio = _entorno(t, instalada="1.3.0", remota="1.4.0")
+        marca = _tar_falso(tmp, "1.4.0")
+        bajar_orig = actualizar._bajar
+
+        def _404(url, destino, timeout=30):
+            raise urllib.error.HTTPError(url, 404, "Not Found", None, None)
+        actualizar._bajar = _404
+        try:
+            ok, msg = actualizar.actualizar(inicio=inicio)
+        finally:
+            actualizar._bajar = bajar_orig
+        assert not ok and msg == actualizar.ERR_PUBLICANDO, msg
+        assert "todavía" in msg and not marca.exists()
+
+
+def test_clave_de_la_app_y_huella_del_repo():
+    with tempfile.TemporaryDirectory() as t:
+        _entorno(t)
+        # la clave que viaja en el código (sin el parche de los tests) y la huella que se exige
+        clave = _ORIG_CLAVE_FIRMA()
+        assert clave is not None and clave.name == "lexa-firma.asc", clave
+        assert _ORIG_HUELLA == "62B776C648B78D4FD892C2A25B6505C18F40D566"
+        # la fuente instalada trae su copia: la app la encuentra ahí
+        fuente_key = Path(t) / "data" / "lexa" / "fuente" / "packaging"
+        fuente_key.mkdir(parents=True)
+        (fuente_key / "lexa-firma.asc").write_text(clave.read_text())
+        actualizar.clave_firma = _ORIG_CLAVE_FIRMA
+        try:
+            assert _ORIG_CLAVE_FIRMA() == fuente_key / "lexa-firma.asc"
+        finally:
+            _entorno(t)
+        # con gpg real (sin agente, solo lectura de la clave): la huella del archivo es la esperada
+        import shutil
+        import subprocess
+        gpg = shutil.which("gpg", path=_ORIG_PATH)
+        if gpg is None:
+            return
+        home = Path(t) / "gpg-solo-lectura"
+        home.mkdir(mode=0o700)
+        r = subprocess.run([gpg, "--homedir", str(home), "--batch", "--no-tty", "--no-autostart", "--with-colons",
+                            "--show-keys", str(clave)], capture_output=True, text=True, timeout=60)
+        fprs = [l.split(":")[9] for l in r.stdout.splitlines() if l.startswith("fpr:")]
+        assert fprs and fprs[0] == _ORIG_HUELLA, r.stderr

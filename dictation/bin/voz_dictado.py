@@ -18,6 +18,7 @@ from datetime import datetime
 
 import voz_aviso
 import voz_lock
+import voz_portapapeles
 
 MAX_HISTORIAL = 500
 MAX_LISTA = 50
@@ -721,7 +722,10 @@ def ventana_activa():
 
 
 def en_terminal(clase=None):
-    clase = (clase if clase is not None else ventana_activa()).lower()
+    """True si es una terminal, o si no se pudo saber la ventana (falla al lado seguro)."""
+    clase = (clase if clase is not None else ventana_activa()).strip().lower()
+    if not clase:
+        return True  # no sé qué ventana es: se trata como terminal (tope seguro, un solo Return)
     return any(t in clase for t in TERMINALES)
 
 
@@ -744,7 +748,7 @@ def guardar_historial(texto, app=None, path=None):
             lineas = []
             if ruta.exists():
                 try:
-                    lineas = ruta.read_text(encoding="utf-8").splitlines()
+                    lineas = [l for l in ruta.read_text(encoding="utf-8").split("\n") if l.strip()]
                 except OSError:
                     lineas = []
             lineas.append(json.dumps(entrada, ensure_ascii=False))
@@ -790,7 +794,7 @@ def leer_historial(path=None, n=MAX_LISTA):
     ruta = pathlib.Path(path or historial_path())
     out = []
     try:
-        lineas = ruta.read_text(encoding="utf-8").splitlines()
+        lineas = [l for l in ruta.read_text(encoding="utf-8").split("\n") if l.strip()]
     except OSError:
         return []
     for line in reversed(lineas):
@@ -1101,19 +1105,17 @@ def contexto_edicion(clase_actual, ahora=None, path=None):
 
 
 def enviar_teclas(teclas):
-    """Lista de nombres de tecla (BackSpace, Return). True si wtype corrió."""
+    """Lista de nombres de tecla (BackSpace, Return). True solo si todas se mandaron (capa multiplataforma)."""
     if not teclas:
         return True
     chunk = 40
     try:
         for i in range(0, len(teclas), chunk):
-            cmd = ["wtype"]
+            args = []
             for k in teclas[i:i + chunk]:
-                cmd.extend(["-k", k])
-            subprocess.run(
-                cmd, timeout=30, check=False,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
+                args.extend(["-k", k])
+            if not voz_portapapeles.teclear(args):
+                return False
         return True
     except (OSError, subprocess.SubprocessError):
         return False

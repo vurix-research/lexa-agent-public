@@ -1,4 +1,5 @@
 """Ventana principal: sidebar + secciones (Inicio, Lexa, Agenda, Grabaciones, …)."""
+import copy
 import datetime
 import os
 import re
@@ -101,6 +102,38 @@ PAGINAS = tuple((c, t) for c, t, _i in PAGINAS_NAV + PAGINAS_PIE)
 
 
 perf.instalar()  # no-op sin FLOW_LEXA_PERF=1
+
+
+
+_STATS_CACHE = {"clave": None, "st": None, "ultimos": None}
+
+
+def _firma_archivo(ruta):
+    try:
+        e = os.stat(ruta)
+        return (str(ruta), e.st_mtime_ns, e.st_size)
+    except OSError:
+        return (str(ruta), None, None)
+
+
+def _stats_inicio_cacheado():
+    """estadisticas.calcular() + últimos dictados, cacheados por (ruta, mtime,
+    tamaño) de los archivos de origen y el día, para no releerlos enteros en
+    cada recarga de la página de inicio (hilo de GTK)."""
+    try:
+        clave = (
+            _firma_archivo(paths.estadisticas_path()),
+            _firma_archivo(paths.historial_path()),
+            paths.hoy().isoformat(),
+        )
+    except Exception:
+        return estadisticas.calcular(), historial.leer(n=3)
+    if _STATS_CACHE["clave"] == clave:
+        return copy.deepcopy(_STATS_CACHE["st"]), copy.deepcopy(_STATS_CACHE["ultimos"])
+    st = estadisticas.calcular()
+    ultimos = historial.leer(n=3)
+    _STATS_CACHE.update(clave=clave, st=copy.deepcopy(st), ultimos=copy.deepcopy(ultimos))
+    return st, ultimos
 
 
 class TextoWrap(Gtk.Widget):
@@ -2308,8 +2341,14 @@ class Ventana(Adw.ApplicationWindow):
         fila.add_controller(click)
 
         def refrescar():
-            if fila.get_root() is None and getattr(fila, "_visto", False):
-                return False
+            # Corta el timer si la fila ya se mostró y salió de pantalla, o si
+            # nunca llegó a mostrarse tras un par de ciclos (fila descartada).
+            if fila.get_root() is None:
+                fila._sin_root = getattr(fila, "_sin_root", 0) + 1
+                if getattr(fila, "_visto", False) or fila._sin_root > 2:
+                    return False
+            else:
+                fila._sin_root = 0
             fila._visto = fila.get_root() is not None or getattr(fila, "_visto", False)
             try:
                 usd = float(gasto.leer_gasto_mes().get("usd_mes") or 0)
@@ -3482,8 +3521,7 @@ class Ventana(Adw.ApplicationWindow):
         return False
 
     def _pag_inicio(self):
-        st = estadisticas.calcular()
-        ultimos = historial.leer(n=3)
+        st, ultimos = _stats_inicio_cacheado()
         briefing = hoy.armar()
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_PAGINA)
         root.add_css_class("pagina")
@@ -6058,14 +6096,30 @@ class Ventana(Adw.ApplicationWindow):
             GLib.idle_add(done)
         threading.Thread(target=trabajo, daemon=True).start()
 
+    def _gcal_en_hilo(self, trabajo, al_ok):
+        """Corre `trabajo` (red) fuera del hilo de GTK; `al_ok(resultado)` y los
+        errores vuelven al hilo de GTK con GLib.idle_add."""
+        def correr():
+            res = []
+            err = []
+            try:
+                res.append(trabajo())
+            except Exception as e:
+                err.append(error_humano(e))
+            def done():
+                if err:
+                    self.aviso(err[0])
+                else:
+                    al_ok(res[0] if res else None)
+                return False
+            GLib.idle_add(done)
+        threading.Thread(target=correr, daemon=True).start()
+
     def _al_deshacer_gcal(self):
-        try:
-            gcal.deshacer()
-        except Exception as err:
-            self.aviso(error_humano(err))
-            return
-        self.aviso(tx.DESHECHO, check=True)
-        self._recargar()
+        def ok(_r):
+            self.aviso(tx.DESHECHO, check=True)
+            self._recargar()
+        self._gcal_en_hilo(gcal.deshacer, ok)
 
     def _confirmar_alta_gcal(self, p, entrada):
         dlg = Adw.AlertDialog(
@@ -6085,7 +6139,7 @@ class Ventana(Adw.ApplicationWindow):
                 return
             if r != "ok":
                 return
-            try:
+            def trabajo():
                 gcal.insertar(
                     p.get("titulo") or tx.EVENTO,
                     p.get("inicio"),
@@ -6094,13 +6148,13 @@ class Ventana(Adw.ApplicationWindow):
                     recordar_min=p.get("recordar_min"),
                     todo_el_dia=bool(p.get("todo_el_dia")),
                 )
-            except Exception as err:
-                self.aviso(error_humano(err))
-                return
-            entrada.set_text("")
-            self._cal_preview = None
-            self.aviso(tx.CAL_CREADO, check=True)
-            self._recargar()
+
+            def ok(_r):
+                entrada.set_text("")
+                self._cal_preview = None
+                self.aviso(tx.CAL_CREADO, check=True)
+                self._recargar()
+            self._gcal_en_hilo(trabajo, ok)
 
         dlg.choose(self, None, done)
 
@@ -6124,17 +6178,20 @@ class Ventana(Adw.ApplicationWindow):
                 return
             if r != "ok":
                 return
-            try:
+            titulo_nuevo = (tit.get_text() or "").strip() or ev.get("titulo")
+            lugar_nuevo = (lug.get_text() or "").strip()
+
+            def trabajo():
                 gcal.patch(
                     ev.get("id"), calendar_id=ev.get("calendar_id"),
-                    titulo=(tit.get_text() or "").strip() or ev.get("titulo"),
-                    lugar=(lug.get_text() or "").strip(),
+                    titulo=titulo_nuevo,
+                    lugar=lugar_nuevo,
                 )
-            except Exception as err:
-                self.aviso(error_humano(err))
-                return
-            self.aviso(tx.CAL_EDITADO, check=True)
-            self._recargar()
+
+            def ok(_r):
+                self.aviso(tx.CAL_EDITADO, check=True)
+                self._recargar()
+            self._gcal_en_hilo(trabajo, ok)
 
         dlg.choose(self, None, done)
 
@@ -6170,13 +6227,13 @@ class Ventana(Adw.ApplicationWindow):
                     self.aviso(p.get("aviso") or tx.NO_ENTENDI_HORA)
                     return
                 ini = p["inicio"]
-            try:
-                gcal.mover(ev.get("id"), ini, calendar_id=ev.get("calendar_id"))
-            except Exception as err:
-                self.aviso(error_humano(err))
-                return
-            self.aviso(tx.CAL_MOVIDO, check=True)
-            self._recargar()
+            def ok(_r):
+                self.aviso(tx.CAL_MOVIDO, check=True)
+                self._recargar()
+            self._gcal_en_hilo(
+                lambda: gcal.mover(ev.get("id"), ini, calendar_id=ev.get("calendar_id")),
+                ok,
+            )
 
         dlg.choose(self, None, done)
 
@@ -6188,13 +6245,13 @@ class Ventana(Adw.ApplicationWindow):
         )
 
     def _borrar_gcal(self, ev):
-        try:
-            gcal.borrar(ev.get("id"), calendar_id=ev.get("calendar_id"), confirmar=False)
-        except Exception as err:
-            self.aviso(error_humano(err))
-            return
-        self.aviso(tx.EVENTO_BASURA, check=True)
-        self._recargar()
+        def ok(_r):
+            self.aviso(tx.EVENTO_BASURA, check=True)
+            self._recargar()
+        self._gcal_en_hilo(
+            lambda: gcal.borrar(ev.get("id"), calendar_id=ev.get("calendar_id"), confirmar=False),
+            ok,
+        )
 
     def _al_ordenar_gcal(self):
         props, aviso, _c = gcal.proponer_orden(con_ia=False)
@@ -6271,9 +6328,11 @@ class Ventana(Adw.ApplicationWindow):
                 return
             if r != "ok":
                 return
-            props, aviso, _c = gcal.proponer_orden(con_ia=True)
-            self._cal_orden = {"props": props, "sel": {p["id"] for p in props}, "aviso": aviso}
-            self._recargar()
+            def ok(r):
+                props, aviso, _c = r
+                self._cal_orden = {"props": props, "sel": {p["id"] for p in props}, "aviso": aviso}
+                self._recargar()
+            self._gcal_en_hilo(lambda: gcal.proponer_orden(con_ia=True), ok)
 
         dlg.choose(self, None, done)
 

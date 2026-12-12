@@ -495,6 +495,17 @@ def _base_url(cfg: dict) -> str:
     base = cfg.get("url") or URL_BASE_PROVEEDOR.get(cfg["proveedor"], "")
     if not base:
         raise ErrorAPI("Falta LEXA_IA_URL para el proveedor compatible.")
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(base)
+        host = (u.hostname or "").lower()
+    except ValueError:
+        raise ErrorAPI("LEXA_IA_URL no es una URL válida.") from None
+    lleva_clave = bool(cfg.get("key")) and cfg.get("key") != SIN_CLAVE
+    local = host in ("localhost", "127.0.0.1", "::1")
+    # http sin clave (Ollama en otra compu de la casa) sigue andando; con clave, solo https o localhost.
+    if u.scheme not in ("https", "http") or (u.scheme == "http" and lleva_clave and not local):
+        raise ErrorAPI("LEXA_IA_URL tiene que ser https (http solo en localhost): no mando la clave por una conexión sin cifrar.")
     return base.rstrip("/")
 
 

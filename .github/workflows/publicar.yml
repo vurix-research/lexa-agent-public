@@ -1,10 +1,19 @@
 name: Publish packages
 
 # Builds lexa.deb / lexa.rpm and the pacman package, builds the signed apt, rpm and pacman repositories and
-# publishes them on the gh-pages branch. Runs only in the public repo (vurix-research/lexa-agent-public). Needs the
-# LEXA_GPG_PRIVADA secret (ASCII-armored private key without passphrase, matching packaging/lexa-firma.asc).
+# publishes them on the gh-pages branch, and creates the release v<VERSION> with lexa.tar.gz and its signature
+# lexa.tar.gz.asc (the app's update check downloads and verifies those two).
+# Runs only in the public repo (vurix-research/lexa-agent-public). Needs the LEXA_GPG_PRIVADA secret (ASCII-armored
+# private key without passphrase, matching packaging/lexa-firma.asc).
+#
+# When it runs: only after the CI workflow finished green on a push to main (workflow_run, so a red commit never
+# publishes), or by hand (workflow_dispatch). The job "version" skips everything if the release v<VERSION> already
+# exists: the same version number must never get different packages (apt "hash sum mismatch" for the users).
+# To publish a new version: bump VERSION (scripts/release.sh does it), push, and wait for CI.
 on:
-  push:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
@@ -16,13 +25,48 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  version:
+    if: github.repository == 'vurix-research/lexa-agent-public' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      nueva: ${{ steps.mirar.outputs.nueva }}
+      version: ${{ steps.mirar.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - id: mirar
+        name: Is this VERSION already published?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="$(tr -d '[:space:]' < VERSION)"
+          [ -n "$V" ] || { echo "::error::VERSION is empty"; exit 1; }
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          if gh release view "v$V" >/dev/null 2>err.txt; then
+            echo "v$V already exists: not publishing again (bump VERSION for a new version)."
+            echo "nueva=false" >> "$GITHUB_OUTPUT"
+          elif grep -qi "not found" err.txt; then
+            echo "nueva=true" >> "$GITHUB_OUTPUT"
+          else
+            cat err.txt
+            echo "::error::could not check the release v$V"
+            exit 1
+          fi
+
   publicar:
-    if: github.repository == 'vurix-research/lexa-agent-public' && github.ref == 'refs/heads/main'
+    needs: version
+    if: needs.version.outputs.nueva == 'true'
     runs-on: ubuntu-latest
     env:
       HUELLA: 62B776C648B78D4FD892C2A25B6505C18F40D566
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Tools
         run: |
@@ -45,6 +89,12 @@ jobs:
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           cp "salida/lexa_${VERSION}_all.deb" salida/lexa.deb
           cp "salida/lexa-${VERSION}-1.noarch.rpm" salida/lexa.rpm
+
+      - name: Sign the source tarball (the app verifies it before installing an update)
+        run: |
+          test -s salida/lexa.tar.gz
+          gpg --batch --yes --local-user "$HUELLA" --detach-sign --armor -o salida/lexa.tar.gz.asc salida/lexa.tar.gz
+          gpg --batch --verify salida/lexa.tar.gz.asc salida/lexa.tar.gz
 
       - name: Fetch what is already published (keeps previous versions)
         run: |
@@ -121,13 +171,16 @@ jobs:
       - name: Release v${{ env.VERSION }} (latest) with fixed asset names
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
           NOTAS="Double-click lexa.deb (Ubuntu, Mint, Debian) or lexa.rpm (Fedora, openSUSE). Arch, Manjaro, EndeavourOS: curl -fsSL https://github.com/vurix-research/lexa-agent-public/releases/latest/download/instalar.sh | bash. What changed: see CHANGELOG.md."
+          # lexa.tar.gz + lexa.tar.gz.asc: the app's update check downloads both and verifies the signature.
+          ACTIVOS="salida/lexa.deb salida/lexa.rpm salida/lexa.tar.gz salida/lexa.tar.gz.asc instalar.sh"
           if gh release view "v${VERSION}" >/dev/null 2>&1; then
-            gh release upload "v${VERSION}" salida/lexa.deb salida/lexa.rpm instalar.sh --clobber
+            gh release upload "v${VERSION}" $ACTIVOS --clobber
             gh release edit "v${VERSION}" --latest --title "Lexa Agent ${VERSION}" --notes "$NOTAS"
           else
-            gh release create "v${VERSION}" salida/lexa.deb salida/lexa.rpm instalar.sh \
+            gh release create "v${VERSION}" $ACTIVOS \
               --title "Lexa Agent ${VERSION}" --notes "$NOTAS" \
-              --target "${{ github.sha }}" --latest
+              --target "$SHA" --latest
           fi

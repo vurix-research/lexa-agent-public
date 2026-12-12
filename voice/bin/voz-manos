@@ -332,7 +332,11 @@ def escribir(b64):
     except Exception:
         print("voz-manos escribir: texto inválido", file=sys.stderr)
         return 2
-    if en_terminal():
+    clase = str(ventana_activa().get("class") or "").strip()
+    if not clase:  # sin saber la ventana no se tipea: en una terminal cada Return ejecutaría
+        avisar("No sé en qué ventana estoy")
+        return 1
+    if en_terminal(clase):
         avisar("No escribo en una terminal")
         return 1
     partes = texto.split("\n")

@@ -144,7 +144,7 @@ def consultar_ia_paralelo(frase, reglas, key):
     with ThreadPoolExecutor(len(tramos)) as hilos:
         salidas = list(hilos.map(lambda x: consultar_ia(x, reglas, key), tramos))
     try:
-        with open(os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "voz", "voz-debug.log"), "a", encoding="utf-8") as f:
+        with open(os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.join(os.path.expanduser("~"), ".cache", "voz", "run"), "voz", "voz-debug.log"), "a", encoding="utf-8") as f:
             f.write(f"{time.strftime('%H:%M:%S')} [voz-ia] {len(frase.split())} palabras en {len(tramos)} tramos: {time.monotonic() - t:.2f}s\n")
     except OSError:
         pass

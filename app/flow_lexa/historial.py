@@ -13,7 +13,7 @@ def leer(path=None, n=MAX_HISTORIAL):
     """Últimas n entradas, más reciente primero. Cada dict lleva _i = índice de línea (0 = más vieja)."""
     ruta = Path(path or historial_path())
     try:
-        lineas = ruta.read_text(encoding="utf-8").splitlines()
+        lineas = ruta.read_text(encoding="utf-8").split("\n")  # no splitlines: parte en U+2028/U+0085
     except OSError:
         return []
     crudas = []
@@ -68,9 +68,11 @@ def borrar(entrada, path=None):
         return False
     with bloqueo(ruta):
         try:
-            lineas = ruta.read_text(encoding="utf-8").splitlines()
+            lineas = ruta.read_text(encoding="utf-8").split("\n")
         except OSError:
             return False
+        if lineas and lineas[-1] == "":
+            lineas.pop()
         for i in range(len(lineas) - 1, -1, -1):
             try:
                 d = json.loads(lineas[i])

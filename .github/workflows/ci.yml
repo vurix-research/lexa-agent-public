@@ -18,7 +18,7 @@ jobs:
           pacman -Syu --noconfirm --needed git python python-gobject python-cairo python-pip gtk4 libadwaita \
             gtk4-layer-shell xorg-server-xvfb ttf-dejavu jq wl-clipboard libnotify zenity \
             pipewire wireplumber playerctl grim
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Shell syntax (bash -n, shellcheck if present)
         run: |
           fail=0
@@ -58,7 +58,7 @@ jobs:
       - name: pytest (app + service)
         run: |
           python -m venv --system-site-packages /tmp/venv
-          /tmp/venv/bin/pip install -q pytest
+          /tmp/venv/bin/pip install -q pytest==9.2.0
           export FLOW_LEXA_TEST=1 FLOW_LEXA_IDIOMA=es QT_QPA_PLATFORM=offscreen \
                  FLOW_LEXA_FAKE_LLM=1 FLOW_LEXA_FAKE_ASR=1
           (cd app && xvfb-run -a env GSK_RENDERER=cairo GDK_BACKEND=x11 \
@@ -82,7 +82,7 @@ jobs:
           if command -v apt-get >/dev/null; then apt-get update -qq && apt-get install -y -qq git ca-certificates; fi
           if command -v dnf >/dev/null; then dnf install -y -q git tar which findutils; fi
           if command -v zypper >/dev/null; then zypper --non-interactive install --no-recommends git tar which gawk; fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install (system packages with this distro's manager)
         run: |
           # Real Piper on Ubuntu (venv without uv: python3 -m venv + pip) and on Fedora (Python 3.15: uv fetches 3.13).

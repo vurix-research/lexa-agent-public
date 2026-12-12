@@ -141,9 +141,20 @@ ok("ollama leer_key no vacío", v.leer_key() == v.SIN_CLAVE and v.modelo_rapido(
 falso_urlopen({"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
 res = v.consultar("s", [{"role": "user", "content": "hi"}], registrar=False)
 ok("ollama sin Authorization", res["texto"] == "ok" and "authorization" not in visto["cab"] and visto["url"] == "http://localhost:11434/v1/chat/completions")
-env(LEXA_IA_PROVEEDOR="compatible", LEXA_IA_URL="http://x:1/v1/", LEXA_IA_KEY="k")
+env(LEXA_IA_PROVEEDOR="compatible", LEXA_IA_URL="https://x:1/v1/", LEXA_IA_KEY="k")
 v.consultar("s", [{"role": "user", "content": "hi"}], registrar=False)
-ok("compatible URL propia", visto["url"] == "http://x:1/v1/chat/completions")
+ok("compatible URL propia", visto["url"] == "https://x:1/v1/chat/completions")
+env(LEXA_IA_PROVEEDOR="compatible", LEXA_IA_URL="http://x:1/v1/", LEXA_IA_KEY="k")
+try:
+    v.consultar("s", [{"role": "user", "content": "hi"}], registrar=False)
+    bloqueado = False
+except v.ErrorAPI:
+    bloqueado = True
+ok("clave nunca por http fuera de localhost", bloqueado)
+env(LEXA_IA_PROVEEDOR="ollama", LEXA_IA_URL="http://192.168.1.5:11434/v1")
+visto.clear()
+v.consultar("s", [{"role": "user", "content": "hi"}], registrar=False)
+ok("ollama en la LAN por http sin clave", visto.get("url") == "http://192.168.1.5:11434/v1/chat/completions")
 
 # 9 anthropic sin cambios
 env(LEXA_ANTHROPIC_KEY="sk-ant-x")

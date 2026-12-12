@@ -3,7 +3,7 @@ import filecmp
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parents[2]
-COPIAS = ("voz-tarjeta", "voz-indicador", "voz_path.py", "voz_formato.py", "voz_portapapeles.py")
+COPIAS = ("voz-tarjeta", "voz-indicador", "voz_path.py", "voz_formato.py", "voz_portapapeles.py", "voz_repo.py")
 
 
 def _comparar(nombre):

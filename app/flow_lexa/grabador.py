@@ -751,6 +751,10 @@ def grabar():
         _notify("Lexa", AVISO_LOCK)
         print(AVISO_LOCK, file=sys.stderr)
         return 1
+    try:  # un archivo de parada viejo (grabador muerto tras pedir_detener) cortaría esta grabación a los 0 s
+        stop_path().unlink()
+    except OSError:
+        pass
     try:
         modo_audio.tomar(modo_audio.MODO_LLAMADA)
     except ValueError as e:

@@ -151,6 +151,8 @@ fi
 
 mkdir -p "$SALIDA"
 SALIDA="$(cd "$SALIDA" && pwd)"
+# el tar del código, tal cual va dentro de los paquetes: publicar.yml lo firma (lexa.tar.gz.asc) y lo sube al release
+cp "$TAR" "$SALIDA/lexa.tar.gz"
 
 # ---- 4. .deb
 DEB="$TRABAJO/deb"

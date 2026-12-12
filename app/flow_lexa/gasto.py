@@ -76,7 +76,7 @@ def _lineas_jsonl(path):
         texto = Path(path).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return
-    for line in texto.splitlines():
+    for line in texto.split("\n"):  # no splitlines: parte en U+2028/U+0085
         line = line.strip()
         if not line:
             continue
@@ -496,7 +496,7 @@ def _busquedas_por_dia(uso_path=None, dia=None, n=31):
     out = {f: 0 for f in fechas}
     ruta = Path(uso_path) if uso_path else busquedas_uso_path()
     try:
-        lineas = ruta.read_text(encoding="utf-8", errors="replace").splitlines()
+        lineas = ruta.read_text(encoding="utf-8", errors="replace").split("\n")
     except OSError:
         return out
     for line in lineas:

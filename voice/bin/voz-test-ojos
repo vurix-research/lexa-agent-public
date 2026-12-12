@@ -275,8 +275,11 @@ for etiqueta, q in (("Enviar", "el boton verde"), ("Papelera", "eso"), ("Comprar
     prueba(f"IA dice ninguno pero «{etiqueta}» / «{q}»: igual pregunta", (1, True),
            (c, any(a.startswith("confirmar") for a in acciones(err))))
 for etiqueta in ("Descargar", "Siguiente", "Abrir", "Me gusta", "Pantalla completa"):
-    c, out, err = correr("clic", "eso", VOZ_OJOS_FAKE_RESPUESTA=respuesta_clic(etiqueta=etiqueta))
+    c, out, err = correr("clic", etiqueta.lower(), VOZ_OJOS_FAKE_RESPUESTA=respuesta_clic(etiqueta=etiqueta))
     prueba(f"«{etiqueta}»: toca sin preguntar", (0, False), (c, any(a.startswith("confirmar") for a in acciones(err))))
+c, out, err = correr("clic", "el boton azul de abajo", VOZ_OJOS_FAKE_RESPUESTA=respuesta_clic(etiqueta="Descargar"))
+prueba("etiqueta que no coincide con lo pedido: pide confirmación", (1, True),
+       (c, any(a.startswith("confirmar") for a in acciones(err))))
 
 c, out, err = correr("clic", "x", VOZ_OJOS_FAKE_VISIBLES="google-chrome")
 prueba("clic con Chrome a la vista: no captura ni toca", (1, None, []), (c, pedido(), acciones(err)))

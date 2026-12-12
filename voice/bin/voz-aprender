@@ -552,6 +552,7 @@ def guardar(texto, cuantas):
     if os.path.exists(dest):
         backup = siguiente_backup(dest)
         shutil.copy2(dest, backup)
+        os.chmod(backup, 0o600)
     escribir_seguro(dest, texto)
     print(f"Sumadas {cuantas} a {dest}" + (f" (backup: {backup})." if backup else "."))
 
@@ -640,6 +641,7 @@ def migrar():
     if os.path.exists(dest):
         backup = siguiente_backup(dest)
         shutil.copy2(dest, backup)
+        os.chmod(backup, 0o600)
     texto = contenido(dest)
     if texto and not texto.endswith("\n"):
         texto += "\n"

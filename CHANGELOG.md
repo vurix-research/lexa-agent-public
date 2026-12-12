@@ -4,6 +4,33 @@ All notable changes are listed here. Format based on [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [1.7.3] - 2026-12-12
+
+### Security
+- The update check now downloads `lexa.tar.gz` from the latest release together with its signature `lexa.tar.gz.asc`, and installs it only if the signature is from Lexa's key (checked with `gpg` against the public key the app already has). Before, the update took whatever was on the `main` branch of GitHub with no check. If `gpg` is missing or the signature does not match, nothing is installed and the app says so.
+- The one-line installer and `instalar-lexa` also check the signature, refuse archives with absolute paths, `..` or links that point outside the folder, and keep the source in `~/.local/share/lexa/fuente` (the installer used to delete its own folder, which left the `lexa` command pointing to nothing).
+
+### Changed
+- Packages are published only after CI passes on `main`, and only for a version number that has no release yet. A repeated version number no longer changes the files users already have (apt "hash sum mismatch").
+- Updates that still point at an old release (404, or a release older than the version announced) are not installed; the app asks to try later.
+- The voice bubble, the result cards and the orb follow the app language (they were always in Spanish).
+- An AI server URL with a key must use https (plain http only on this computer). Ollama on another computer of your network still works over http without a key.
+
+### Fixed
+- Google Calendar actions and "Sort with AI" no longer freeze the window when the internet is slow or down.
+- Restoring a call from the trash keeps "My notes" and when each task was done.
+- Settings shows the real monthly spend and your own budget (it showed 0 and the default).
+- A repeating task marked done twice creates the next one only once.
+- Reminders due at the same time are no longer lost if the session ends while one is on screen.
+- Reminders keep the right hour across daylight-saving changes.
+- A recording no longer stops at 0 seconds after the previous recorder crashed.
+- Dictation history entries with special line separators (U+2028) are no longer lost.
+- Two background AI calls (phrase understanding and the daily review) now respect the monthly budget.
+- "Delete that" and "rewrite" work on GNOME and X11, and say so when they cannot.
+- Lexa does not type into a window it cannot identify (it could have been a terminal).
+- "Click on…" asks first when the button it found does not match what you asked for.
+- Spend log and backup files are created readable only by you.
+
 ## [1.7.2] - 2026-12-11
 
 ### Fixed
