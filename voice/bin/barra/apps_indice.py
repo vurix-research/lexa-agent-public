@@ -16,6 +16,7 @@ HOME = os.path.expanduser("~")
 CARPETAS = ["/usr/share/applications", "/usr/local/share/applications", os.path.join(HOME, ".local/share/applications"),
             "/var/lib/flatpak/exports/share/applications", os.path.join(HOME, ".local/share/flatpak/exports/share/applications")]
 TEMAS = [os.path.join(HOME, ".local/share/icons/WhiteSur-dark"), "/usr/share/icons/WhiteSur-dark",
+         os.path.join(HOME, ".local/share/icons/hicolor"),       # iconos de apps propias (Paddock, Lexa)
          "/usr/share/icons/hicolor", "/usr/share/icons/breeze", "/usr/share/icons/Adwaita"]
 TAM = 64                                   # px del icono cacheado (se dibuja a ~32 lógicos: nítido en 1,5x)
 _lock = threading.Lock()

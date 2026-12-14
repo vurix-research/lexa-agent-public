@@ -4,6 +4,12 @@ All notable changes are listed here. Format based on [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [1.7.4] - 2026-12-14
+
+### Fixed
+- The bar's search shows the real icon of apps installed in your own icon folder (`~/.local/share/icons/hicolor`) instead of a grey letter, and a small preview of `.png` and `.svg` files.
+- Settings › Keys: the notice that your keys are stored encrypted was not shown.
+
 ## [1.7.3] - 2026-12-12
 
 ### Security

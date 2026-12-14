@@ -34,7 +34,7 @@ def _resultados(q):
     for a in AI.buscar_apps(q, 7):
         items.append(dict(id="app:" + a["id"], titulo=a["nombre"], sub=a["gen"], tipo="Aplicación", icono=a["icono"]))
     for r in AI.recientes(q, 2):
-        items.append(dict(id="arch:" + r["ruta"], titulo=r["nombre"], sub=r["carpeta"], tipo="Archivo", icono="text-x-generic"))
+        items.append(dict(id="arch:" + r["ruta"], titulo=r["nombre"], sub=r["carpeta"], tipo="Archivo", icono=r["ruta"] if r["ruta"].lower().endswith((".png", ".svg")) else None))
     items = items[:FILAS - 1]
     items.append(dict(id="web", titulo="Buscar «" + q.strip() + "» en la web", sub="", tipo="Web", icono=None, web=True))
     return items

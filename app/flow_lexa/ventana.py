@@ -9151,7 +9151,7 @@ class Ventana(Adw.ApplicationWindow):
                 return
             txt = {"cifrado": tx.CLAVES_CIFRADAS, "sin_llavero": tx.CLAVES_SIN_LLAVERO}.get(modo)
             if txt:
-                GLib.idle_add(lambda: (ayuda.set_text(txt), False)[1])
+                GLib.idle_add(lambda: (ayuda.set_texto(txt), False)[1])
         threading.Thread(target=_estado_cifrado, daemon=True).start()
         card.append(self._bloque_ia())
 
