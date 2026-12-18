@@ -1,6 +1,7 @@
 """Ventana principal: sidebar + secciones (Inicio, Lexa, Agenda, Grabaciones, …)."""
 import copy
 import datetime
+import json
 import os
 import re
 import subprocess
@@ -48,12 +49,14 @@ from flow_lexa import (
     nav,
     papelera,
     paths,
+    preguntas,
     recordatorios,
     resumen,
     store,
     tareas,
 )
 from flow_lexa import barra_lexa, perf, presupuesto, tecla_lexa, teclas
+from flow_lexa import reproductor
 from flow_lexa import textos as tx
 from flow_lexa.css import CONTENIDO_MAX, MARGEN_LATERAL, SEPARACION_PAGINA, px
 from flow_lexa import dibujo as _dib
@@ -78,6 +81,7 @@ from flow_lexa.util import (
     error_humano,
     fecha_larga,
     formatear_bytes,
+    marca_tiempo,
     formatear_duracion,
     formatear_fecha,
     formatear_hora,
@@ -169,6 +173,15 @@ class TextoWrap(Gtk.Widget):
         self._hit_activo = activo
         self.queue_draw()
 
+    def y_de(self, indice):
+        """(y, alto) en píxeles del renglón donde cae esa letra, dentro del widget."""
+        w = int(self.get_width() or 0)
+        if w <= 0:
+            return 0, 0
+        i = max(0, min(int(indice), len(self._texto)))
+        pos = self._layout(w).index_to_pos(len(self._texto[:i].encode("utf-8")))
+        return pos.y / Pango.SCALE, pos.height / Pango.SCALE
+
     def _layout(self, width):
         layout = self.create_pango_layout(self._texto)
         layout.set_wrap(Pango.WrapMode.WORD_CHAR)
@@ -247,6 +260,8 @@ def _lab_corta(texto, clase, chars=24):
 
 
 HIST_FILAS = 50  # filas de Dictado antes de "Ver más"
+GUARDADO_MS = 1400        # cuánto se ve «Guardado»
+GUARDADO_ESPERA_MS = 220  # margen para que salga primero el aviso propio del cambio, si lo hay
 
 
 def _flujo(hijos, max_cols, sep=18, homogeneo=True):
@@ -317,7 +332,7 @@ def _entry(placeholder, texto=""):
     if texto:
         e.set_text(texto)
     e.set_hexpand(True)
-    e.set_size_request(-1, px(40))
+    e.set_size_request(-1, px(34))
     e.set_valign(Gtk.Align.CENTER)
     return e
 
@@ -346,6 +361,9 @@ def _caja_texto(view, alto=80):
     return caja
 
 
+_ICONO_RESPALDO = {"lexa-grabaciones-symbolic": "audio-x-generic-symbolic"}
+
+
 def _fila_nav(clave, titulo, icono):
     row = Gtk.ListBoxRow()
     row.clave = clave
@@ -355,6 +373,13 @@ def _fila_nav(clave, titulo, icono):
         pass
     box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
     box.add_css_class("fila-nav")
+    # Ícono propio de Lexa: si la instalación no lo trae, el de siempre en vez de un hueco roto.
+    if icono in _ICONO_RESPALDO:
+        try:
+            if not Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).has_icon(icono):
+                icono = _ICONO_RESPALDO[icono]
+        except Exception:
+            pass
     img = Gtk.Image.new_from_icon_name(icono)
     img.set_pixel_size(px(20))
     box.append(img)
@@ -425,6 +450,29 @@ def reabrir_isla_tras_actualizar(run_dir=None, lanzar=None):
     return True
 
 
+# Escritorios de mosaico: la ventana se cierra y se mueve con atajos, los botones sobran.
+_MOSAICO = ("hyprland", "sway", "i3", "niri", "river", "bspwm", "qtile", "dwm", "awesome", "xmonad")
+
+
+def con_botones_de_ventana(env=None):
+    """Cerrar, agrandar y minimizar con el mouse: en todos los escritorios menos los de mosaico.
+    FLOW_LEXA_BOTONES_VENTANA=1 o 0 lo fuerza."""
+    env = os.environ if env is None else env
+    forzado = (env.get("FLOW_LEXA_BOTONES_VENTANA") or "").strip()
+    if forzado in ("0", "1"):
+        return forzado == "1"
+    if env.get("HYPRLAND_INSTANCE_SIGNATURE") or env.get("SWAYSOCK") or env.get("NIRI_SOCKET"):
+        return False
+    crudo = (env.get("XDG_CURRENT_DESKTOP") or env.get("XDG_SESSION_DESKTOP") or "").lower()
+    return not any(p in _MOSAICO for p in crudo.replace(";", ":").split(":"))
+
+
+def disposicion_botones(sistema):
+    """Los tres botones siempre, del lado que use el sistema (a la izquierda o a la derecha)."""
+    izquierda = "close" in (sistema or "").partition(":")[0]
+    return "close,minimize,maximize:" if izquierda else ":minimize,maximize,close"
+
+
 class Ventana(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title=tx.VENTANA)
@@ -442,6 +490,7 @@ class Ventana(Adw.ApplicationWindow):
         self._tema_chips = []
         self._tema_sig = None
         self._aplicar_tema(ajustes.tema(), aviso=False, inicial=True)
+        self._vigilar_fondo()
         self._pagina = "inicio"
         self._tareas_modo_sel = False
         self._tareas_elegidas = set()
@@ -452,6 +501,21 @@ class Ventana(Adw.ApplicationWindow):
         self._llamada_q = ""
         self._grab_filtro = "todas"
         self._llamada_sel = None
+        # Escuchar la grabación: el reproductor vive en la ventana y sobrevive a que se rearme la página.
+        self._esc = None
+        self._esc_lid = None
+        self._esc_info = None
+        self._esc_tid = 0
+        self._esc_w = {}
+        self._esc_dock = None
+        self._esc_act = None
+        self._esc_seguir = False
+        self._esc_pend = None
+        self._esc_pend_tid = 0
+        self._busca_bar = None
+        self._trans_busca = None
+        self._trans_partes = []
+        self._det_sw = None
         self._grab_chips = []
         self._visibles_override = None
         self._modo_lista = "grabaciones"
@@ -614,6 +678,8 @@ class Ventana(Adw.ApplicationWindow):
         caja_banner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         caja_banner.set_hexpand(True)
         caja_banner.set_vexpand(True)
+        if con_botones_de_ventana():
+            caja_banner.append(self._armar_barra_ventana())
         caja_banner.append(self._armar_banner_actualizar())
         caja_banner.append(root_ov)
         self._toasts.set_child(caja_banner)
@@ -633,6 +699,10 @@ class Ventana(Adw.ApplicationWindow):
         teclas_nav.connect("key-pressed", self._al_tecla_nav)
         self.add_controller(teclas_nav)
 
+        try:
+            reproductor.limpiar_temporales()
+        except Exception:
+            pass
         try:
             grabador.recuperar_incompletas()
         except Exception:
@@ -676,6 +746,41 @@ class Ventana(Adw.ApplicationWindow):
             GLib.timeout_add(1100, lambda d=cap, n=cap_nom: self._capturar_uno(d, n) or False)
         elif cap:
             GLib.timeout_add(1200, lambda d=cap: self._capturar_obrero(d) or False)
+
+    def _armar_barra_ventana(self):
+        """Franja de arriba: arrastra la ventana y lleva cerrar, agrandar y minimizar."""
+        orden = disposicion_botones(Gtk.Settings.get_default().get_property("gtk-decoration-layout"))
+        caja = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        caja.add_css_class("barra-ventana")
+        for lado in (Gtk.PackType.START, Gtk.PackType.END):
+            c = Gtk.WindowControls(side=lado, decoration_layout=orden)
+            if lado == Gtk.PackType.END:
+                c.set_hexpand(True)
+                c.set_halign(Gtk.Align.END)
+            caja.append(c)
+        self._controles_ventana = caja
+        self._nombrar_botones_ventana()
+        # GTK vuelve a crear los botones al agrandar o restaurar: hay que ponerles el nombre otra vez.
+        self.connect("notify::maximized", lambda *_a: GLib.idle_add(self._nombrar_botones_ventana))
+        self.connect("map", lambda *_a: GLib.idle_add(self._nombrar_botones_ventana))
+        asa = Gtk.WindowHandle()
+        asa.set_child(caja)
+        return asa
+
+    def _nombrar_botones_ventana(self):
+        """Al pasar el mouse, cada botón dice qué hace."""
+        nombres = {"close": tx.VENT_CERRAR, "minimize": tx.VENT_MINIMIZAR,
+                   "maximize": tx.VENT_RESTAURAR if self.is_maximized() else tx.VENT_AGRANDAR}
+        grupo = self._controles_ventana.get_first_child()
+        while grupo is not None:
+            b = grupo.get_first_child()
+            while b is not None:
+                for clase, nombre in nombres.items():
+                    if b.has_css_class(clase):
+                        b.set_tooltip_text(nombre)
+                b = b.get_next_sibling()
+            grupo = grupo.get_next_sibling()
+        return False
 
     # ------------------------------------------------------------------ actualizaciones con un botón
     def _armar_banner_actualizar(self):
@@ -831,6 +936,7 @@ class Ventana(Adw.ApplicationWindow):
         return entrar_en_pantalla(w, h, _monitor_tamano())
 
     def _al_cerrar_ventana(self, *_a):
+        self._esc_pausar()
         try:
             w, h = int(self.get_width()), int(self.get_height())
             if w >= VENTANA_MIN_W and h >= VENTANA_MIN_H:
@@ -851,7 +957,7 @@ class Ventana(Adw.ApplicationWindow):
                 i += 1
         return filas
 
-    ANCHO_ESTRECHO = 720
+    ANCHO_ESTRECHO = 1000  # a media pantalla la barra lateral no deja lugar a la página
 
     def _armar_breakpoint_estrecho(self):
         """Por debajo de ANCHO_ESTRECHO px la barra lateral se esconde (libadwaita 1.4+)."""
@@ -964,6 +1070,8 @@ class Ventana(Adw.ApplicationWindow):
         return True
 
     def _al_tecla_nav(self, _c, keyval, _code, state):
+        if self._tecla_escuchar(keyval, state):
+            return True
         if state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK
                     | Gdk.ModifierType.SUPER_MASK):
             return False
@@ -1076,9 +1184,7 @@ class Ventana(Adw.ApplicationWindow):
             self._barra.cerrar_panel()
             return True
         if ctrl and keyval in (Gdk.KEY_f, Gdk.KEY_F):
-            busca = getattr(self, "_trans_busca", None)
-            if self._pagina == "grabaciones" and busca is not None:
-                busca.grab_focus()
+            if self._pagina == "grabaciones" and self._abrir_busca_trans():
                 return True
             # Ctrl+F en Dictado = buscar dictados (no la paleta Ctrl+K)
             if self._pagina == "dictado":
@@ -1209,6 +1315,7 @@ class Ventana(Adw.ApplicationWindow):
         return False
 
     def _al_unmap_win(self, *_a):
+        self._esc_pausar()
         for a in list(self._anims):
             try:
                 a.pause()
@@ -1253,6 +1360,24 @@ class Ventana(Adw.ApplicationWindow):
 
     def aviso(self, msg, check=False, deshacer=False, acciones=None):
         self._empujar_aviso(msg, check=check, deshacer=deshacer, acciones=acciones)
+
+    def _avisar_guardado(self):
+        """«Guardado», breve, cuando un ajuste se guardó solo. No se suma a otro aviso del mismo
+        cambio (un error, «Tema: Oscuro»…) ni se apila si todavía se ve el anterior."""
+        t0 = int(GLib.get_monotonic_time() / 1000)
+
+        def _mostrar():
+            if getattr(self, "_aviso_ult_ms", 0) >= t0 - 60:
+                return False
+            if getattr(self, "_guardado_aid", None) in getattr(self, "_aviso_widgets", {}):
+                return False
+            try:
+                self._guardado_aid = self._empujar_aviso(tx.GUARDADO, check=True, dura=GUARDADO_MS)
+            except Exception:
+                pass
+            return False
+
+        GLib.timeout_add(GUARDADO_ESPERA_MS, _mostrar)
 
     def _armar_pila_avisos(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(8))
@@ -1573,11 +1698,13 @@ class Ventana(Adw.ApplicationWindow):
         stop.set_button(0)
         stop.connect("pressed", lambda *_: True)
         card.add_controller(stop)
-        card.append(_lab(tx.RESUMIR_TIT, "titulo-seccion"))
-        card.append(_lab(
+        self._resumir_tit = _lab(tx.RESUMIR_TIT, "titulo-seccion")
+        card.append(self._resumir_tit)
+        self._resumir_pista = _lab(
             tx.RESUMIR_PISTA,
             "meta", wrap=True,
-        ))
+        )
+        card.append(self._resumir_pista)
         tipos = [t[1] for t in resumen.TIPOS_TEXTO]
         combo = Gtk.DropDown.new_from_strings(tipos)
         combo.add_css_class("combo-vidrio")
@@ -1587,7 +1714,8 @@ class Ventana(Adw.ApplicationWindow):
         view = Gtk.TextView()
         view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
         view.set_accepts_tab(False)
-        card.append(_caja_texto(view, alto=140))
+        self._resumir_caja = _caja_texto(view, alto=140)
+        card.append(self._resumir_caja)
         self._resumir_view = view
         self._resumir_costo = Gtk.Label(label="")
         self._resumir_costo.add_css_class("meta")
@@ -1600,18 +1728,90 @@ class Ventana(Adw.ApplicationWindow):
         self._resumir_out.set_wrap(True)
         self._resumir_out.set_selectable(True)
         card.append(self._resumir_out)
-        acc = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        acc.append(_boton(tx.RESUMIR_TIT, "boton-principal", lambda: self._al_resumir(False)))
-        acc.append(_boton(tx.CONFIRMAR_COSTO_BTN, "boton-vidrio", lambda: self._al_resumir(True)))
-        acc.append(_boton(tx.BTN_COPIAR, "boton-vidrio", self._al_copiar_resumir))
-        acc.append(_boton(tx.BTN_CERRAR, "boton-vidrio", self._cerrar_resumir))
+        self._resumir_btn = _boton(tx.RESUMIR_TIT, "boton-principal", lambda: self._al_resumir(False))
+        self._resumir_btn_conf = _boton(tx.CONFIRMAR_COSTO_BTN, "boton-vidrio", lambda: self._al_resumir(True))
+        self._resumir_btn_copiar = _boton(tx.BTN_COPIAR, "boton-vidrio", self._al_copiar_resumir)
+        # Abre el borrador en el programa de mail, sin destinatario: mandarlo queda en manos de la persona.
+        self._resumir_btn_mail = _boton(tx.SEGUIMIENTO_ABRIR_MAIL, "boton-vidrio", self._al_abrir_mail)
+        self._resumir_btn_mail.set_visible(False)
+        botones = [self._resumir_btn, self._resumir_btn_conf, self._resumir_btn_copiar,
+                   self._resumir_btn_mail, _boton(tx.BTN_CERRAR, "boton-vidrio", self._cerrar_resumir)]
+        # Con el mail son cinco botones y no entran en un renglón: pasan al de abajo.
+        if hasattr(Adw, "WrapBox"):
+            acc = Adw.WrapBox()
+            acc.set_child_spacing(8)
+            acc.set_line_spacing(8)
+            for b in botones:
+                acc.append(b)
+        else:                                   # libadwaita anterior a 1.7: dos renglones fijos
+            acc = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            for grupo in (botones[:3], botones[3:]):
+                renglon = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                for b in grupo:
+                    renglon.append(b)
+                acc.append(renglon)
+        combo.connect("notify::selected", lambda *_: self._sync_resumir_mail())
         card.append(acc)
         ov.add_overlay(self._clamp_dialogo(card, px(560)))
         rev.set_child(ov)
         self._resumir_rev = rev
         self._resumir_texto = ""
+        self._resumir_asunto = ""
+        self._resumir_seguimiento = False
         self._resumir_confirmar = False
         return rev
+
+    def _tipo_resumir(self):
+        claves = [t[0] for t in resumen.TIPOS_TEXTO]
+        i = int(self._resumir_combo.get_selected() or 0)
+        return claves[i] if 0 <= i < len(claves) else "ejecutivo"
+
+    def _sync_resumir_mail(self):
+        """«Abrir en el mail» solo cuando lo que hay es un mail y ya está escrito."""
+        b = getattr(self, "_resumir_btn_mail", None)
+        if b is not None:
+            b.set_visible(self._tipo_resumir() == "mail" and bool(getattr(self, "_resumir_texto", "")))
+
+    def _modo_seguimiento(self, si):
+        """El panel Resumir sirve también de «Mensaje de seguimiento»: mismo borrador, ya escrito."""
+        self._resumir_seguimiento = bool(si)
+        self._resumir_tit.set_label(tx.SEGUIMIENTO_TIT if si else tx.RESUMIR_TIT)
+        self._resumir_pista.set_texto(tx.SEGUIMIENTO_PISTA if si else tx.RESUMIR_PISTA)
+        self._resumir_combo.set_visible(not si)
+        self._resumir_caja.set_visible(not si)
+        self._resumir_btn_conf.set_visible(not si)
+        self._resumir_btn.set_label(tx.SEGUIMIENTO_CON_IA if si else tx.RESUMIR_TIT)
+        for b, principal in ((self._resumir_btn, not si), (self._resumir_btn_copiar, si)):
+            b.remove_css_class("boton-vidrio" if principal else "boton-principal")
+            b.add_css_class("boton-principal" if principal else "boton-vidrio")
+
+    def _abrir_seguimiento(self, lid):
+        """Un clic desde la grabación: el mensaje ya armado con lo acordado y las tareas. No se envía solo.
+        Sin resumen todavía, abre el borrador de mail de siempre (ese sí pide la IA, con su costo a la vista)."""
+        msg = llamadas.mensaje_seguimiento(lid)
+        self._abrir_resumir(origen="llamada", lid=lid, tipo="mail")
+        if not msg:
+            return
+        self._modo_seguimiento(True)
+        self._resumir_asunto = msg["asunto"]
+        self._resumir_texto = msg["cuerpo"]
+        self._resumir_out.set_text(msg["cuerpo"])
+        self._resumir_costo.set_text("")
+        self._sync_resumir_mail()
+
+    def _al_abrir_mail(self):
+        t = getattr(self, "_resumir_texto", "") or ""
+        if not t:
+            return
+        uri = llamadas.enlace_mail(getattr(self, "_resumir_asunto", "") or "", t)
+        self._ultimo_mailto = uri
+        if paths.es_test() and os.environ.get("FLOW_LEXA_ABRIR_MAIL") != "1":
+            return
+        try:
+            ok = Gio.AppInfo.launch_default_for_uri(uri, None)
+        except GLib.Error:
+            ok = False
+        self.aviso(tx.SEGUIMIENTO_MAIL_ABIERTO if ok else tx.SEGUIMIENTO_SIN_MAIL, check=bool(ok))
 
     def _abrir_resumir(self, origen="sel", lid=None, tipo="ejecutivo", pegado=""):
         self._resumir_abierto = True
@@ -1633,6 +1833,14 @@ class Ventana(Adw.ApplicationWindow):
         buf = self._resumir_view.get_buffer()
         buf.set_text(texto or "")
         self._resumir_out.set_text("")
+        self._resumir_texto = ""
+        self._resumir_asunto = ""
+        if lid is not None:
+            c = llamadas.obtener(lid)
+            if c and (c.get("titulo") or "").strip():
+                self._resumir_asunto = tx.SEGUIMIENTO_ASUNTO.format(titulo=c["titulo"].strip())
+        self._modo_seguimiento(False)
+        self._sync_resumir_mail()
         costo = resumen.estimado_usd(texto or "")
         if costo > resumen.USD_AVISO_TEXTO - 1e-12:
             self._resumir_costo.set_text(
@@ -1680,9 +1888,7 @@ class Ventana(Adw.ApplicationWindow):
         buf = self._resumir_view.get_buffer()
         start, end = buf.get_start_iter(), buf.get_end_iter()
         texto = buf.get_text(start, end, True) or ""
-        claves = [t[0] for t in resumen.TIPOS_TEXTO]
-        i = int(self._resumir_combo.get_selected() or 0)
-        tipo = claves[i] if 0 <= i < len(claves) else "ejecutivo"
+        tipo = self._tipo_resumir()
         self.aviso(tx.RESUMIENDO)
 
         def work():
@@ -1700,6 +1906,7 @@ class Ventana(Adw.ApplicationWindow):
     def _fin_resumir(self, r):
         if r.get("pide_confirmar"):
             self._resumir_costo.set_text(r.get("aviso") or "")
+            self._resumir_btn_conf.set_visible(True)
             self.aviso(tx.CONFIRMA_COSTO)
             return False
         if not r.get("ok"):
@@ -1708,6 +1915,7 @@ class Ventana(Adw.ApplicationWindow):
             return False
         self._resumir_texto = r.get("texto") or ""
         self._resumir_out.set_text(self._resumir_texto)
+        self._sync_resumir_mail()
         self.aviso(tx.RESUMEN_LISTO, check=True)
         return False
 
@@ -2047,6 +2255,7 @@ class Ventana(Adw.ApplicationWindow):
         elif dura is None:
             dura = TOAST_HOLD_MS
         ahora = int(GLib.get_monotonic_time() / 1000)
+        self._aviso_ult_ms = ahora
         aid = self._pila_logica.empujar(
             texto, ahora_ms=ahora, dura_ms=dura,
             con_deshacer=deshacer, check=check,
@@ -2473,6 +2682,8 @@ class Ventana(Adw.ApplicationWindow):
             self._pestana[seccion] = nav.PESTANAS[seccion][0][0]
         prev = self._pagina
         self._pagina = seccion
+        if seccion != "grabaciones":
+            self._esc_pausar()      # sin los controles a la vista no sigue sonando
         if seccion != prev:
             self._tareas_modo_sel = False
             self._tareas_elegidas = set()
@@ -3220,6 +3431,7 @@ class Ventana(Adw.ApplicationWindow):
             return
         if libre < grabador.AVISO_LIBRE:
             self.aviso(tx.POCO_DISCO)
+        self._esc_pausar()          # que la grabación nueva no se lleve el audio de la vieja
         binario = self._bin_flow()
         env = os.environ.copy()
         try:
@@ -3359,6 +3571,9 @@ class Ventana(Adw.ApplicationWindow):
             pass
         self._refresco_vivo()
         ahora = grabador.esta_grabando()
+        if ahora and self._esc is not None and self._esc.sonando():
+            self._esc_pausar()
+            self.aviso(tx.ESCUCHAR_CORTADO_GRAB)
         proc = self._procesando_ahora()
         firma = (ahora, proc)
         if self._tick_firma is None:
@@ -4533,8 +4748,14 @@ class Ventana(Adw.ApplicationWindow):
         cuerpo.append(heroe)
 
         split = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        split.add_css_class("panel-grab")
         split.set_hexpand(True)
         split.set_vexpand(True)
+        # Lista y detalle comparten las esquinas redondeadas: el borde recorta también la barra de scroll.
+        try:
+            split.set_overflow(Gtk.Overflow.HIDDEN)
+        except AttributeError:
+            pass
 
         aside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         aside.add_css_class("lado-llamadas")
@@ -4571,19 +4792,31 @@ class Ventana(Adw.ApplicationWindow):
         self._llamadas_detalle.add_css_class("detalle-notas")
         self._llamadas_detalle.set_hexpand(True)
         self._llamadas_detalle.set_vexpand(True)
+        det_sw = Gtk.ScrolledWindow()
+        self._det_sw = det_sw
+        self._busca_bar = self._armar_busca_trans()
+        self._esc_dock = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(4))
+        self._esc_dock.add_css_class("dock-escuchar")
+        self._esc_dock.set_visible(False)
 
         self._modo_lista = "grabaciones"
         self._llenar_lista_llamadas()
         self._llenar_detalle_llamada()
 
         split.append(aside)
-        det_sw = Gtk.ScrolledWindow()
         det_sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         det_sw.set_hexpand(True)
         det_sw.set_vexpand(True)
         det_sw.add_css_class("detalle-notas")
         det_sw.set_child(self._llamadas_detalle)
-        split.append(det_sw)
+        # El buscador (arriba) y el reproductor (abajo) quedan fijos: no se van con el scroll del texto.
+        det_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        det_col.set_hexpand(True)
+        det_col.set_vexpand(True)
+        det_col.append(self._busca_bar)
+        det_col.append(det_sw)
+        det_col.append(self._esc_dock)
+        split.append(det_col)
 
         # Ventana de menos de ~1000 px: la lista de grabaciones va arriba y el detalle abajo.
         estado_ap = {"apilado": None}
@@ -4770,7 +5003,7 @@ class Ventana(Adw.ApplicationWindow):
             pass
         if hecha:
             ok = Gtk.Image.new_from_icon_name("object-select-symbolic")
-            ok.set_pixel_size(px(14))
+            ok.set_pixel_size(px(11))
             ok.add_css_class("check-ok")
             ok.set_halign(Gtk.Align.CENTER)
             ok.set_valign(Gtk.Align.CENTER)
@@ -5006,15 +5239,13 @@ class Ventana(Adw.ApplicationWindow):
         threading.Thread(target=trabajo, daemon=True).start()
 
     def _acciones_nota(self, c, est_c, tiene_resumen=False):
-        """A la vista: puntos clave y descargar. En los tres puntos: resumir, cerebro y borrar."""
+        """Junto al título: descargar y los tres puntos (resumir, cerebro y borrar). Puntos clave y
+        Seguimiento van en el renglón de la fecha: los cuatro juntos no entran en una ventana de tamaño
+        común y empujaban el botón de cerrar fuera de la ventana (visto en GNOME a 1200 px)."""
         lid = c["id"]
         fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         fila.set_halign(Gtk.Align.END)
         fila.set_valign(Gtk.Align.CENTER)
-        fila.append(_boton(
-            tx.NOTAS_MENU_PUNTOS, "boton-vidrio",
-            lambda: self._al_puntos_clave(lid),
-        ))
         guardar = lambda f: self._aviso_export(exportar.exportar_llamada(lid, formato=f))
         fila.append(self._boton_con_lista("document-save-symbolic", tx.DESCARGAR, [
             ("document-save-symbolic", lab, lambda f=fmt: guardar(f), False)
@@ -5035,6 +5266,13 @@ class Ventana(Adw.ApplicationWindow):
         else:
             mas.append(("document-send-symbolic", tx.NOTAS_MENU_CEREBRO,
                         lambda: self._al_cerebro(lid), False))
+        info = self._esc_info or {}
+        if (info.get("bytes") and info.get("estado") in ("ok", "roto")
+                and (c.get("estado") or "") not in ("transcribiendo", "resumiendo")
+                and lid not in (getattr(self, "_voces_trabajo", None) or {})):
+            mas.append(("audio-x-generic-symbolic",
+                        tx.AUDIO_BORRAR_MENU.format(tam=formatear_bytes(info["bytes"])),
+                        lambda t=c["titulo"], n=info["bytes"]: self._confirmar_borrar_audio(lid, t, n), True))
         mas.append(("user-trash-symbolic", tx.NOTAS_MENU_BORRAR,
                     lambda t=c["titulo"]: self._confirmar_borrar_llamada(lid, t), True))
         puntos = self._boton_con_lista("view-more-horizontal-symbolic", "", mas)
@@ -5078,7 +5316,15 @@ class Ventana(Adw.ApplicationWindow):
         box.remove_css_class("pagina")
 
         c = llamadas.obtener(self._llamada_sel) if self._llamada_sel else None
+        info_audio = self._esc_sincronizar(c)
+        self._trans_partes = []
+        self._trans_filas = []
+        self._trans_hits = []
+        self._trans_hit_i = None
+        self._esc_act = None
+        self._llenar_dock(c, info_audio)
         if c is None:
+            self._cerrar_busca_trans()
             box.append(self._vacio_amigable(tx.NOTAS_VACIO_DETALLE))
             return
 
@@ -5103,10 +5349,22 @@ class Ventana(Adw.ApplicationWindow):
             f"{cuando_relativo(c.get('fecha'))} · "
             f"{formatear_duracion(c.get('duracion'))}"
         )
+        if info_audio.get("bytes"):
+            meta += " · " + tx.AUDIO_OCUPA.format(tam=formatear_bytes(info_audio["bytes"]))
         meta_b = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         meta_b.add_css_class("meta-doc")
         meta_b.append(_lab(meta, "fecha-saludo", wrap=True))
         doc.append(meta_b)
+        # Seguimiento (a un clic, siempre a la vista) y Puntos clave, en su propio renglón: junto al título
+        # o a la fecha no entran en una ventana de tamaño común.
+        acc_b = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        acc_b.add_css_class("meta-doc")
+        if c.get("tareas") or c.get("transcripcion"):
+            seg = _boton(tx.SEGUIMIENTO_BTN, "boton-vidrio", lambda i=c["id"]: self._abrir_seguimiento(i))
+            seg.set_tooltip_text(tx.SEGUIMIENTO_TIP)
+            acc_b.append(seg)
+        acc_b.append(_boton(tx.NOTAS_MENU_PUNTOS, "boton-vidrio", lambda i=c["id"]: self._al_puntos_clave(i)))
+        doc.append(acc_b)
 
         estado = c.get("estado") or ""
         from flow_lexa.transcribir import texto_progreso
@@ -5260,7 +5518,11 @@ class Ventana(Adw.ApplicationWindow):
                 fila.set_margin_top(4)
                 fila.set_valign(Gtk.Align.START)
                 hecho = bool(t.get("hecha"))
-                fila.append(self._check_tarea(hecho, t["id"]))
+                chk = self._check_tarea(hecho, t["id"])
+                # Con el primer renglón, no centrada contra texto + responsable.
+                chk.set_valign(Gtk.Align.START)
+                chk.set_margin_top(px(1))
+                fila.append(chk)
                 col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
                 col.set_hexpand(True)
                 col.set_size_request(0, -1)
@@ -5270,11 +5532,17 @@ class Ventana(Adw.ApplicationWindow):
                     wrap=True,
                 ))
                 if t.get("responsable"):
-                    col.append(self._badge_responsable(t.get("responsable")))
+                    col.append(self._badge_responsable(
+                        t.get("responsable"), hablantes.mapa_colores(c.get("transcripcion") or [])))
                 fila.append(col)
                 tareas_box.append(fila)
         if c.get("tareas") or not sin_voz:
             doc.append(tareas_box)
+
+        self._preg_caja = None
+        if segs and estado not in ("transcribiendo", "resumiendo", "interrumpida"):
+            self._preg_con_audio = info_audio.get("estado") == "ok" and bool(reproductor.programa())
+            doc.append(self._armar_preguntas(c["id"]))
 
         trans_inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         trans_inner.add_css_class("seccion-doc")
@@ -5285,36 +5553,56 @@ class Ventana(Adw.ApplicationWindow):
         trans_inner.append(tcab)
         grupos = hablantes.agrupar_intervenciones(segs)
         self._trans_grupos = grupos
-        self._trans_filas = []
         self._trans_cuerpos = []
-        self._trans_hits = []
-        self._trans_hit_i = None
+        self._mapa_voces = hablantes.mapa_colores(segs)
+        nombres_voz = hablantes.nombres_de(segs)
         if estado == "transcribiendo":
             trans_inner.append(self._bloque_estado(
                 texto_progreso() or tx.TRANSCRIBIENDO
             ))
-            self._trans_busca = None
-            self._trans_scroll = None
-        elif not segs:
-            self._trans_busca = None
-            self._trans_scroll = None
-        else:
-            tcab.append(_boton(
-                tx.NOTAS_COPIAR_TRANS, "boton-vidrio",
+        elif segs:
+            b_buscar = Gtk.Button.new_from_icon_name("lexa-buscar-symbolic")
+            b_buscar.add_css_class("boton-icono")
+            b_buscar.set_valign(Gtk.Align.CENTER)
+            b_buscar.set_tooltip_text(tx.BUSCAR_TRANS + " (Ctrl+F)")
+            try:
+                b_buscar.set_cursor_from_name("pointer")
+                b_buscar.update_property([Gtk.AccessibleProperty.LABEL], [tx.BUSCAR_TRANS])
+            except Exception:
+                pass
+            b_buscar.connect("clicked", lambda *_a: self._abrir_busca_trans())
+            _marcar_accion(b_buscar, self._abrir_busca_trans)
+            tcab.append(b_buscar)
+            # «Copiar» a secas, con el nombre completo al pasar el mouse: el texto largo era lo más ancho
+            # del panel y, en una ventana de 1200 px, dejaba el botón de cerrar fuera de la ventana.
+            b_copiar = _boton(
+                tx.BTN_COPIAR, "boton-vidrio",
                 lambda s=segs: self._copiar(hablantes.transcripcion_plana(s)),
-            ))
-            self._trans_busca = None
-            self._trans_scroll = None
+            )
+            b_copiar.set_tooltip_text(tx.NOTAS_COPIAR_TRANS)
+            tcab.append(b_copiar)
+            b_voces = self._boton_separar_voces(c)
+            if b_voces is not None:
+                tcab.append(b_voces)
+            con_audio = info_audio.get("estado") == "ok" and bool(reproductor.programa())
             for g in grupos:
-                fila, cuerpo = self._fila_intervencion(g)
+                fila, cuerpo = self._fila_intervencion(g, con_audio=con_audio, lid=c["id"], nombres=nombres_voz)
                 trans_inner.append(fila)
                 self._trans_filas.append(fila)
                 self._trans_cuerpos.append(cuerpo)
+                for parte in fila._partes:
+                    parte["fila"] = fila
+                    self._trans_partes.append(parte)
         if segs or estado == "transcribiendo":
             doc.append(trans_inner)
 
         box.append(doc)
         self._cols_llamada = None
+        if not self._trans_partes:
+            self._cerrar_busca_trans()
+        elif self._busca_bar is not None and self._busca_bar.get_visible():
+            self._al_busca_trans(self._trans_busca)      # el texto se rearmó: se vuelve a marcar
+        self._esc_refrescar()
 
     def _bloque_estado(self, texto):
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -5341,18 +5629,564 @@ class Ventana(Adw.ApplicationWindow):
             cols.set_orientation(Gtk.Orientation.HORIZONTAL)
             cols.set_homogeneous(True)
 
-    def _badge_responsable(self, nombre):
-        colh = hablantes.color_hablante(nombre)
+    # ---- preguntas a la grabación (respuesta con la frase exacta como respaldo)
+
+    def _preg_mem(self):
+        """Lo que tiene que sobrevivir a que la pantalla se rearme o se mire otra grabación:
+        qué pregunta espera respuesta, el último error y lo que quedó escrito, por grabación."""
+        m = getattr(self, "_preg_memoria", None)
+        if m is None:
+            m = self._preg_memoria = {"pend": {}, "error": {}, "borrador": {}}
+        return m
+
+    def _armar_preguntas(self, lid):
+        mem = self._preg_mem()
+        caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(10))
+        caja.add_css_class("seccion-doc")
+        caja.add_css_class("seccion-preg")
+        cab = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+        tit = _lab(tx.PREG_TIT, "titulo-seccion")
+        tit.set_hexpand(True)
+        cab.append(tit)
+        todas = _boton(tx.PREG_BORRAR_TODAS, "boton-ghost preg-todas", lambda: self._borrar_preguntas(lid))
+        todas.set_visible(False)
+        cab.append(todas)
+        caja.append(cab)
+        fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+        campo = _entry(tx.PREG_PLACEHOLDER, mem["borrador"].get(lid) or "")
+        campo.set_size_request(px(120), px(34))
+        campo.set_max_length(preguntas.MAX_CHARS_PREGUNTA)
+        try:
+            campo.update_property([Gtk.AccessibleProperty.LABEL], [tx.PREG_TIT])
+        except Exception:
+            pass
+        campo.connect("activate", lambda *_a: self._al_preguntar(lid))      # Enter manda la pregunta
+        campo.connect("changed", lambda e: self._al_escribir_pregunta(lid, e))
+        fila.append(campo)
+        btn = _boton(tx.PREG_BTN, "boton-principal", lambda: self._al_preguntar(lid))
+        fila.append(btn)
+        caja.append(fila)
+        error = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(10))
+        error.add_css_class("preg-error")
+        error.set_visible(False)
+        caja.append(error)
+        caja.append(_lab(tx.PREG_AVISO, "preg-nota", wrap=True))
+        lista = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(10))
+        lista.add_css_class("preg-lista")
+        caja.append(lista)
+        self._preg_caja, self._preg_campo, self._preg_btn = caja, campo, btn
+        self._preg_error, self._preg_lista, self._preg_todas = error, lista, todas
+        self._preg_lid = lid
+        self._pintar_preguntas(lid)
+        return caja
+
+    def _preg_a_la_vista(self, lid):
+        return getattr(self, "_preg_caja", None) is not None and getattr(self, "_preg_lid", None) == lid
+
+    def _al_escribir_pregunta(self, lid, entry):
+        mem = self._preg_mem()
+        texto = entry.get_text() or ""
+        if texto.strip():
+            mem["borrador"][lid] = texto
+        else:
+            mem["borrador"].pop(lid, None)
+
+    def _al_preguntar(self, lid):
+        mem = self._preg_mem()
+        if lid in mem["pend"] or not self._preg_a_la_vista(lid):
+            return
+        texto = " ".join((self._preg_campo.get_text() or "").split())
+        if not texto:
+            self._preg_campo.grab_focus()       # sin pregunta, el botón lleva a escribirla
+            return
+        d = llamadas.obtener(lid)
+        segs = (d or {}).get("transcripcion") or []
+        mem["pend"][lid] = texto
+        mem["error"].pop(lid, None)
+        self._preg_campo.set_text("")       # la pregunta pasa a la lista, esperando su respuesta
+        self._pintar_preguntas(lid)
+
+        def trabajo():
+            # Fuera del hilo de la interfaz: acá no se toca ningún widget.
+            try:
+                r = preguntas.preguntar(texto, segs)
+            except Exception:
+                r = {"ok": False, "motivo": "red", "aviso": tx.PREG_ERR_RED}
+            GLib.idle_add(self._fin_preguntar, lid, texto, r)
+
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def _fin_preguntar(self, lid, texto, r):
+        """Llega la respuesta (hilo de la interfaz). Se guarda con SU grabación aunque ya se esté mirando
+        otra; la pantalla solo se toca si sigue mostrando esa grabación."""
+        mem = self._preg_mem()
+        mem["pend"].pop(lid, None)
+        guardada = None
+        if r.get("ok"):
+            try:
+                guardada = llamadas.agregar_pregunta(lid, r)       # None si la grabación ya no está
+            except Exception:
+                r = {"ok": False, "motivo": "guardar", "aviso": tx.PREG_ERR_GUARDAR}
+        if not r.get("ok"):
+            mem["error"][lid] = {"aviso": r.get("aviso") or tx.PREG_ERR_RED, "motivo": r.get("motivo") or ""}
+            mem["borrador"].setdefault(lid, texto)      # la pregunta vuelve al campo para reintentar
+        if self._preg_a_la_vista(lid):
+            if not r.get("ok") and not (self._preg_campo.get_text() or "").strip():
+                self._preg_campo.set_text(mem["borrador"].get(lid) or "")
+                self._preg_campo.set_position(-1)
+            self._pintar_preguntas(lid)
+        return False
+
+    def _preg_indice(self, lid, segs):
+        """La transcripción lista para buscar citas; se rearma solo si la transcripción cambió."""
+        clave = (lid, len(segs), hash(json.dumps(segs, ensure_ascii=False, sort_keys=True, default=str)))
+        cache = getattr(self, "_preg_ix", None)
+        if cache is None or cache[0] != clave:
+            cache = self._preg_ix = (clave, preguntas.indice(preguntas._tramos(segs)))
+        return cache[1]
+
+    def _pintar_preguntas(self, lid):
+        if not self._preg_a_la_vista(lid):
+            return
+        mem = self._preg_mem()
+        lista = self._preg_lista
+        self._vaciar(lista)
+        d = llamadas.obtener(lid) or {}
+        guardadas = d.get("preguntas") or []
+        pend = mem["pend"].get(lid)
+        self._preg_btn.set_sensitive(not pend)       # una consulta por vez en cada grabación
+        self._preg_todas.set_visible(len(guardadas) > 1)
+        self._vaciar(self._preg_error)
+        err = mem["error"].get(lid)
+        if err and not pend:
+            icono = Gtk.Image.new_from_icon_name("dialog-warning-symbolic")
+            icono.set_pixel_size(px(15))
+            icono.set_valign(Gtk.Align.START)
+            icono.set_margin_top(px(2))
+            self._preg_error.append(icono)
+            lab = _lab(err["aviso"], "preg-error-txt", wrap=True)
+            lab.set_hexpand(True)
+            lab.set_size_request(0, -1)
+            lab.set_valign(Gtk.Align.CENTER)
+            self._preg_error.append(lab)
+            if err.get("motivo") == "key":
+                self._preg_error.append(_boton(
+                    tx.PREG_ABRIR_CLAVES, "boton-vidrio",
+                    lambda: self.mostrar("ajustes", pestana="claves"),
+                ))
+        self._preg_error.set_visible(bool(err and not pend))
+        if pend:
+            lista.append(self._tarjeta_pregunta_pendiente(pend))
+        ix = None
+        for p in reversed(guardadas):
+            if p["estado"] == preguntas.CON_CITA and ix is None:
+                ix = self._preg_indice(lid, d.get("transcripcion") or [])
+            lista.append(self._tarjeta_pregunta(lid, p, ix))
+        lista.set_visible(bool(pend or guardadas))
+
+    def _tarjeta_preg_base(self, pregunta):
+        tarj = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(8))
+        tarj.add_css_class("preg-tarjeta")
+        tarj.set_hexpand(True)
+        cab = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+        q = _lab(pregunta, "preg-q", wrap=True)
+        q.set_hexpand(True)
+        q.set_size_request(0, -1)
+        cab.append(q)
+        tarj.append(cab)
+        return tarj, cab
+
+    def _tarjeta_pregunta_pendiente(self, pregunta):
+        tarj, _cab = self._tarjeta_preg_base(pregunta)
+        fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+        fila.append(anillo_progreso(
+            Gtk, GLib, tam=px(18),
+            reducir=not self._debe_animar(),
+            visible_fn=lambda: self.get_mapped() and self.is_visible(),
+        ))
+        lab = _lab(tx.PREG_BUSCANDO, "preg-nota")
+        lab.set_valign(Gtk.Align.CENTER)
+        fila.append(lab)
+        tarj.append(fila)
+        return tarj
+
+    def _tarjeta_pregunta(self, lid, p, ix=None):
+        tarj, cab = self._tarjeta_preg_base(p["pregunta"])
+        borrar = Gtk.Button.new_from_icon_name("user-trash-symbolic")
+        borrar.add_css_class("copiar-habla")
+        borrar.set_tooltip_text(tx.PREG_BORRAR_TIP)
+        borrar.set_valign(Gtk.Align.START)
+        try:
+            borrar.set_cursor_from_name("pointer")
+            borrar.update_property([Gtk.AccessibleProperty.LABEL], [tx.PREG_BORRAR_TIP])
+        except Exception:
+            pass
+        al_borrar = lambda i=p["id"]: self._borrar_pregunta(lid, i)
+        borrar.connect("clicked", lambda *_a: al_borrar())
+        _marcar_accion(borrar, al_borrar)
+        cab.append(borrar)
+        estado = p["estado"]
+        hallada = None
+        if estado == preguntas.CON_CITA:
+            # La cita se vuelve a buscar en la transcripción de ahora: si se renombró a quien habla o se
+            # transcribió de nuevo, el nombre y la hora son los actuales; si ya no está, no se muestra.
+            hallada = preguntas.verificar_cita(p["cita"], ix, cerca_t=p["t"]) if ix else None
+            if hallada is None:
+                estado = "vieja"
+        fijo = {preguntas.NO_DICE: tx.PREG_NO_DICE, preguntas.SIN_RESPALDO: tx.PREG_SIN_RESPALDO,
+                "vieja": tx.PREG_CITA_VIEJA}.get(estado)
+        if fijo:
+            tarj.append(_lab(fijo, "preg-sin", wrap=True))
+        elif estado != preguntas.CON_CITA:
+            tarj.append(_lab(p["respuesta"] or tx.PREG_NO_DICE, "preg-sin", wrap=True))
+        elif p["respuesta"]:
+            tarj.append(_lab(p["respuesta"], "cuerpo", wrap=True))
+        if hallada is not None:
+            tarj.append(self._cita_pregunta(hallada))
+        if p.get("recortada"):
+            tarj.append(_lab(tx.PREG_RECORTADA, "preg-nota", wrap=True))
+        return tarj
+
+    def _cita_pregunta(self, hallada):
+        """La frase tal cual está en la transcripción, con el mismo aspecto que una intervención."""
+        colh = hablantes.color_hablante(hallada["quien"] or "", getattr(self, "_mapa_voces", None))
+        fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(10))
+        fila.add_css_class("intervencion")
+        fila.add_css_class("preg-cita")
+        fila.add_css_class(colh["clase"])
+        fila.set_hexpand(True)
+        barra = Gtk.Box()
+        barra.add_css_class("barra-habla")
+        barra.add_css_class(colh["clase"])
+        barra.set_valign(Gtk.Align.FILL)
+        fila.append(barra)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(2))
+        col.set_hexpand(True)
+        col.set_size_request(0, -1)
+        hora = marca_tiempo(hallada["t"])
+        cabeza = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+        if hallada["quien"]:
+            quien = _lab(hablantes.mostrar(hallada["quien"]), "quien-habla")
+            quien.add_css_class(colh["clase"])
+            quien.set_valign(Gtk.Align.BASELINE)
+            cabeza.append(quien)
+        marca = _lab(hora, "marca-habla")
+        marca.set_valign(Gtk.Align.BASELINE)
+        cabeza.append(marca)
+        col.append(cabeza)
+        col.append(_lab("\u201c" + hallada["cita"] + "\u201d", "cuerpo", wrap=True))
+        if getattr(self, "_preg_con_audio", False):
+            ir = lambda t=hallada["t"]: self._esc_ir(t, sonar=True, seguir=True)
+            b = _boton(tx.PREG_IR, "boton-vidrio preg-ir", ir)
+            b.set_tooltip_text(tx.PREG_IR_TIP.format(hora=hora))
+            b.set_margin_top(px(8))
+            col.append(b)
+        fila.append(col)
+        return fila
+
+    def _borrar_pregunta(self, lid, pid):
+        antes = (llamadas.obtener(lid) or {}).get("preguntas") or []
+        if llamadas.borrar_pregunta(lid, pid):
+            self._aviso_preguntas_borradas(lid, antes, tx.PREG_BORRADA)
+        self._pintar_preguntas(lid)
+
+    def _borrar_preguntas(self, lid):
+        antes = (llamadas.obtener(lid) or {}).get("preguntas") or []
+        if antes and llamadas.borrar_preguntas(lid):
+            self._aviso_preguntas_borradas(lid, antes, tx.PREG_BORRADAS)
+        self._pintar_preguntas(lid)
+
+    def _aviso_preguntas_borradas(self, lid, antes, texto):
+        """Borrar no pasa por la papelera, pero se puede deshacer mientras se ve el aviso."""
+        aid = []
+
+        def deshacer():
+            llamadas.reponer_preguntas(lid, antes)
+            self._pintar_preguntas(lid)
+            if aid:
+                self._cerrar_aviso(aid.pop())      # un solo uso: el aviso se va al deshacer
+
+        aid.append(self._empujar_aviso(texto, dura=papelera.UNDO_MS, acciones=[(tx.BTN_DESHACER, deshacer)]))
+
+    def _badge_responsable(self, nombre, mapa=None):
+        colh = hablantes.color_hablante(nombre, mapa)
         fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         fila.set_halign(Gtk.Align.START)
-        lab = _lab(nombre, "quien-habla")
+        lab = _lab(hablantes.mostrar(nombre), "quien-habla")
         lab.add_css_class(colh["clase"])
         fila.append(lab)
         return fila
 
-    def _fila_intervencion(self, g):
-        colh = hablantes.color_hablante(g.get("quien") or "")
-        fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+    # ---- quién habla: nombre de cada voz, unir dos voces, separar voces a pedido
+
+    def _boton_voz(self, lid, nombre, nombres):
+        """El nombre de quien habla, como botón: abre el cuadro para cambiarlo o unirlo con otra voz."""
+        b = Gtk.Button(label=hablantes.mostrar(nombre))
+        b.add_css_class("quien-habla")
+        b.add_css_class("nombre-voz")
+        b.set_halign(Gtk.Align.START)
+        b.set_tooltip_text(tx.VOZ_TIP)
+        try:
+            b.set_cursor_from_name("pointer")
+            b.update_property([Gtk.AccessibleProperty.DESCRIPTION], [tx.VOZ_TIP])
+        except Exception:
+            pass
+        abrir = lambda: self._abrir_voz(b, lid, nombre, nombres)
+        b.connect("clicked", lambda *_a: abrir())
+        _marcar_accion(b, abrir)
+        return b
+
+    def _abrir_voz(self, boton, lid, nombre, nombres):
+        if not boton.get_mapped():
+            return
+        viejo = getattr(self, "_voz_pop", None)
+        if viejo is not None:
+            try:
+                viejo.popdown()
+            except Exception:
+                pass
+        pop = Gtk.Popover()
+        pop.add_css_class("menu")
+        pop.add_css_class("voz-pop")
+        pop.set_has_arrow(False)
+        pop.set_position(Gtk.PositionType.BOTTOM)
+        pop.set_halign(Gtk.Align.START)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(8))
+        col.append(_lab(tx.VOZ_POP_TIT, "etiqueta"))
+        fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+        campo = _entry(tx.VOZ_PLACEHOLDER, hablantes.mostrar(nombre))
+        campo.set_max_length(hablantes.NOMBRE_MAX)
+        campo.set_width_chars(18)
+        try:
+            campo.update_property([Gtk.AccessibleProperty.LABEL], [tx.VOZ_POP_TIT])
+        except Exception:
+            pass
+        fila.append(campo)
+
+        def guardar():
+            texto = hablantes.limpiar_nombre(campo.get_text())
+            if not texto:
+                campo.add_css_class("error")
+                campo.set_placeholder_text(tx.VOZ_VACIO)
+                return
+            pop.popdown()
+            if texto == hablantes.mostrar(nombre):          # no cambió nada (incluye «Me» en inglés)
+                return
+            self._renombrar_voz(lid, nombre, texto)
+
+        campo.connect("activate", lambda *_a: guardar())
+        campo.connect("changed", lambda *_a: campo.remove_css_class("error"))
+        fila.append(_boton(tx.VOZ_GUARDAR, "boton-principal", guardar))
+        col.append(fila)
+        otras = [n for n in nombres if hablantes._norm(n) != hablantes._norm(nombre)]
+        if otras:
+            col.append(_lab(tx.VOZ_UNIR_TIT, "etiqueta"))
+            lista = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(2))
+            for otra in otras[:8]:
+                al_unir = lambda o=otra: (pop.popdown(), self._renombrar_voz(lid, nombre, o))
+                item = Gtk.Button()
+                item.add_css_class("item-menu")
+                item.add_css_class("voz-unir")
+                cont = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+                punto = Gtk.Box()
+                punto.add_css_class("barra-habla")
+                punto.add_css_class("punto-voz")
+                punto.add_css_class(hablantes.color_hablante(otra, getattr(self, "_mapa_voces", None))["clase"])
+                punto.set_valign(Gtk.Align.CENTER)
+                cont.append(punto)
+                lab = _lab_corta(hablantes.mostrar(otra), "cuerpo", chars=26)
+                cont.append(lab)
+                item.set_child(cont)
+                try:
+                    item.set_cursor_from_name("pointer")
+                    item.update_property([Gtk.AccessibleProperty.LABEL],
+                                         [tx.VOZ_UNIR_TIP.format(nombre=hablantes.mostrar(otra))])
+                except Exception:
+                    pass
+                item.connect("clicked", lambda *_a, f=al_unir: f())
+                _marcar_accion(item, al_unir)
+                lista.append(item)
+            col.append(lista)
+        pop.set_child(col)
+        pop.set_parent(boton)
+
+        def soltar(*_a):
+            # al cerrarse se suelta del botón (la fila puede rearmarse); fuera del recolector de Python
+            def _ya():
+                if pop.get_parent() is not None:
+                    pop.unparent()
+                if getattr(self, "_voz_pop", None) is pop:
+                    self._voz_pop = None
+                return False
+            GLib.idle_add(_ya)
+
+        pop.connect("closed", soltar)
+        self._voz_pop = pop
+        pop.popup()
+        campo.grab_focus()
+        campo.select_region(0, -1)
+
+    def _renombrar_voz(self, lid, viejo, nuevo):
+        """Cambia el nombre (o une, si `nuevo` ya es otra voz) y deja a mano el Deshacer."""
+        if lid in (getattr(self, "_voces_trabajo", None) or {}):
+            self.aviso(tx.VOCES_OCUPADO)        # separar reescribe la transcripción: esperar
+            return
+        try:
+            r = llamadas.renombrar_hablante(lid, viejo, nuevo)
+        except Exception as e:
+            self.aviso(error_humano(e))
+            return
+        if not r.get("ok"):
+            if r.get("motivo") == "vacio":
+                self.aviso(tx.VOZ_VACIO)
+            return
+        fmt = tx.VOZ_UNIDAS if r.get("unidas") else tx.VOZ_RENOMBRADA
+        self._tras_cambio_voces(lid, fmt.format(viejo=hablantes.mostrar(r["viejo"]),
+                                                nuevo=hablantes.mostrar(r["nombre"])), r["antes"])
+
+    def _tras_cambio_voces(self, lid, texto, antes):
+        self._repintar_voces(lid)
+        aid = []
+
+        def deshacer():
+            llamadas.reponer_hablantes(lid, antes)
+            self._repintar_voces(lid)
+            if aid:
+                self._cerrar_aviso(aid.pop())
+
+        aid.append(self._empujar_aviso(texto, check=True, dura=papelera.UNDO_MS,
+                                       acciones=[(tx.BTN_DESHACER, deshacer)]))
+
+    def _repintar_voces(self, lid):
+        """Los nombres aparecen en la transcripción, las tareas, las preguntas y la lista: se rearma todo
+        sin perder dónde estaba leyendo la persona."""
+        if getattr(self, "_llamada_sel", None) == lid:
+            adj = None
+            try:
+                adj = self._det_sw.get_vadjustment()
+                donde = adj.get_value()
+            except Exception:
+                adj = None
+            self._llenar_detalle_llamada()
+            if adj is not None:
+                def volver():
+                    try:
+                        adj.set_value(min(donde, max(0.0, adj.get_upper() - adj.get_page_size())))
+                    except Exception:
+                        pass
+                    return False
+                GLib.idle_add(volver)
+        try:
+            self._llenar_lista_llamadas()
+        except Exception:
+            pass
+
+    def _boton_separar_voces(self, c):
+        """«Separar voces» en la cabecera de la transcripción. None si esta grabación no tiene audio."""
+        lid = c["id"]
+        motivo = llamadas.se_puede_separar(c)
+        if motivo in ("sin_audio", "en_proceso", "sin_motor"):
+            return None
+        trabajando = getattr(self, "_voces_trabajo", {}).get(lid)
+        b = _boton(trabajando or tx.VOCES_BTN, "boton-vidrio", lambda i=lid: self._al_separar_voces(i))
+        b.set_tooltip_text(tx.VOCES_TIP)
+        b.set_sensitive(not trabajando)
+        self._voces_boton = (lid, b)
+        return b
+
+    def _al_separar_voces(self, lid, bajar=False):
+        from flow_lexa import transcribir as tr, voces
+        trabajo = getattr(self, "_voces_trabajo", None)
+        if trabajo is None:
+            trabajo = self._voces_trabajo = {}
+        if trabajo:
+            return
+        if llamadas.en_proceso_ligero() or self._grabando:
+            self.aviso(tx.VOCES_ESPERA)
+            return
+        d = llamadas.obtener(lid)
+        motivo = llamadas.se_puede_separar(d)
+        if motivo not in ("", "sin_modelo"):
+            self.aviso({"sin_audio": tx.VOCES_SIN_AUDIO, "sin_motor": tx.VOCES_SIN_MOTOR}.get(motivo, tx.VOCES_ESPERA))
+            return
+        if motivo == "sin_modelo" and not bajar:
+            # Bajar algo de internet nunca es sorpresa: se avisa cuánto pesa y lo decide la persona.
+            aid = []
+
+            def dale():
+                if aid:
+                    self._cerrar_aviso(aid.pop())
+                self._al_separar_voces(lid, bajar=True)
+
+            aid.append(self._empujar_aviso(tx.VOCES_FALTA.format(mb=voces.MODELO_MB), dura=papelera.UNDO_MS,
+                                           acciones=[(tx.VOCES_BAJAR_BTN, dale)]))
+            return
+        trabajo[lid] = tx.VOCES_SEPARANDO
+        estado = {"pct": None}
+
+        def pintar():
+            lid_b, b = getattr(self, "_voces_boton", (None, None))
+            if b is not None and lid_b == lid:
+                try:
+                    b.set_label(trabajo.get(lid) or tx.VOCES_BTN)
+                    b.set_sensitive(lid not in trabajo)
+                except Exception:
+                    pass
+
+        def tick():
+            if lid not in trabajo:
+                return False
+            if estado["pct"] is not None:
+                trabajo[lid] = tx.VOCES_BAJANDO.format(pct=estado["pct"])
+            else:
+                trabajo[lid] = tr.texto_progreso() or tx.VOCES_SEPARANDO
+            pintar()
+            return True
+
+        def work():
+            r = {"ok": False, "motivo": "falla"}
+            try:
+                if motivo == "sin_modelo":
+                    estado["pct"] = 0
+                    ok, por = voces.bajar_modelo(
+                        progreso=lambda b, t: estado.__setitem__("pct", int(100 * b / t) if t else 0))
+                    estado["pct"] = None
+                    if not ok:
+                        r = {"ok": False, "motivo": por}
+                        return
+                r = llamadas.separar_voces(lid)
+            except Exception as e:
+                r = {"ok": False, "motivo": "falla", "error": str(e)}
+            finally:
+                GLib.idle_add(fin, r)
+
+        def fin(r):
+            trabajo.pop(lid, None)
+            if not r.get("ok"):
+                pintar()
+                self.aviso({
+                    "red": tx.VOCES_ERR_RED, "dañado": tx.VOCES_ERR_RED, "disco": tx.VOCES_ERR_DISCO,
+                    "sin_motor": tx.VOCES_SIN_MOTOR, "sin_audio": tx.VOCES_SIN_AUDIO,
+                    "sin_voz": tx.VOCES_SIN_VOZ, "en_proceso": tx.VOCES_ESPERA,
+                }.get(r.get("motivo"), tx.VOCES_ERR))
+                return False
+            n = int(r.get("voces") or 0)
+            d2 = llamadas.obtener(lid) or {}
+            pistas = sum(1 for k in ("audio_yo", "audio_otra") if d2.get(k))
+            texto = tx.VOCES_LISTO_N.format(n=n) if n > max(1, pistas) else tx.VOCES_LISTO_1
+            self._tras_cambio_voces(lid, texto, r["antes"])
+            return False
+
+        pintar()
+        GLib.timeout_add(500, tick)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _fila_intervencion(self, g, con_audio=False, lid=None, nombres=None):
+        """Una intervención: barra de color, nombre + hora en un renglón, texto debajo y copiar al costado.
+        Si el mismo hablante sigue en el tramo siguiente, cada tramo lleva su hora. Con audio, la hora
+        es un botón que lleva ahí. Con `lid`, el nombre es un botón: cambiarlo o unir la voz con otra."""
+        colh = hablantes.color_hablante(g.get("quien") or "", getattr(self, "_mapa_voces", None))
+        fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(10))
         fila.add_css_class("intervencion")
         fila.add_css_class(colh["clase"])
         fila.set_hexpand(True)
@@ -5361,73 +6195,190 @@ class Ventana(Adw.ApplicationWindow):
         barra.add_css_class(colh["clase"])
         barra.set_valign(Gtk.Align.FILL)
         fila.append(barra)
-        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(2))
         col.set_hexpand(True)
         col.set_size_request(0, -1)
-        cabeza = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        quien = _lab(g.get("quien") or "", "quien-habla")
+
+        def hora(t, texto):
+            if not con_audio:
+                w = _lab(texto, "marca-habla")
+            else:
+                w = Gtk.Button(label=texto)
+                w.add_css_class("marca-habla")
+                w.set_tooltip_text(tx.ESCUCHAR_DESDE.format(marca=texto))
+                try:
+                    w.set_cursor_from_name("pointer")
+                except Exception:
+                    pass
+                ir = lambda seg=t: self._esc_ir(seg, sonar=True, seguir=True)
+                w.connect("clicked", lambda *_a: ir())
+                _marcar_accion(w, ir)
+            w.set_halign(Gtk.Align.START)
+            return w
+
+        textos = list(g.get("textos") or [g.get("texto") or ""])
+        tiempos = list(g.get("tiempos") or [])
+        if len(tiempos) != len(textos):
+            tiempos = [g.get("t") or 0] * len(textos)
+        cabeza = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+        if lid is None:
+            quien = _lab(hablantes.mostrar(g.get("quien") or ""), "quien-habla")
+        else:
+            quien = self._boton_voz(lid, g.get("quien") or "", nombres or [])
         quien.add_css_class(colh["clase"])
-        quien.set_hexpand(True)
+        quien.set_valign(Gtk.Align.BASELINE)
         cabeza.append(quien)
         if g.get("marca"):
-            mb = Gtk.Button(label=g.get("marca"))
-            mb.add_css_class("chip")
+            marca = hora(tiempos[0], g.get("marca"))
+            marca.set_valign(Gtk.Align.BASELINE)
+            cabeza.append(marca)
+        col.append(cabeza)
+        partes = []
+        for k, (t, texto) in enumerate(zip(tiempos, textos)):
+            caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(2))
+            caja.add_css_class("parte-habla")
+            if k and g.get("marca"):
+                caja.append(hora(t, marca_tiempo(t)))
+            cuerpo_k = _lab(texto, "cuerpo", wrap=True)
+            caja.append(cuerpo_k)
+            col.append(caja)
             try:
-                mb.set_cursor_from_name("pointer")
+                seg = float(t or 0)
+            except (TypeError, ValueError):
+                seg = 0.0
+            partes.append({"t": seg, "caja": caja, "cuerpo": cuerpo_k, "texto": texto})
+        fila._partes = partes
+        cuerpo = partes[0]["cuerpo"] if partes else None
+        fila.append(col)
+        copiar = Gtk.Button.new_from_icon_name("edit-copy-symbolic")
+        copiar.add_css_class("copiar-habla")
+        copiar.set_tooltip_text(tx.BTN_COPIAR)
+        copiar.set_valign(Gtk.Align.START)
+        try:
+            copiar.set_cursor_from_name("pointer")
+            copiar.update_property([Gtk.AccessibleProperty.LABEL], [tx.BTN_COPIAR])
+        except Exception:
+            pass
+        al_copiar = lambda t=g.get("texto") or "": self._copiar(t)
+        copiar.connect("clicked", lambda *_a: al_copiar())
+        _marcar_accion(copiar, al_copiar)
+        fila.append(copiar)
+        return fila, cuerpo
+
+    # ---- buscar dentro de la transcripción
+
+    def _armar_busca_trans(self):
+        """Renglón fijo arriba del detalle: campo, «3 de 12», anterior, siguiente y cerrar."""
+        barra = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(6))
+        barra.add_css_class("busca-trans")
+        barra.set_visible(False)
+        lupa = Gtk.Image.new_from_icon_name("lexa-buscar-symbolic")
+        lupa.set_pixel_size(px(15))
+        lupa.add_css_class("busca-lupa")
+        barra.append(lupa)
+        campo = Gtk.Entry()
+        campo.add_css_class("campo")
+        campo.set_placeholder_text(tx.BUSCAR_TRANS)
+        campo.set_hexpand(True)
+        campo.set_size_request(px(120), px(32))
+        campo.connect("changed", self._al_busca_trans)
+        barra.append(campo)
+        cuenta = _lab("", "busca-cuenta")
+        cuenta.set_valign(Gtk.Align.CENTER)
+        barra.append(cuenta)
+
+        def boton(icono, texto, fn):
+            b = Gtk.Button.new_from_icon_name(icono)
+            b.add_css_class("boton-icono")
+            b.set_valign(Gtk.Align.CENTER)
+            b.set_tooltip_text(texto)
+            try:
+                b.set_cursor_from_name("pointer")
+                b.update_property([Gtk.AccessibleProperty.LABEL], [texto])
             except Exception:
                 pass
-            mb.connect("clicked", lambda *_a, m=g.get("marca"): self._saltar_marca(m))
-            _marcar_accion(mb, lambda m=g.get("marca"): self._saltar_marca(m))
-            cabeza.append(mb)
-        col.append(cabeza)
-        cuerpo = _lab(g.get("texto") or "", "cuerpo", wrap=True)
-        col.append(cuerpo)
-        acc = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
-        acc.set_halign(Gtk.Align.END)
-        acc.append(_boton(tx.BTN_COPIAR, "boton-vidrio",
-                          lambda t=g.get("texto") or "": self._copiar(t)))
-        col.append(acc)
-        fila.append(col)
-        return fila, cuerpo
+            b.connect("clicked", lambda *_a: fn())
+            _marcar_accion(b, fn)
+            barra.append(b)
+            return b
+
+        self._busca_ant = boton("lexa-arriba-symbolic", tx.BUSCAR_TRANS_ANT, lambda: self._trans_siguiente(-1))
+        self._busca_sig = boton("lexa-abajo-symbolic", tx.BUSCAR_TRANS_SIG, lambda: self._trans_siguiente(1))
+        boton("lexa-cerrar-symbolic", tx.BUSCAR_TRANS_CERRAR, self._cerrar_busca_trans)
+        self._trans_busca = campo
+        self._busca_cuenta = cuenta
+        return barra
+
+    def _abrir_busca_trans(self):
+        barra, campo = self._busca_bar, self._trans_busca
+        if barra is None or campo is None or not self._trans_partes:
+            return False
+        barra.set_visible(True)
+        campo.grab_focus()
+        try:
+            campo.select_region(0, -1)
+        except Exception:
+            pass
+        self._al_busca_trans(campo)
+        return True
+
+    def _cerrar_busca_trans(self):
+        barra, campo = self._busca_bar, self._trans_busca
+        if barra is None or campo is None:
+            return
+        estaba = barra.get_visible()
+        tenia_foco = estaba and self.get_focus() is not None and self.get_focus().is_ancestor(barra)
+        barra.set_visible(False)
+        if campo.get_text():
+            campo.set_text("")
+        self._trans_hits = []
+        self._trans_hit_i = None
+        self._pintar_hits_trans()
+        if tenia_foco and self._det_sw is not None:
+            self._det_sw.grab_focus()
 
     def _al_busca_trans(self, entry):
         q = (entry.get_text() or "").strip()
         hits = []
-        for i, g in enumerate(getattr(self, "_trans_grupos", None) or []):
-            texto = g.get("texto") or ""
-            for a, z in hablantes.coincidencias(texto, q):
+        for i, parte in enumerate(self._trans_partes):
+            for a, z in hablantes.coincidencias(parte["texto"], q):
                 hits.append((i, a, z))
         self._trans_hits = hits
         self._trans_hit_i = 0 if hits else None
         self._pintar_hits_trans()
         if hits:
-            self._scroll_trans_a(hits[0][0])
+            self._scroll_trans_a(0)
 
     def _pintar_hits_trans(self):
         hits = getattr(self, "_trans_hits", None) or []
         activo = self._trans_hit_i
-        por_fila = {}
+        por_parte = {}
         for n, (i, a, z) in enumerate(hits):
-            por_fila.setdefault(i, []).append((a, z, n))
-        for i, cuerpo in enumerate(getattr(self, "_trans_cuerpos", None) or []):
-            pares = por_fila.get(i) or []
-            local = [(a, z) for a, z, _n in pares]
+            por_parte.setdefault(i, []).append((a, z, n))
+        fila_activa = None
+        for i, parte in enumerate(self._trans_partes):
+            pares = por_parte.get(i) or []
             act = None
-            if activo is not None:
-                for k, (_a, _z, n) in enumerate(pares):
-                    if n == activo:
-                        act = k
-                        break
-            if hasattr(cuerpo, "set_hits"):
-                cuerpo.set_hits(local, activo=act)
-        filas = getattr(self, "_trans_filas", None) or []
-        for i, fila in enumerate(filas):
-            if fila is None:
-                continue
-            if activo is not None and hits and hits[activo][0] == i:
+            for k, (_a, _z, n) in enumerate(pares):
+                if n == activo:
+                    act = k
+                    fila_activa = parte.get("fila")
+            parte["cuerpo"].set_hits([(a, z) for a, z, _n in pares], activo=act)
+        for fila in self._trans_filas:
+            if fila is fila_activa:
                 fila.add_css_class("busca-fila")
             else:
                 fila.remove_css_class("busca-fila")
+        cuenta = getattr(self, "_busca_cuenta", None)
+        if cuenta is not None:
+            campo = self._trans_busca
+            hay_texto = bool(campo is not None and (campo.get_text() or "").strip())
+            if hits:
+                cuenta.set_label(tx.BUSCAR_TRANS_N.format(i=(activo or 0) + 1, n=len(hits)))
+            else:
+                cuenta.set_label(tx.BUSCAR_TRANS_NADA if hay_texto else "")
+            for b in (self._busca_ant, self._busca_sig):
+                b.set_sensitive(len(hits) > 1)
 
     def _trans_siguiente(self, direccion=1):
         hits = getattr(self, "_trans_hits", None) or []
@@ -5435,43 +6386,480 @@ class Ventana(Adw.ApplicationWindow):
             return
         self._trans_hit_i = hablantes.siguiente_hit(hits, self._trans_hit_i, direccion)
         self._pintar_hits_trans()
-        i = hits[self._trans_hit_i][0]
-        self._scroll_trans_a(i)
+        self._scroll_trans_a(self._trans_hit_i)
 
     def _saltar_marca(self, marca):
         idx = hablantes.indice_marca(getattr(self, "_trans_grupos", None) or [], marca)
-        if idx is None:
+        if idx is None or not (0 <= idx < len(self._trans_filas)):
             self.aviso(tx.NO_MARCA_TIEMPO)
             return
-        self._scroll_trans_a(idx)
+        self._traer_a_la_vista(self._trans_filas[idx])
 
-    def _scroll_trans_a(self, idx):
-        filas = getattr(self, "_trans_filas", None) or []
-        scroll = getattr(self, "_trans_scroll", None)
-        if scroll is None or not (0 <= idx < len(filas)):
+    def _scroll_trans_a(self, n):
+        """Lleva la vista al resultado número n de la búsqueda (al renglón exacto, no solo a la fila)."""
+        hits = getattr(self, "_trans_hits", None) or []
+        if not (0 <= n < len(hits)):
             return
-        w = filas[idx]
-        parent = getattr(self, "_trans_inner", None) or scroll.get_child()
+        i, a, _z = hits[n]
+        cuerpo = self._trans_partes[i]["cuerpo"]
+
+        def ir():
+            try:
+                y, alto = cuerpo.y_de(a)
+            except Exception:
+                y, alto = 0, 0
+            self._traer_a_la_vista(cuerpo, y, alto or None)
+            return False
+
+        ir()
+        GLib.idle_add(ir)       # recién armado todavía no tiene tamaño: se repite con el tamaño real
+
+    def _zona_en_detalle(self, w, y=0.0, alto=None):
+        """(arriba, abajo) de un widget dentro del detalle, en las unidades del scroll. None si no se ve."""
+        base = self._llamadas_detalle
         try:
-            bounds = w.compute_bounds(parent)
-            if isinstance(bounds, tuple):
-                ok, rect = bounds
-                if not ok:
-                    return
-            else:
-                rect = bounds
-            if rect is None:
+            if base is None or not w.get_mapped():
+                return None
+            ok, rect = w.compute_bounds(base)
+            if not ok:
+                return None
+        except Exception:
+            return None
+        arriba = float(rect.get_y()) + float(y or 0)
+        return arriba, arriba + float(alto if alto else rect.get_height())
+
+    def _a_la_vista(self, w):
+        """True si al menos una parte del widget está dentro de lo que muestra el scroll."""
+        zona, sw = self._zona_en_detalle(w), self._det_sw
+        if zona is None or sw is None:
+            return False
+        adj = sw.get_vadjustment()
+        return zona[1] > adj.get_value() and zona[0] < adj.get_value() + adj.get_page_size()
+
+    def _traer_a_la_vista(self, w, y=0.0, alto=None):
+        """Mueve el scroll lo justo para que se vea: si ya está a la vista, no toca nada."""
+        zona, sw = self._zona_en_detalle(w, y, alto), self._det_sw
+        if zona is None or sw is None:
+            return
+        adj = sw.get_vadjustment()
+        val, pag, aire = adj.get_value(), adj.get_page_size(), px(28)
+        arriba, abajo = zona
+        if arriba - aire < val:
+            nuevo = arriba - aire
+        elif abajo + aire > val + pag:
+            nuevo = min(arriba - aire, abajo + aire - pag)
+        else:
+            return
+        adj.set_value(max(0.0, min(nuevo, adj.get_upper() - pag)))
+
+    # ---- escuchar la grabación
+
+    def _esc_sincronizar(self, c):
+        """Deja el reproductor en la grabación que se ve; cambiar de grabación corta el audio.
+        Devuelve qué audio tiene (reproductor.analizar)."""
+        lid = c["id"] if c else None
+        if self._esc is not None and self._esc_lid != lid:
+            self._esc_cerrar()
+        self._esc_lid = lid
+        if c is None:
+            self._esc_info = None
+        elif self._esc is None:
+            self._esc_info = reproductor.analizar(c)
+        return self._esc_info or {}
+
+    def _esc_cerrar(self):
+        r, self._esc = self._esc, None
+        if self._esc_tid:
+            GLib.source_remove(self._esc_tid)
+            self._esc_tid = 0
+        if self._esc_pend_tid:
+            GLib.source_remove(self._esc_pend_tid)
+            self._esc_pend_tid = 0
+        self._esc_pend = None
+        if r is not None:
+            r.cerrar()
+
+    def _esc_pausar(self):
+        r = getattr(self, "_esc", None)
+        if r is not None and r.sonando():
+            r.pausar()
+            self._esc_refrescar()
+
+    def _esc_obtener(self):
+        info = self._esc_info or {}
+        if info.get("estado") != "ok":
+            return None
+        if self._esc is None:
+            lid = self._esc_lid
+            self._esc = reproductor.Reproductor(
+                info, al_cambiar=lambda motivo: GLib.idle_add(self._esc_evento, lid, motivo))
+        return self._esc
+
+    def _esc_evento(self, lid, motivo):
+        """Algo cambió solo: terminó, falló o lo cortaron de afuera. Llega desde el hilo del audio."""
+        r = self._esc
+        if r is None or lid != self._esc_lid:
+            return False
+        if motivo == "error":
+            self._esc_avisar_error(r)
+        elif motivo == "cortado" and grabador.esta_grabando():
+            self.aviso(tx.ESCUCHAR_CORTADO_GRAB)
+        self._esc_refrescar()
+        return False
+
+    def _esc_avisar_error(self, r):
+        if r.error == "sin_programa":
+            from flow_lexa import distro
+            self.aviso(tx.ESCUCHAR_SIN_PROGRAMA.format(comando=distro.comando_instalar("pipewire")))
+        else:
+            self.aviso(tx.ESCUCHAR_NO_ARRANCA)
+
+    def _esc_puede_sonar(self):
+        if grabador.esta_grabando():
+            self.aviso(tx.ESCUCHAR_GRABANDO)
+            return False
+        return True
+
+    def _esc_alternar(self):
+        r = self._esc_obtener()
+        if r is None:
+            return
+        if r.sonando():
+            r.pausar()
+        elif self._esc_puede_sonar():
+            self._esc_aplicar_pend()
+            if not r.reproducir():
+                self._esc_avisar_error(r)
+            self._esc_andar()
+        self._esc_refrescar()
+
+    def _esc_ir(self, seg, sonar=False, seguir=False):
+        """Va a ese segundo. sonar=True arranca desde ahí; si no, respeta si estaba sonando o en pausa."""
+        r = self._esc_obtener()
+        if r is None:
+            return
+        if self._esc_pend_tid:
+            GLib.source_remove(self._esc_pend_tid)
+            self._esc_pend_tid = 0
+        self._esc_pend = None
+        self._esc_seguir = self._esc_seguir or seguir
+        if sonar:
+            if not self._esc_puede_sonar():
                 return
-            adj = scroll.get_vadjustment()
-            y = float(rect.get_y()) if hasattr(rect, "get_y") else 0.0
-            adj.set_value(max(0, y - 8))
+            ok = r.reproducir(desde=seg)
+        else:
+            ok = r.ir_a(seg)
+        if not ok:
+            self._esc_avisar_error(r)
+        self._esc_andar()
+        self._esc_refrescar()
+
+    def _esc_saltar(self, delta):
+        r = self._esc_obtener()
+        if r is None:
+            return
+        base = self._esc_pend if self._esc_pend is not None else r.posicion()
+        self._esc_ir(base + delta)
+
+    def _esc_velocidad(self):
+        """Cada toque pasa a la velocidad siguiente: 1× → 1,25× → 1,5× → 2× → 0,75× → 1×."""
+        r = self._esc_obtener()
+        if r is None:
+            return
+        vs = reproductor.VELOCIDADES
+        orden = [v for v in vs if v >= 1.0] + [v for v in vs if v < 1.0]
+        r.fijar_velocidad(orden[(orden.index(r.velocidad) + 1) % len(orden)] if r.velocidad in orden else 1.0)
+        self._esc_andar()
+        self._esc_refrescar()
+
+    def _esc_al_arrastrar(self, _barra, _tipo, valor):
+        """El usuario mueve la barra: la hora cambia ya, y el audio salta cuando deja de moverla."""
+        r = self._esc_obtener()
+        if r is None:
+            return True
+        self._esc_pend = max(0.0, min(float(valor), r.duracion))
+        lab = self._esc_w.get("actual")
+        if lab is not None:
+            lab.set_label(reproductor.reloj(self._esc_pend))
+        if self._esc_pend_tid:
+            GLib.source_remove(self._esc_pend_tid)
+        self._esc_pend_tid = GLib.timeout_add(160, self._esc_aplicar_pend)
+        return False
+
+    def _esc_aplicar_pend(self):
+        self._esc_pend_tid = 0
+        seg = self._esc_pend
+        if seg is not None:
+            self._esc_ir(seg)
+        return False
+
+    def _esc_andar(self):
+        if not self._esc_tid:
+            self._esc_tid = GLib.timeout_add(100, self._esc_tick)
+
+    def _esc_tick(self):
+        r = self._esc
+        self._esc_refrescar()
+        if r is None or not r.sonando():
+            self._esc_tid = 0
+            return False
+        return True
+
+    def _esc_refrescar(self):
+        """Pone al día el botón, la barra, la hora y la frase marcada."""
+        r, w = self._esc, self._esc_w
+        if w:
+            sonando = r is not None and r.sonando()
+            pos = r.posicion() if r is not None else 0.0
+            icono = "lexa-pausa-symbolic" if sonando else "lexa-play-symbolic"
+            if w.get("icono") != icono:
+                w["icono"] = icono
+                w["play"].set_icon_name(icono)
+                texto = tx.ESCUCHAR_PAUSA if sonando else tx.ESCUCHAR_PLAY
+                w["play"].set_tooltip_text(texto)
+                try:
+                    w["play"].update_property([Gtk.AccessibleProperty.LABEL], [texto])
+                except Exception:
+                    pass
+            if self._esc_pend is None:
+                w["barra"].set_value(pos)
+                w["actual"].set_label(reproductor.reloj(pos))
+            vel = reproductor.texto_velocidad(r.velocidad if r is not None else 1.0)
+            if w["vel"].get_label() != vel:
+                w["vel"].set_label(vel)
+        self._esc_marcar_frase()
+
+    def _esc_marcar_frase(self):
+        """Marca lo que se está diciendo. La vista lo sigue solo si la frase anterior estaba a la vista
+        (o si se tocó una hora): quien se fue a leer otra parte no pierde su lugar."""
+        partes, r = self._trans_partes, self._esc
+        act = ()
+        if partes and r is not None and r.activo():
+            act = tuple(reproductor.activos([p["t"] for p in partes], r.posicion()))
+        if act == self._esc_act:
+            return
+        previas = self._esc_act or ()
+        se_veia = any(self._a_la_vista(partes[i]["caja"]) for i in previas if i < len(partes))
+        self._esc_act = act
+        filas = []
+        for i, parte in enumerate(partes):
+            if i in act:
+                parte["caja"].add_css_class("sonando")
+                filas.append(parte.get("fila"))
+            else:
+                parte["caja"].remove_css_class("sonando")
+        for fila in self._trans_filas:
+            if any(fila is f for f in filas):
+                fila.add_css_class("sonando")
+            else:
+                fila.remove_css_class("sonando")
+        if act and (se_veia or self._esc_seguir):
+            self._esc_seguir = False
+            self._traer_a_la_vista(partes[act[0]]["caja"])
+
+    def _llenar_dock(self, c, info):
+        """La barra de abajo: controles si hay audio; si no, por qué no se puede escuchar."""
+        dock = self._esc_dock
+        if dock is None:
+            return
+        self._vaciar(dock)
+        self._esc_w = {}
+        if c is None:
+            dock.set_visible(False)
+            return
+        dock.set_visible(True)
+        estado = info.get("estado")
+        msj, boton = None, None
+        if estado == "ok":
+            if not reproductor.programa():
+                from flow_lexa import distro
+                msj = tx.ESCUCHAR_SIN_PROGRAMA.format(comando=distro.comando_instalar("pipewire"))
+        elif estado == "borrado":
+            msj = tx.ESCUCHAR_BORRADO
+            if papelera.audio_en_papelera(c["id"]):
+                boton = _boton(tx.ESCUCHAR_RECUPERAR, "boton-vidrio",
+                               lambda i=c["id"]: self._al_recuperar_audio(i))
+        elif estado == "roto":
+            msj = tx.ESCUCHAR_ROTO
+        elif estado == "falta":
+            msj = tx.ESCUCHAR_FALTA
+        else:
+            msj = tx.ESCUCHAR_SIN_AUDIO
+        if msj:
+            fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(10))
+            fila.set_valign(Gtk.Align.CENTER)
+            img = Gtk.Image.new_from_icon_name("audio-x-generic-symbolic")
+            img.set_pixel_size(px(16))
+            img.add_css_class("esc-msj-icono")
+            img.set_valign(Gtk.Align.START)
+            img.set_margin_top(px(2))
+            fila.append(img)
+            fila.append(_lab(msj, "esc-msj", wrap=True))
+            if boton is not None:
+                boton.set_halign(Gtk.Align.END)
+                fila.append(boton)
+            dock.append(fila)
+            return
+        dur = float(info.get("duracion") or 0)
+        r = self._esc
+
+        def boton_txt(texto, clase, fn, tip):
+            b = Gtk.Button(label=texto)
+            b.add_css_class(clase)
+            b.set_valign(Gtk.Align.CENTER)
+            b.set_tooltip_text(tip)
+            try:
+                b.set_cursor_from_name("pointer")
+                b.update_property([Gtk.AccessibleProperty.LABEL], [tip])
+            except Exception:
+                pass
+            b.connect("clicked", lambda *_a: fn())
+            _marcar_accion(b, fn)
+            return b
+
+        fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(6))
+        fila.set_valign(Gtk.Align.CENTER)
+        fila.append(boton_txt(tx.ESCUCHAR_ATRAS_BTN, "esc-salto",
+                              lambda: self._esc_saltar(-reproductor.SALTO_S), tx.ESCUCHAR_ATRAS))
+        play = Gtk.Button.new_from_icon_name("lexa-play-symbolic")
+        play.add_css_class("esc-play")
+        play.set_valign(Gtk.Align.CENTER)
+        try:
+            play.set_cursor_from_name("pointer")
         except Exception:
             pass
-        for i, fila in enumerate(filas):
-            if i == idx:
-                fila.add_css_class("busca-fila")
-            else:
-                fila.remove_css_class("busca-fila")
+        play.connect("clicked", lambda *_a: self._esc_alternar())
+        _marcar_accion(play, self._esc_alternar)
+        fila.append(play)
+        fila.append(boton_txt(tx.ESCUCHAR_ADELANTE_BTN, "esc-salto",
+                              lambda: self._esc_saltar(reproductor.SALTO_S), tx.ESCUCHAR_ADELANTE))
+        total = reproductor.reloj(dur)
+        actual = _lab(reproductor.reloj(0), "esc-tiempo")
+        actual.set_width_chars(len(total))
+        actual.set_xalign(1.0)
+        actual.set_margin_start(px(6))
+        fila.append(actual)
+        barra = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.0, max(dur, 0.1), 1.0)
+        barra.add_css_class("esc-barra")
+        barra.set_draw_value(False)
+        barra.set_hexpand(True)
+        barra.set_size_request(px(80), -1)
+        barra.set_increments(reproductor.SALTO_S, reproductor.SALTO_S * 3)
+        barra.set_tooltip_text(tx.ESCUCHAR_POSICION)
+        try:
+            barra.update_property([Gtk.AccessibleProperty.LABEL], [tx.ESCUCHAR_POSICION])
+        except Exception:
+            pass
+        barra.connect("change-value", self._esc_al_arrastrar)
+        fila.append(barra)
+        fila.append(_lab(total, "esc-tiempo"))
+        vel = boton_txt(reproductor.texto_velocidad(r.velocidad if r is not None else 1.0), "esc-vel",
+                        self._esc_velocidad, tx.ESCUCHAR_VELOCIDAD)
+        vel.set_size_request(px(52), -1)
+        fila.append(vel)
+        dock.append(fila)
+        notas = [{"solo_yo": tx.ESCUCHAR_SOLO_YO, "solo_otra": tx.ESCUCHAR_SOLO_OTRA,
+                  "incompleto": tx.ESCUCHAR_INCOMPLETO}[n] for n in info.get("notas") or []]
+        if notas:
+            dock.append(_lab(" ".join(notas), "esc-msj", wrap=True))
+        self._esc_w = {"play": play, "barra": barra, "actual": actual, "vel": vel, "icono": None}
+
+    def _tecla_escuchar(self, keyval, state):
+        """Teclas de la grabación, antes que los widgets: espacio = escuchar/pausar, flechas = saltar 10 s,
+        y Enter/Escape dentro del buscador. No le saca el espacio a un campo de texto ni a un botón
+        elegido con el teclado."""
+        if self._pagina != "grabaciones" or self._esc_dock is None:
+            return False
+        if (self._buscar_abierto or self._nota_abierto or self._resumir_abierto
+                or getattr(self, "_diario_abierto", False)):
+            return False
+        try:
+            if self.get_visible_dialog() is not None:
+                return False
+        except Exception:
+            pass
+        foco = self.get_focus()
+        barra = self._busca_bar
+        if foco is not None and barra is not None and barra.get_visible() and foco.is_ancestor(barra):
+            if keyval == Gdk.KEY_Escape:
+                self._cerrar_busca_trans()
+                return True
+            if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and isinstance(foco, (Gtk.Editable, Gtk.Text)):
+                self._trans_siguiente(-1 if state & Gdk.ModifierType.SHIFT_MASK else 1)
+                return True
+            return False
+        if state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK
+                    | Gdk.ModifierType.SUPER_MASK | Gdk.ModifierType.SHIFT_MASK):
+            return False
+        if (self._esc_info or {}).get("estado") != "ok" or not self._esc_w:
+            return False
+        if foco is not None:
+            if isinstance(foco, (Gtk.Editable, Gtk.Text, Gtk.TextView)):
+                return False
+            if foco.get_ancestor(Gtk.Popover) is not None:
+                return False
+        if keyval in (Gdk.KEY_space, Gdk.KEY_KP_Space):
+            con_teclado = False
+            try:
+                con_teclado = bool(self.get_focus_visible())
+            except Exception:
+                pass
+            if con_teclado and isinstance(foco, (Gtk.Button, Interruptor, Gtk.CheckButton)):
+                return False        # eligió ese control con el teclado: el espacio es suyo
+            self._esc_alternar()
+            return True
+        if keyval in (Gdk.KEY_Left, Gdk.KEY_KP_Left, Gdk.KEY_Right, Gdk.KEY_KP_Right):
+            if self._esc is None or not self._esc.activo() or isinstance(foco, Gtk.Scale):
+                return False        # sin audio en marcha, las flechas mueven el foco como siempre
+            atras = keyval in (Gdk.KEY_Left, Gdk.KEY_KP_Left)
+            self._esc_saltar(-reproductor.SALTO_S if atras else reproductor.SALTO_S)
+            return True
+        return False
+
+    def _confirmar_borrar_audio(self, lid, titulo, nbytes):
+        dlg = Adw.AlertDialog(
+            heading=tx.AUDIO_BORRAR_TIT,
+            body=tx.AUDIO_BORRAR_BODY.format(
+                tam=formatear_bytes(nbytes), titulo=truncar(titulo, 80),
+                dias=tx.n_dias(papelera.dias_retencion())),
+        )
+        dlg.add_response("cancel", tx.BTN_CANCELAR)
+        dlg.add_response("borrar", tx.AUDIO_BORRAR_BTN)
+        dlg.set_response_appearance("borrar", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+        dlg.set_default_response("cancel")
+
+        def done(d, res):
+            try:
+                r = d.choose_finish(res)
+            except Exception:
+                return
+            if r != "borrar":
+                return
+            if self._esc_lid == lid:
+                self._esc_cerrar()          # suelta los archivos antes de moverlos
+            try:
+                pid = papelera.tirar_audio(lid)
+            except Exception as err:        # p. ej. disco de solo lectura: avisar, no fallar callado
+                self.aviso(error_humano(err))
+                return
+            self._tras_borrar(pid)
+
+        dlg.choose(self, None, done)
+
+    def _al_recuperar_audio(self, lid):
+        pid = papelera.audio_en_papelera(lid)
+        try:
+            ok = bool(pid) and papelera.restaurar(pid)
+        except Exception as err:
+            self.aviso(error_humano(err))
+            return
+        if ok:
+            self._undo_ids = [x for x in self._undo_ids if x != int(pid)]
+            self.aviso(tx.AUDIO_RECUPERADO, check=True)
+        else:
+            self.aviso(tx.AUDIO_NO_RECUPERA)
+        self._llenar_detalle_llamada()
 
     def _al_cerebro(self, lid, actualizar=False):
         if ajustes.confirmar_cerebro():
@@ -5995,7 +7383,7 @@ class Ventana(Adw.ApplicationWindow):
         except Exception:
             pass
         url_e.set_hexpand(True)
-        url_e.set_size_request(-1, px(40))
+        url_e.set_size_request(-1, px(34))
         ver.append(url_e)
         self._cal_url_e = url_e
         fila_p = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -6032,7 +7420,7 @@ class Ventana(Adw.ApplicationWindow):
         if cl.get("client_secret"):
             sec_e.set_text(cl["client_secret"])
         sec_e.set_hexpand(True)
-        sec_e.set_size_request(-1, px(40))
+        sec_e.set_size_request(-1, px(34))
         editar.append(cid_e)
         editar.append(sec_e)
         editar.append(_boton(
@@ -6686,7 +8074,7 @@ class Ventana(Adw.ApplicationWindow):
         btn.add_css_class("check-boton")
         btn.set_valign(Gtk.Align.CENTER)
         ok = Gtk.Image.new_from_icon_name("object-select-symbolic")
-        ok.set_pixel_size(px(14))
+        ok.set_pixel_size(px(11))
         ok.add_css_class("check-ok")
         ok.set_halign(Gtk.Align.CENTER)
         ok.set_valign(Gtk.Align.CENTER)
@@ -7600,7 +8988,7 @@ class Ventana(Adw.ApplicationWindow):
         except Exception:
             pass
         combo.set_valign(Gtk.Align.CENTER)
-        combo.set_size_request(-1, px(40))
+        combo.set_size_request(-1, px(34))
         combo.set_selected(0)
         patron.connect("activate", lambda *_: self._agregar_est(patron.get_text(), combo))
         form.append(patron)
@@ -7821,7 +9209,17 @@ class Ventana(Adw.ApplicationWindow):
         sw = Interruptor(active=bool(activo))
         sw.set_valign(Gtk.Align.CENTER)
         sw.set_etiqueta(titulo)
-        sw.connect("notify::active", al_cambiar)
+
+        def _cambio(*a):
+            al_cambiar(*a)
+            # Los interruptores se guardan solos: una confirmación breve para que se note.
+            try:
+                if sw.get_mapped():
+                    self._avisar_guardado()
+            except Exception:
+                pass
+
+        sw.connect("notify::active", _cambio)
         conectar_fila(fila, sw, zona=col)
         fila.append(col)
         fila.append(sw)
@@ -8039,20 +9437,26 @@ class Ventana(Adw.ApplicationWindow):
         box.add_css_class("pagina")
         return box
 
+    def _grupo_ajustes(self, box, titulo, filas):
+        """Un título chico y una sola tarjeta con las filas separadas por una línea fina."""
+        box.append(_lab(titulo, "titulo-grupo-ajustes"))
+        card = _tarjeta()
+        card.add_css_class("grupo-ajustes")
+        for i, fila in enumerate(filas):
+            if i:
+                card.append(_sep())
+            card.append(fila)
+        box.append(card)
+        return card
+
     def _ajustes_general(self):
         box = self._ajustes_caja()
         box.append(_lab(tx.AJUSTES_CAT_GENERAL, "titulo-pagina"))
-        sil = _tarjeta()
-        fila_sil, sw_sil = self._fila_sw(
-            tx.MODO_SILENCIO, tx.MODO_SILENCIO_DET,
-            ajustes.modo_silencio(), self._al_modo_silencio,
-            icono="notifications-disabled-symbolic",
-        )
-        sil.append(fila_sil)
-        box.append(sil)
-        tema = _tarjeta()
+
+        # Apariencia: tema, idioma y movimiento.
         chips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         chips.add_css_class("segmento")
+        chips.add_css_class("segmento-compacto")  # deja lugar al texto de la fila
         chips.set_homogeneous(True)
         actual = ajustes.tema()
         self._tema_chips = []
@@ -8072,14 +9476,13 @@ class Ventana(Adw.ApplicationWindow):
             b.connect("clicked", lambda *_a, c=clave: self._al_tema(c))
             chips.append(b)
             self._tema_chips.append((clave, b))
-        tema.append(self._fila_ajustes(
+        tema = self._fila_ajustes(
             tx.TEMA, tx.TEMA_DET,
             icono="preferences-desktop-appearance-symbolic", control=chips,
-        ))
-        box.append(tema)
-        icard = _tarjeta()
+        )
         ichips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         ichips.add_css_class("segmento")
+        ichips.add_css_class("segmento-compacto")  # deja lugar al texto de la fila
         ichips.set_homogeneous(True)
         guardado = (ajustes.leer("idioma") or "").strip().lower()
         idioma_sel = guardado if guardado in tx.IDIOMAS else tx.IDIOMA_ACTUAL
@@ -8096,20 +9499,28 @@ class Ventana(Adw.ApplicationWindow):
             b.connect("clicked", lambda *_a, c=clave: self._al_idioma(c))
             ichips.append(b)
             self._idioma_chips.append((clave, b))
-        icard.append(self._fila_ajustes(
+        fila_idioma = self._fila_ajustes(
             tx.IDIOMA_APP, tx.IDIOMA_APP_DET,
             icono="preferences-desktop-locale-symbolic", control=ichips,
-        ))
-        box.append(icard)
-        mcard = _tarjeta()
-        fila_m, sw = self._fila_sw(
+        )
+        fila_m, _sw_m = self._fila_sw(
             tx.REDUCIR, tx.REDUCIR_DET2,
             ajustes.reducir_movimiento(), self._al_reducir,
             icono="preferences-desktop-accessibility-symbolic",
         )
-        mcard.append(fila_m)
-        box.append(mcard)
-        scard = _tarjeta()
+        fila_tr, self._sw_transparente = self._fila_sw(
+            tx.TRANSPARENTE, tx.TRANSPARENTE_DET,
+            ajustes.transparente(), self._al_transparente,
+            icono="image-x-generic-symbolic",
+        )
+        self._grupo_ajustes(box, tx.AJUSTES_GRUPO_APARIENCIA, (tema, fila_tr, fila_idioma, fila_m))
+
+        # Avisos: silencio y voz de recordatorios.
+        fila_sil, _sw_sil = self._fila_sw(
+            tx.MODO_SILENCIO, tx.MODO_SILENCIO_DET,
+            ajustes.modo_silencio(), self._al_modo_silencio,
+            icono="notifications-disabled-symbolic",
+        )
         fila_s, sw_s = self._fila_sw(
             tx.SONIDO_REC,
             tx.SONIDO_REC_DET,
@@ -8117,11 +9528,11 @@ class Ventana(Adw.ApplicationWindow):
             self._al_sonido,
             icono="audio-volume-high-symbolic",
         )
-        scard.append(fila_s)
         self._sw_sonido = sw_s
         sw_s.set_sensitive(not ajustes.modo_silencio())
-        box.append(scard)
-        ocard = _tarjeta()
+        self._grupo_ajustes(box, tx.AJUSTES_GRUPO_AVISOS, (fila_sil, fila_s))
+
+        # Aplicación: carpeta de notas, guía y actualizaciones.
         ctl_o = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         ctl_o.set_valign(Gtk.Align.CENTER)
         self._lab_obsidian = Gtk.Label(label="")
@@ -8133,31 +9544,26 @@ class Ventana(Adw.ApplicationWindow):
         self._btn_obsidian_quitar = _boton(
             tx.OBSIDIAN_QUITAR, "boton-vidrio", self._quitar_obsidian)
         ctl_o.append(self._btn_obsidian_quitar)
-        ocard.append(self._fila_ajustes(
+        fila_o = self._fila_ajustes(
             tx.OBSIDIAN_CARPETA, tx.OBSIDIAN_CARPETA_DET,
             icono="folder-symbolic", control=ctl_o,
-        ))
-        box.append(ocard)
-        self._refrescar_obsidian()
-        arr = _tarjeta()
+        )
         btn_arr = _boton(tx.ARRANQUE_REABRIR, "boton-vidrio", self._reabrir_arranque)
-        arr.append(self._fila_ajustes(
+        fila_arr = self._fila_ajustes(
             tx.ARRANQUE_TIT, tx.RECORRIDO_DET,
             icono="help-about-symbolic", control=btn_arr,
-        ))
-        box.append(arr)
-        acard = _tarjeta()
-        fila_a, sw_a = self._fila_sw(
+        )
+        fila_a, _sw_a = self._fila_sw(
             tx.ACT_SW, tx.ACT_SW_DET, ajustes.avisar_actualizacion(),
             self._al_avisar_actualizacion, icono="software-update-available-symbolic",
         )
-        acard.append(fila_a)
         self._btn_buscar_act = _boton(tx.ACT_BUSCAR, "boton-vidrio", self._al_buscar_actualizacion)
-        acard.append(self._fila_ajustes(
-            tx.ACT_TIT, "", icono="view-refresh-symbolic", control=self._btn_buscar_act,
-        ))
-        acard.append(_lab(tx.ACT_VERSION.format(v=actualizar.version_instalada()), "meta"))
-        box.append(acard)
+        fila_buscar = self._fila_ajustes(
+            tx.ACT_TIT, tx.ACT_VERSION.format(v=actualizar.version_instalada()),
+            icono="view-refresh-symbolic", control=self._btn_buscar_act,
+        )
+        self._grupo_ajustes(box, tx.AJUSTES_GRUPO_APP, (fila_o, fila_arr, fila_a, fila_buscar))
+        self._refrescar_obsidian()
         return box
 
     def _ajustes_lexa_voz(self):
@@ -8333,7 +9739,51 @@ class Ventana(Adw.ApplicationWindow):
         )
         rcard.append(fila_r)
         box.append(rcard)
+        from flow_lexa import detector_llamadas as det
+        acard = _tarjeta()
+        fila_a, _sw_a = self._fila_sw(
+            tx.AVISO_LLAMADA_SW, tx.AVISO_LLAMADA_SW_DET, det.activo(),
+            self._al_aviso_llamada, icono="call-start-symbolic",
+        )
+        acard.append(fila_a)
+        self._aviso_mudas_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        acard.append(self._aviso_mudas_box)
+        self._pintar_apps_mudas()
+        box.append(acard)
         return box
+
+    def _pintar_apps_mudas(self):
+        """Apps con «No preguntar más»: una fila cada una, con el botón para deshacerlo."""
+        from flow_lexa import detector_llamadas as det
+        caja = getattr(self, "_aviso_mudas_box", None)
+        if caja is None:
+            return
+        self._vaciar(caja)
+        mudas = det.silenciadas()
+        caja.set_visible(bool(mudas))
+        for m in mudas:
+            caja.append(_sep())
+            caja.append(self._fila_ajustes(
+                m["nombre"], tx.AVISO_LLAMADA_MUDA_DET, icono="audio-input-microphone-symbolic",
+                control=_boton(tx.AVISO_LLAMADA_VOLVER, "boton-vidrio",
+                               lambda k=m["clave"]: self._al_volver_a_preguntar(k)),
+            ))
+
+    def _al_volver_a_preguntar(self, clave):
+        from flow_lexa import detector_llamadas as det
+        try:
+            det.volver_a_preguntar(clave)
+        except Exception as err:
+            self.aviso(error_humano(err))
+            return
+        self._pintar_apps_mudas()
+        self._avisar_guardado()
+
+    def _al_aviso_llamada(self, sw, *_a):
+        try:
+            ajustes.guardar("aviso_llamada", "1" if sw.get_active() else "0")
+        except Exception as err:
+            self.aviso(error_humano(err))
 
     def _al_resumir_auto(self, sw, *_a):
         try:
@@ -8642,7 +10092,7 @@ class Ventana(Adw.ApplicationWindow):
         except Exception:
             pass
         url_e.set_hexpand(True)
-        url_e.set_size_request(-1, px(40))
+        url_e.set_size_request(-1, px(34))
         vis = {"on": False}
 
         def toggle_url():
@@ -8661,21 +10111,20 @@ class Ventana(Adw.ApplicationWindow):
         col.append(fila_u)
         btn_g = _boton(tx.CAL_LINK_CONECTAR, "boton-principal",
                        lambda: self._guardar_ics_url(url_e.get_text()))
-        btn_g.set_halign(Gtk.Align.END)
-        col.append(btn_g)
+        fila_u.append(btn_g)
         # Título arriba y el campo debajo, a todo el ancho: al lado, con la ventana chica,
         # el texto quedaba en una columna angosta y se cortaba.
         card.append(self._fila_ajustes(
             tx.CAL_LINK_TITULO, tx.CAL_LINK_DET,
             icono="x-office-calendar-symbolic",
         ))
-        col.set_margin_start(px(16))
-        col.set_margin_end(px(16))
+        col.set_margin_start(px(2))
+        col.set_margin_end(px(2))
         col.set_margin_bottom(px(8))
         card.append(col)
         ayuda = _lab(tx.CAL_LINK_AYUDA, "meta", wrap=True)
-        ayuda.set_margin_start(px(16))
-        ayuda.set_margin_end(px(16))
+        ayuda.set_margin_start(px(2))
+        ayuda.set_margin_end(px(2))
         ayuda.set_margin_bottom(px(12))
         card.append(ayuda)
         return card
@@ -8806,7 +10255,7 @@ class Ventana(Adw.ApplicationWindow):
         if cl.get("client_secret"):
             sec_e.set_text(cl["client_secret"])
         sec_e.set_hexpand(True)
-        sec_e.set_size_request(-1, px(40))
+        sec_e.set_size_request(-1, px(34))
 
         ics = _entry(tx.ARCHIVO_CAL, ajustes.leer("ics_path") or tx.GRABACIONES_SUB)
         ics.connect("activate", lambda *_: self._guardar_ics(ics.get_text()))
@@ -8974,7 +10423,7 @@ class Ventana(Adw.ApplicationWindow):
         if texto:
             e.set_text(texto)
         e.set_hexpand(True)
-        e.set_size_request(-1, px(40))
+        e.set_size_request(-1, px(34))
         e.set_valign(Gtk.Align.CENTER)
         return e
 
@@ -8997,7 +10446,7 @@ class Ventana(Adw.ApplicationWindow):
         url = Gtk.Entry()
         url.add_css_class("campo")
         url.set_placeholder_text(claves.URL_DEFECTO_LOCAL)
-        url.set_size_request(-1, px(40))
+        url.set_size_request(-1, px(34))
         fila_url = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         fila_url.append(_lab(tx.IA_URL, "meta"))
         fila_url.append(url)
@@ -9005,7 +10454,7 @@ class Ventana(Adw.ApplicationWindow):
         modelo = Gtk.Entry()
         modelo.add_css_class("campo")
         modelo.set_placeholder_text(tx.IA_MODELO)
-        modelo.set_size_request(-1, px(40))
+        modelo.set_size_request(-1, px(34))
         avanzado = Gtk.Expander()
         avanzado.add_css_class("mas-opciones")
         # Label propio con color de la app: el del tema de sistema salía casi invisible en claro.
@@ -9951,14 +11400,28 @@ class Ventana(Adw.ApplicationWindow):
             pass
         os.execv(sys.executable, [sys.executable, sys.argv[0], *args])
 
+    def _al_transparente(self, sw, *_a):
+        from flow_lexa import css as css_mod
+        activo = bool(sw.get_active())
+        try:
+            ajustes.guardar("tema", ajustes.tema())   # separa el "liquido" viejo
+            ajustes.guardar("transparente", "1" if activo else "0")
+        except Exception as err:
+            self.aviso(error_humano(err))
+            return
+        css_mod.sync_clase_oscuro(self, css_mod.oscuro_activo(Adw), transparente=activo)
+
     def _al_tema(self, clave):
         self._aplicar_tema(clave, aviso=True, inicial=False)
 
     def _aplicar_tema(self, clave, aviso=True, inicial=False):
         from flow_lexa import css as css_mod
-        clave = clave if clave in ("claro", "oscuro", "sistema") else "sistema"
+        clave = css_mod.normalizar_tema(clave)
+        transparente = ajustes.transparente()
         if not inicial:
             try:
+                # El "liquido" viejo guardaba las dos cosas juntas: se separan acá.
+                ajustes.guardar("transparente", "1" if transparente else "0")
                 ajustes.guardar("tema", clave)
             except Exception as err:
                 self.aviso(error_humano(err))
@@ -9969,10 +11432,35 @@ class Ventana(Adw.ApplicationWindow):
             else:
                 b.remove_css_class("activo")
         oscuro = css_mod.aplicar_esquema(Adw, clave)
-        css_mod.sync_clase_oscuro(self, oscuro)
+        css_mod.sync_clase_oscuro(self, oscuro, transparente=transparente)
         self._conectar_tema_sistema(clave)
         if aviso:
             self.aviso(tx.TEMA_AVISO.format(tema={"sistema": tx.TEMA_SISTEMA, "claro": tx.TEMA_CLARO, "oscuro": tx.TEMA_OSCURO}.get(clave, clave)), check=True)
+
+    def _vigilar_fondo(self):
+        """Al cambiar el fondo de pantalla, el transparente claro vuelve a elegir el color de las letras."""
+        from flow_lexa import fondo
+        try:
+            self._mon_fondo = Gio.File.new_for_path(fondo.ruta_noctalia()).monitor_file(
+                Gio.FileMonitorFlags.WATCH_MOVES, None)
+        except Exception:
+            self._mon_fondo = None
+            return
+
+        def al_cambiar(*_a):
+            if self._fondo_src:
+                GLib.source_remove(self._fondo_src)
+            self._fondo_src = GLib.timeout_add(400, aplicar)
+
+        def aplicar():
+            self._fondo_src = 0
+            if ajustes.transparente():
+                from flow_lexa import css as css_mod
+                css_mod.sync_clase_oscuro(self, css_mod.oscuro_activo(Adw), transparente=True)
+            return False
+
+        self._fondo_src = 0
+        self._mon_fondo.connect("changed", al_cambiar)
 
     def _conectar_tema_sistema(self, clave):
         """Si tema=sistema, sincroniza clase CSS cuando cambia el oscuro del SO."""
@@ -9993,7 +11481,7 @@ class Ventana(Adw.ApplicationWindow):
         def al_dark(_sm, _pspec=None):
             if ajustes.tema() != "sistema":
                 return
-            css_mod.sync_clase_oscuro(self, css_mod.oscuro_activo(Adw))
+            css_mod.sync_clase_oscuro(self, css_mod.oscuro_activo(Adw), transparente=ajustes.transparente())
 
         try:
             self._tema_sig = sm.connect("notify::dark", al_dark)
@@ -10253,6 +11741,9 @@ class Ventana(Adw.ApplicationWindow):
             gcal.set_calendario_escritura(cid)
         except Exception as err:
             self.aviso(error_humano(err))
+            return
+        if combo.get_mapped():
+            self._avisar_guardado()
 
     def _al_gcal_parser_ia(self, sw, *_a):
         try:

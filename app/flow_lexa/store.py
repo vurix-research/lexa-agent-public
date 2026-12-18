@@ -191,6 +191,10 @@ def _migrar(conn):
         conn.execute(
             "ALTER TABLE llamadas ADD COLUMN mis_notas TEXT NOT NULL DEFAULT ''"
         )
+    if "preguntas" not in cols_l:
+        conn.execute(
+            "ALTER TABLE llamadas ADD COLUMN preguntas TEXT NOT NULL DEFAULT '[]'"
+        )
     conn.execute(
         "CREATE TABLE IF NOT EXISTS ajustes ("
         "clave TEXT PRIMARY KEY, valor TEXT NOT NULL)"

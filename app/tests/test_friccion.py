@@ -68,7 +68,7 @@ def test_colores_estables_por_hablante_y_contraste():
         PALETA, YO_FG, OTRA_FG, color_hablante, contraste, indice_hablante,
     )
     assert color_hablante("Yo")["fg"] == YO_FG == "#2A2145"
-    assert color_hablante("Otra persona")["fg"] == OTRA_FG == "#4b7b63"
+    assert color_hablante("Otra persona")["fg"] == OTRA_FG == "#2f6b4f"
     assert indice_hablante("Yo") == 0
     assert indice_hablante("vos") == 0
     assert indice_hablante("Otra persona") == 1
@@ -191,7 +191,7 @@ def test_nota_md_negrita_sin_colores():
         assert "**Otra persona:** qué tal" in md
         assert "**Otra persona 2:** buenas" in md
         assert "#2A2145" not in md
-        assert "#4b7b63" not in md
+        assert "#2f6b4f" not in md
 
 
 def test_friccion_ui_teclado_cursor_y_confirmacion():
@@ -213,7 +213,7 @@ def test_friccion_ui_teclado_cursor_y_confirmacion():
     assert "button.boton-principal:disabled" in css.CSS
     assert "barra-habla" in css.CSS
     assert "#2A2145" in css.CSS
-    assert "#4b7b63" in css.CSS
+    assert "#2f6b4f" in css.CSS
     assert "grab" in (ROOT / "flow_lexa" / "pildora.py").read_text(encoding="utf-8")
     assert "grabbing" in (ROOT / "flow_lexa" / "pildora.py").read_text(encoding="utf-8")
     assert "boton-esconder:hover" in pildora.CSS

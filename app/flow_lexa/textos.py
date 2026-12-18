@@ -6,6 +6,10 @@ import os
 
 APP = "Lexa Agent"
 VENTANA = "Lexa"
+VENT_CERRAR = "Cerrar"
+VENT_MINIMIZAR = "Minimizar"
+VENT_AGRANDAR = "Agrandar"
+VENT_RESTAURAR = "Restaurar tamaño"
 
 # Palabras que no deben aparecer en los textos que ve el usuario.
 JERGA_PROHIBIDA = (
@@ -49,7 +53,7 @@ NAV = (
     ("inicio", "Inicio", "go-home-symbolic"),
     ("lexa", "Lexa", "audio-input-microphone-symbolic"),
     ("agenda", "Agenda", "x-office-calendar-symbolic"),
-    ("grabaciones", "Grabaciones", "audio-x-generic-symbolic"),
+    ("grabaciones", "Grabaciones", "lexa-grabaciones-symbolic"),
     ("dictado", "Dictado", "document-open-recent-symbolic"),
 )
 NAV_PIE = (
@@ -95,6 +99,8 @@ TECLA_F12 = "F12"
 TEMA_CLARO = "Claro"
 TEMA_OSCURO = "Oscuro"
 TEMA_SISTEMA = "Sistema"
+TRANSPARENTE = "Modo transparente"
+TRANSPARENTE_DET = "Se ve tu fondo de pantalla detrás. Funciona con claro y con oscuro."
 MODO_SILENCIO = "No molestar"
 MODO_SILENCIO_DET = "Sin sonido de recordatorios ni avisos hablados."
 ATAJO_CAMBIAR = "Cambiar"
@@ -996,6 +1002,9 @@ VACIAR_PAPELERA_TIT = '¿Vaciar la papelera?'
 VACIAR_PAPELERA_BODY = 'Se elimina para siempre todo lo que está acá. No se puede deshacer.'
 TEMA_DET = 'Claro, oscuro o del sistema.'
 TEMA = 'Tema'
+AJUSTES_GRUPO_APARIENCIA = 'Apariencia'
+AJUSTES_GRUPO_AVISOS = 'Avisos'
+AJUSTES_GRUPO_APP = 'Aplicación'
 REDUCIR_DET2 = 'Sin animaciones en la app.'
 SONIDO_REC = 'Sonido de recordatorios'
 SONIDO_REC_DET = 'Lexa habla al disparar un recordatorio.'
@@ -1658,5 +1667,130 @@ DOC_VERSION_AL_DIA = '{v} (al día)'
 DOC_VERSION_NUEVA = '{v} (hay una nueva: {nueva})'
 DOC_VERSION_NO = '{v} (no se pudo comprobar)'
 DOC_VERSION_DEV = '{v} (copia de desarrollo; se actualiza con git)'
+
+# Aviso al entrar a una llamada y mensaje de seguimiento
+AVISO_LLAMADA_TIT = '¿Grabo esta llamada?'
+AVISO_LLAMADA_DET = '{app} está usando el micrófono. Si grabás, avisale a la otra persona.'
+AVISO_LLAMADA_GRABAR = 'Grabar'
+AVISO_LLAMADA_NO = 'Ahora no'
+AVISO_LLAMADA_SILENCIAR = 'No preguntar más para {app}'
+AVISO_LLAMADA_SW = 'Preguntar si grabo al entrar a una llamada'
+AVISO_LLAMADA_SW_DET = 'Cuando otra app usa el micrófono, Lexa pregunta «¿La grabo?». Nunca graba sola.'
+AVISO_LLAMADA_MUDA_DET = 'Lexa no pregunta cuando esta app usa el micrófono.'
+AVISO_LLAMADA_VOLVER = 'Volver a preguntar'
+SEGUIMIENTO_BTN = 'Seguimiento'
+SEGUIMIENTO_TIP = 'Mensaje con lo acordado y las tareas, para copiar o abrir en el mail'
+SEGUIMIENTO_TIT = 'Mensaje de seguimiento'
+SEGUIMIENTO_PISTA = 'Armado con el resumen que ya tenés, sin gastar IA. Nunca se envía solo.'
+SEGUIMIENTO_ASUNTO = 'Seguimiento: {titulo}'
+SEGUIMIENTO_SALUDO = 'Hola:'
+SEGUIMIENTO_INTRO = 'Te paso lo que quedó de «{titulo}».'
+SEGUIMIENTO_ACORDADO = 'Lo acordado:'
+SEGUIMIENTO_TAREAS = 'Tareas:'
+SEGUIMIENTO_CIERRE = 'Si falta algo o entendí algo mal, avisame.'
+SEGUIMIENTO_FIRMA = 'Saludos'
+SEGUIMIENTO_ABRIR_MAIL = 'Abrir en el mail'
+SEGUIMIENTO_CON_IA = 'Redactar con IA'
+SEGUIMIENTO_MAIL_ABIERTO = 'Abrí el mensaje en tu programa de mail. Falta poner a quién va.'
+SEGUIMIENTO_SIN_MAIL = 'No pude abrir el programa de mail. Copiá el mensaje.'
+
+# Escuchar la grabación y buscar en la transcripción
+TIPO_AUDIO = 'Audio de grabación'
+AUDIO_DE = 'Audio de «{titulo}»'
+ESCUCHAR_PLAY = 'Escuchar'
+ESCUCHAR_PAUSA = 'Pausar'
+ESCUCHAR_ATRAS = 'Volver 10 segundos'
+ESCUCHAR_ADELANTE = 'Adelantar 10 segundos'
+ESCUCHAR_ATRAS_BTN = '−10 s'
+ESCUCHAR_ADELANTE_BTN = '+10 s'
+ESCUCHAR_POSICION = 'Posición del audio'
+ESCUCHAR_VELOCIDAD = 'Velocidad'
+ESCUCHAR_DESDE = 'Escuchar desde {marca}'
+ESCUCHAR_SIN_AUDIO = 'Esta grabación no tiene audio guardado.'
+ESCUCHAR_FALTA = 'No encuentro el audio de esta grabación. La transcripción y el resumen siguen acá.'
+ESCUCHAR_ROTO = 'El audio de esta grabación está dañado y no se puede escuchar. La transcripción y el resumen siguen acá.'
+ESCUCHAR_BORRADO = 'Borraste el audio de esta grabación. La transcripción y el resumen siguen acá.'
+ESCUCHAR_RECUPERAR = 'Recuperar audio'
+ESCUCHAR_SIN_PROGRAMA = 'Para escuchar falta un programa de audio del sistema. Instalalo con: {comando}'
+ESCUCHAR_NO_ARRANCA = 'No pude reproducir el audio. Revisá que el sonido de la compu funcione y probá de nuevo.'
+ESCUCHAR_SOLO_YO = 'Solo está el audio de tu micrófono.'
+ESCUCHAR_SOLO_OTRA = 'Solo está el audio de la otra parte.'
+ESCUCHAR_INCOMPLETO = 'La grabación se cortó: puede faltar el final del audio.'
+ESCUCHAR_GRABANDO = 'Mientras grabás una llamada no se puede escuchar otra.'
+ESCUCHAR_CORTADO_GRAB = 'Pausé el audio porque empezó una grabación.'
+AUDIO_OCUPA = 'Audio: {tam}'
+AUDIO_BORRAR_MENU = 'Borrar solo el audio ({tam})'
+AUDIO_BORRAR_TIT = '¿Borrar solo el audio?'
+AUDIO_BORRAR_BODY = 'Ocupa {tam}. La transcripción, el resumen y las tareas de «{titulo}» se quedan. El audio va a la papelera {dias}; cuando sale de ahí se libera el espacio y ya no vas a poder escucharlo ni volver a transcribirlo.'
+AUDIO_BORRAR_BTN = 'Borrar audio'
+AUDIO_RECUPERADO = 'Audio recuperado'
+AUDIO_NO_RECUPERA = 'No pude recuperar el audio.'
+BUSCAR_TRANS = 'Buscar en la transcripción'
+BUSCAR_TRANS_N = '{i} de {n}'
+BUSCAR_TRANS_NADA = 'Sin resultados'
+BUSCAR_TRANS_ANT = 'Anterior'
+BUSCAR_TRANS_SIG = 'Siguiente'
+BUSCAR_TRANS_CERRAR = 'Cerrar la búsqueda'
+
+PREG_TIT = 'Preguntale a la grabación'
+PREG_PLACEHOLDER = 'Escribí una pregunta sobre esta grabación'
+PREG_BTN = 'Preguntar'
+PREG_AVISO = 'Tu pregunta y la transcripción se mandan como texto al proveedor de IA que elegiste. El audio no se manda.'
+PREG_BUSCANDO = 'Buscando en la transcripción…'
+PREG_IR = 'Ir a este momento'
+PREG_IR_TIP = 'Escuchar desde {hora}'
+PREG_BORRAR_TIP = 'Borrar esta pregunta'
+PREG_BORRAR_TODAS = 'Borrar todas'
+PREG_BORRADA = 'Pregunta borrada'
+PREG_BORRADAS = 'Preguntas borradas'
+PREG_RECORTADA = 'La transcripción es larga: se usó la parte más cercana a tu pregunta.'
+PREG_SIN_RESPALDO = 'No encontré respaldo en la transcripción para responder esto.'
+PREG_NO_DICE = 'La transcripción no lo dice.'
+PREG_CITA_VIEJA = 'La transcripción cambió desde esta respuesta y la frase citada ya no está. Volvé a preguntar.'
+PREG_VACIA = 'Escribí una pregunta primero.'
+PREG_SIN_TRANS = 'Esta grabación todavía no tiene transcripción para consultar.'
+PREG_ERR_KEY = 'Para preguntar hace falta un proveedor de IA. Elegí uno en Ajustes, Claves.'
+PREG_ABRIR_CLAVES = 'Abrir Claves'
+PREG_ERR_GUARDAR = 'Llegó la respuesta pero no la pude guardar. Probá de nuevo.'
+PREG_ERR_TOPE = 'Llegué al presupuesto mensual de la API, así que no puedo responder ahora.'
+PREG_ERR_RED = 'No pude consultar a la IA: sin conexión o error del proveedor. Probá de nuevo en un rato.'
+PREG_ERR_FORMATO = 'La IA contestó algo que no pude leer. Probá de nuevo.'
+
+# Quién habla: voces separadas en local, con nombre
+VOZ_YO = 'Yo'
+VOZ_OTRA = 'Otra persona'
+VOZ_OTRA_N = 'Otra persona {n}'
+VOZ_TIP = 'Cambiar el nombre o unir con otra voz'
+VOZ_POP_TIT = 'Nombre de esta voz'
+VOZ_PLACEHOLDER = 'Nombre'
+VOZ_GUARDAR = 'Guardar'
+VOZ_UNIR_TIT = 'Es la misma persona que'
+VOZ_UNIR_TIP = 'Unir con {nombre}'
+VOZ_RENOMBRADA = '{viejo} ahora es {nuevo}'
+VOZ_UNIDAS = '{viejo} y {nuevo} ahora son la misma voz'
+VOZ_VACIO = 'Escribí un nombre.'
+VOCES_BTN = 'Separar voces'
+VOCES_TIP = 'Vuelve a escuchar el audio en tu computadora y distingue a cada persona. No usa la IA: el resumen y las tareas quedan como están.'
+VOCES_SEPARANDO = 'Separando voces…'
+VOCES_FALTA = 'Hace falta bajar un modelo de {mb} MB.'
+VOCES_BAJAR_BTN = 'Bajar y separar'
+VOCES_BAJANDO = 'Bajando el modelo de voces… {pct} %'
+VOCES_LISTO_1 = 'Encontré una sola voz por pista.'
+VOCES_LISTO_N = 'Encontré {n} voces. Tocá un nombre para cambiarlo.'
+VOCES_ESPERA = 'Esperá a que termine la transcripción en curso.'
+VOCES_OCUPADO = 'Esperá a que termine de separar las voces.'
+VOCES_SIN_AUDIO = 'Esta grabación ya no tiene el audio, así que no se pueden separar las voces.'
+VOCES_SIN_MOTOR = 'Para separar voces hace falta el mismo motor local que transcribe (hyprwhspr). Corré `lexa doctor`.'
+VOCES_ERR_RED = 'No pude bajar el modelo de voces (27 MB). Revisá la conexión y probá de nuevo.'
+VOCES_ERR_DISCO = 'No pude guardar el modelo de voces: revisá el espacio en disco.'
+VOCES_ERR = 'No pude separar las voces. La transcripción quedó como estaba.'
+VOCES_SIN_VOZ = 'No se oyó voz en el audio. La transcripción quedó como estaba.'
+DOC_VOCES = 'Separar voces (local)'
+DOC_VOCES_OK = 'modelo listo (sin internet)'
+DOC_VOCES_FALTA = 'falta el modelo de voces (~{mb} MB); sin él las grabaciones quedan en Yo / Otra persona'
+DOC_VOCES_SIN_MOTOR = 'falta el motor local (hyprwhspr)'
+ARR_VOCES_OK = 'Modelo de voces descargado.'
+ARR_VOCES_YA = 'El modelo de voces ya está.'
+ARR_VOCES_FALLO = 'No se pudo bajar el modelo de voces (~27 MB). Reintentá más tarde.'
 
 _aplicar(elegir_idioma())

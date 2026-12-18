@@ -4,6 +4,26 @@ All notable changes are listed here. Format based on [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-17
+
+### Added
+- Calls: "Record this call?" When another app (Zoom, Meet in the browser, Discord…) uses the microphone, Lexa asks once. It never records on its own: only a click on "Record" starts it. "Don't ask again for this app" and turning it off are in Settings › Dictation and recordings. It needs Lexa running (window or background); it only looks at which apps use the microphone, never at the audio.
+- Calls: follow-up message in one click. It is built from the summary and the tasks you already have, with no AI cost, and you copy it or open it in your mail app. It is never sent on its own. "Rewrite with AI" is a separate button.
+- Calls: listen to the recording. Play, pause, ±10 s, speed and a seek bar; the phrase being said is highlighted, and tapping its time jumps there. Space plays and pauses, arrows skip. It plays through `pw-cat`, which comes with PipeWire: nothing new to install.
+- Calls: search inside the transcript with Ctrl+F, ignoring accents and capitals, with next/previous and a counter.
+- Calls: see how much space the audio takes and delete only the audio, keeping the transcript, summary and tasks. It goes to the trash for 7 days.
+- Calls: "Ask this recording". Type a question and Lexa answers with the exact sentence from the transcript, who said it and when, with a button to jump there. The quote is checked against the transcript on your computer; if it is not there, Lexa says it found no support instead of guessing. Questions and answers are saved with the call.
+- Calls: who is speaking. Lexa tells the voices apart in each recording, on your computer, so a meeting shows each person separately instead of one "Other person". Tap a name to rename it, or join two voices that are the same person; the name reaches the summary, tasks, questions and export, and you can undo it. Older recordings can be separated on request. It needs a 27 MB model, downloaded once. With speakers instead of headphones, your microphone also picks up the other person; Lexa now recognizes that echo by voice and leaves it out of "Me".
+
+### Changed
+- The "Liquid" theme is now a "Transparent mode" switch that works with Light, Dark and System: your wallpaper shows blurred behind the window. If you had Liquid selected, you get Dark with Transparent mode on.
+- The window now asks the desktop for background blur (GTK 4.24+). Before, Hyprland left the wallpaper sharp behind Lexa in every theme.
+- On desktops other than Hyprland (GNOME, KDE, Cinnamon…), the window has clear close, maximize and minimize buttons, on the side your desktop uses; close is always red and each button says what it does when you hover it.
+
+### Fixed
+- Call transcripts lost whole sentences and mixed up who spoke when. Audio was cut every 30 seconds; now it is cut at pauses, and each phrase keeps its own time. On a test set of read speech the word error rate dropped from 16.6% to 2.8%, and on phone-quality audio from 62% to 4%, with the same local model and the same speed.
+- Call transcripts were hard to read in dark and transparent modes: each mode now has its own speaker colors.
+
 ## [1.7.4] - 2026-12-14
 
 ### Fixed

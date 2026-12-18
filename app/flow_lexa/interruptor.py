@@ -41,6 +41,8 @@ KNOB_HEX = "#ffffff"
 TARJETA_HEX = "#e8eaee"
 ON_HOVER_HEX = "#3D3263"
 OFF_HOVER_HEX = "#6a6e78"
+ON_VIDRIO_HEX = "#8778DE"
+ON_VIDRIO_HOVER_HEX = "#9688E6"
 
 TECLAS_TOGGLE = frozenset(("space", "Return", "KP_Enter", "ISO_Enter", " ", "Enter"))
 
@@ -111,7 +113,15 @@ def pintar_interruptor(
     pista_c = _mezcla(off_c, on_c, t)
     radio = pista_h / 2.0
     _redondeada(cr, tx, ty, pista_w, pista_h, radio)
-    cr.set_source_rgb(*pista_c)
+    vidrio = bool(getattr(_dib, "liquido", lambda: False)() or _dib._OSCURO[0])
+    if vidrio:
+        # Oscuro, con o sin transparencia: misma forma plana; apagado es un velo y encendido un lavanda
+        # más profundo que el acento, para que la perilla blanca se distinga.
+        apagada = (1.0, 1.0, 1.0, 0.28 if hover else 0.22)
+        prendida = (*_rgb(ON_VIDRIO_HOVER_HEX if hover else ON_VIDRIO_HEX), 1.0)
+        cr.set_source_rgba(*(a + (b - a) * t for a, b in zip(apagada, prendida)))
+    else:
+        cr.set_source_rgb(*pista_c)
     cr.fill()
 
     knob = perilla
@@ -196,6 +206,7 @@ class Interruptor(Gtk.DrawingArea):
         self.connect("notify::active", self._al_notify_active)
         self.connect("notify::sensitive", lambda *_: self.queue_draw())
         self.connect("unmap", lambda *_: self._parar_tick())
+        self.connect("map", lambda *_: self.queue_draw())  # el tema pudo cambiar mientras no se veía
         try:
             self.connect("state-flags-changed", lambda *_a: self.queue_draw())
         except Exception:

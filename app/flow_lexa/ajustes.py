@@ -33,6 +33,8 @@ DEFAULTS = {
     "tareas_calendario_auto": "1",
     "avisar_actualizacion": "1",
     "resumir_llamadas_auto": "0",
+    "aviso_llamada": "1",
+    "aviso_llamada_silenciadas": "[]",
 }
 
 
@@ -143,14 +145,28 @@ def avisos_automaticos(path=None):
     return _flag("avisos_automaticos", "FLOW_LEXA_AVISOS_AUTO", "0", path=path)
 
 
-def tema(path=None):
-    """sistema | claro | oscuro."""
+# Hasta la 1.7.4 el vidrio era un tema más ("liquido"); ahora es un interruptor sobre claro u oscuro.
+_TEMA_VIEJO = ("liquido", "líquido", "liquid", "transparente", "transparent")
+
+
+def _tema_bruto(path=None):
     env = os.environ.get("FLOW_LEXA_TEMA")
     bruto = env if env is not None and str(env).strip() != "" else leer("tema", path=path)
-    v = str(bruto or "sistema").strip().lower()
+    return str(bruto or "sistema").strip().lower()
+
+
+def transparente(path=None):
+    """Modo transparente: se combina con el tema claro, oscuro o del sistema."""
+    defecto = "1" if _tema_bruto(path) in _TEMA_VIEJO else "0"
+    return _flag("transparente", "FLOW_LEXA_TRANSPARENTE", defecto, path=path)
+
+
+def tema(path=None):
+    """sistema | claro | oscuro."""
+    v = _tema_bruto(path)
     if v in ("claro", "light"):
         return "claro"
-    if v in ("oscuro", "dark"):
+    if v in ("oscuro", "dark") or v in _TEMA_VIEJO:
         return "oscuro"
     return "sistema"
 
@@ -204,6 +220,12 @@ def resumir_llamadas_auto(path=None):
     """Mandar la transcripción a la IA apenas termina la llamada. Apagado por defecto:
     la llamada queda transcripta y el resumen se pide con «Resumir con Lexa»."""
     return _flag("resumir_llamadas_auto", "FLOW_LEXA_RESUMIR_AUTO", "0", path=path)
+
+
+def separar_voces(path=None):
+    """Separar las voces de cada pista al transcribir (en local; ver voces.py). Prendido por defecto:
+    sin el modelo de voces no hace nada."""
+    return _flag("separar_voces", "FLOW_LEXA_SEPARAR_VOCES", "1", path=path)
 
 
 def avisar_actualizacion(path=None):

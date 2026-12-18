@@ -4,21 +4,54 @@ Yo y Otra persona tienen tono fijo. El resto (Otra persona 2, nombres, …)
 toma una paleta de 4 extras según el nombre, siempre el mismo.
 """
 import re
+import unicodedata
 
 YO = "Yo"
 OTRA = "Otra persona"
 
-# (fg, bg) — contraste de etiqueta sobre el fondo suave >= 4.5:1
-YO_FG, YO_BG = "#2A2145", "#EFEDF5"          # lavanda del logo
-OTRA_FG, OTRA_BG = "#4b7b63", "#f4faf6"      # verde salvia
-EXTRAS = (
-    ("#8a6a2f", "#f8f3e8"),  # ámbar
-    ("#6b3d5c", "#f4eaf1"),  # ciruela
-    ("#2d6a6a", "#e6f3f3"),  # teal
-    ("#8b3a32", "#f6ebe9"),  # rojo ladrillo
-)
-PALETA = ((YO_FG, YO_BG), (OTRA_FG, OTRA_BG)) + EXTRAS
+# Cada hablante tiene un tono; cómo se pinta depende del modo de la ventana, porque un fondo suave
+# claro con letras blancas encima (o un nombre oscuro sobre vidrio oscuro) no se lee.
+# Por modo: "fg" = color del nombre y de la barra; "bg" = (r, g, b, alfa) del fondo de la intervención.
+# El texto de la intervención usa la tinta normal del modo.
+MODOS = ("claro", "oscuro", "transp_oscuro", "transp_claro")
+
+# Nombre/barra sobre fondos claros y sobre fondos oscuros.
+_FG_CLARO = ("#2A2145", "#2f6b4f", "#7a5a1e", "#6b3d5c", "#1f5f5f", "#8b3a32")
+_FG_OSCURO = ("#CDBEFA", "#9ED8BA", "#E8C987", "#E6B5D6", "#93D6D6", "#F2ADA3")
+# Fondo suave: pastel en claro, el mismo tono bien oscuro en oscuro.
+_BG_CLARO = ((239, 237, 245), (240, 248, 243), (248, 243, 232), (244, 234, 241), (230, 243, 243), (246, 235, 233))
+_BG_OSCURO = ((38, 33, 58), (24, 44, 35), (50, 40, 20), (48, 30, 43), (20, 44, 46), (54, 30, 27))
+# Cuánto tapa el fondo suave. En los transparentes va más denso: detrás puede haber cualquier foto.
+_ALFA = {"claro": 1.0, "oscuro": 0.70, "transp_oscuro": 0.62, "transp_claro": 0.78}
+# De qué raíz cuelga cada modo (mismo orden de cascada que css._VIDRIO).
+_RAIZ = {
+    "claro": "window.flow-lexa",
+    "oscuro": "window.flow-lexa.tema-oscuro",
+    "transp_oscuro": "window.flow-lexa.tema-liquido",
+    "transp_claro": "window.flow-lexa.tema-liquido-claro",
+}
 NOMBRES_PALETA = (YO, OTRA, "ámbar", "ciruela", "teal", "rojo ladrillo")
+
+
+def paleta(modo="claro"):
+    """Lista de {"fg", "bg"} por hablante para un modo. bg = (r, g, b, alfa)."""
+    if modo not in MODOS:
+        modo = "claro"
+    oscuro = modo in ("oscuro", "transp_oscuro")
+    fgs = _FG_OSCURO if oscuro else _FG_CLARO
+    bgs = _BG_OSCURO if oscuro else _BG_CLARO
+    return [{"fg": fg, "bg": (*bg, _ALFA[modo])} for fg, bg in zip(fgs, bgs)]
+
+
+def _hex(rgb):
+    return "#%02x%02x%02x" % tuple(int(round(c)) for c in rgb[:3])
+
+
+# Compatibilidad: pares (fg, bg) del modo claro, con el fondo opaco.
+PALETA = tuple((d["fg"], _hex(d["bg"])) for d in paleta("claro"))
+YO_FG, YO_BG = PALETA[0]
+OTRA_FG, OTRA_BG = PALETA[1]
+EXTRAS = PALETA[2:]
 
 
 def _norm(nombre):
@@ -51,8 +84,101 @@ def indice_hablante(nombre):
     return 2 + (_hash_estable(n) % 4)
 
 
-def color_hablante(nombre):
-    i = indice_hablante(nombre)
+def es_generico(nombre):
+    """True para Yo, Otra persona y Otra persona N: los nombres que pone Lexa sola."""
+    n = _norm(nombre)
+    return n in ("yo", "otra persona") or bool(re.fullmatch(r"otra persona \d+", n))
+
+
+def mostrar(nombre):
+    """El nombre como se le muestra a la persona: los que pone Lexa van en el idioma de la interfaz
+    (guardados quedan siempre «Yo» / «Otra persona N»); los que escribió alguien, tal cual."""
+    from flow_lexa import textos as tx
+    n = _norm(nombre)
+    if n == "yo":
+        return tx.VOZ_YO
+    m = re.fullmatch(r"otra persona(?: (\d+))?", n)
+    if m:
+        return tx.VOZ_OTRA if not m.group(1) or int(m.group(1)) <= 1 else tx.VOZ_OTRA_N.format(n=int(m.group(1)))
+    return str(nombre or "")
+
+
+NOMBRE_MAX = 40
+
+
+def limpiar_nombre(nombre):
+    """Nombre de una voz tal como se guarda: un renglón, sin signos que rompan «Nombre: texto»."""
+    s = " ".join(str(nombre or "").replace(":", " ").replace("*", " ").split())
+    return s[:NOMBRE_MAX].strip()
+
+
+def nombres_de(segs):
+    """Los nombres que aparecen en la transcripción, en orden de aparición."""
+    out, vistos = [], set()
+    for s in segs or []:
+        if not isinstance(s, dict) or not str(s.get("texto") or "").strip():
+            continue
+        q = str(s.get("quien") or "").strip() or OTRA
+        if _norm(q) not in vistos:
+            vistos.add(_norm(q))
+            out.append(q)
+    return out
+
+
+def mapa_colores(segs_o_nombres):
+    """{nombre normalizado: índice de color} para UNA grabación, sin repetir color mientras alcancen.
+
+    Yo y «Otra persona N» conservan su color de siempre. Un nombre propio toma el primer color libre
+    (nunca el de Yo), en orden de aparición: así tres personas con nombre no quedan del mismo color,
+    que es lo que pasaba al elegirlo solo por el nombre.
+    """
+    nombres = segs_o_nombres or []
+    if nombres and isinstance(nombres[0], dict):
+        nombres = nombres_de(nombres)
+    mapa, propios = {}, []
+    for q in nombres:
+        n = _norm(q)
+        if n in mapa or n in propios:
+            continue
+        if es_generico(q) or not n:
+            mapa[n] = indice_hablante(q)
+        else:
+            propios.append(n)
+    libres = [i for i in range(1, len(_FG_CLARO)) if i not in mapa.values()]
+    for k, n in enumerate(propios):
+        mapa[n] = libres[k] if k < len(libres) else 1 + (k % (len(_FG_CLARO) - 1))
+    return mapa
+
+
+def renombrar_en_segs(segs, viejo, nuevo):
+    """Copia de los segmentos con `viejo` cambiado por `nuevo`. (segmentos, cuántos cambió)."""
+    v, out, n = _norm(viejo), [], 0
+    for s in segs or []:
+        if isinstance(s, dict) and _norm(str(s.get("quien") or "").strip() or OTRA) == v:
+            s = dict(s, quien=nuevo)
+            n += 1
+        out.append(s)
+    return out, n
+
+
+def renombrar_en_texto(texto, viejo, nuevo):
+    """Cambia el nombre en un texto libre (resumen, tarea, decisión), solo como palabra entera.
+
+    «Yo» no se toca en texto libre: es una palabra común («yo creo que…») y no se puede saber cuándo
+    nombra a la persona. «Otra persona» no arrastra a «Otra persona 2».
+    """
+    t, v = str(texto or ""), " ".join(str(viejo or "").split())
+    if not t or not v or _norm(v) == "yo" or v == nuevo:
+        return t
+    gen = es_generico(v)
+    patron = r"(?<!\w)" + r"\s+".join(re.escape(x) for x in v.split()) + r"(?!\w)" + (r"(?!\s+\d)" if gen else "")
+    return re.sub(patron, lambda _m: nuevo, t, flags=re.I if gen else 0)
+
+
+def color_hablante(nombre, mapa=None):
+    i = (mapa or {}).get(_norm(nombre))
+    if i is None:
+        i = indice_hablante(nombre)
     fg, bg = PALETA[i]
     return {
         "indice": i,
@@ -80,6 +206,7 @@ def agrupar_intervenciones(segs):
         marca = str(s.get("marca") or "")
         if out and out[-1]["quien"] == quien:
             out[-1]["textos"].append(texto)
+            out[-1]["tiempos"].append(t)
             out[-1]["texto"] = " ".join(out[-1]["textos"])
             continue
         out.append({
@@ -88,6 +215,7 @@ def agrupar_intervenciones(segs):
             "quien": quien,
             "texto": texto,
             "textos": [texto],
+            "tiempos": [t],      # inicio de cada tramo de `textos`, para escuchar desde ahí
         })
     return out
 
@@ -99,19 +227,37 @@ def transcripcion_md(segs):
         return "(sin transcripción)\n"
     lineas = []
     for g in grupos:
-        lineas.append(f"**{g['quien']}:** {g['texto']}")
+        lineas.append(f"**{mostrar(g['quien'])}:** {g['texto']}")
         lineas.append("")
     return "\n".join(lineas).rstrip() + "\n"
 
 
+def _plegar(texto):
+    """Texto sin tildes ni mayúsculas, y de qué letra del original sale cada letra plegada."""
+    letras, origen = [], []
+    for i, ch in enumerate(texto or ""):
+        for c in unicodedata.normalize("NFD", ch):
+            if unicodedata.combining(c):
+                continue
+            for k in c.lower():
+                letras.append(k)
+                origen.append(i)
+    return "".join(letras), origen
+
+
+def plegar(texto):
+    """'Mudanza MÉNDEZ' -> 'mudanza mendez' (para comparar sin tildes ni mayúsculas)."""
+    return _plegar(texto)[0]
+
+
 def coincidencias(texto, q):
-    """Lista de (inicio, fin) en el texto, sin distinguir mayúsculas."""
+    """Lista de (inicio, fin) en el texto, sin distinguir mayúsculas ni tildes («camion» encuentra
+    «Camión»). Las posiciones son del texto original."""
     t = texto or ""
-    nq = " ".join(str(q or "").split())
-    if not nq:
+    needle = plegar(" ".join(str(q or "").split()))
+    if not needle:
         return []
-    low = t.lower()
-    needle = nq.lower()
+    low, origen = _plegar(t)
     out = []
     i = 0
     step = max(1, len(needle))
@@ -119,7 +265,11 @@ def coincidencias(texto, q):
         j = low.find(needle, i)
         if j < 0:
             break
-        out.append((j, j + len(needle)))
+        a = origen[j]
+        z = origen[j + len(needle) - 1] + 1
+        while z < len(t) and unicodedata.combining(t[z]):     # la tilde suelta va con su letra
+            z += 1
+        out.append((a, z))
         i = j + step
     return out
 
@@ -166,7 +316,7 @@ def transcripcion_plana(segs):
     lineas = []
     for g in grupos:
         marca = g.get("marca") or ""
-        quien = g.get("quien") or ""
+        quien = mostrar(g.get("quien") or "")
         texto = g.get("texto") or ""
         if marca:
             lineas.append(f"{marca} {quien}: {texto}".strip())
@@ -193,18 +343,21 @@ def contraste(fg, bg):
 
 
 def css_hablantes():
-    """Reglas CSS para barras, etiquetas y fondos suaves."""
+    """Reglas CSS para barras, nombres y fondos suaves, en los cuatro modos."""
     partes = []
-    for i, (fg, bg) in enumerate(PALETA):
-        partes.append(f"""
-box.intervencion.habla-{i} {{
-    background: {bg};
+    for modo in MODOS:
+        q = _RAIZ[modo]
+        for i, d in enumerate(paleta(modo)):
+            r, g, b, alfa = d["bg"]
+            partes.append(f"""
+{q} box.intervencion.habla-{i} {{
+    background: rgba({r}, {g}, {b}, {alfa});
 }}
-box.barra-habla.habla-{i} {{
-    background: {fg};
+{q} box.barra-habla.habla-{i} {{
+    background: {d["fg"]};
 }}
-label.quien-habla.habla-{i}, .quien-habla.habla-{i} {{
-    color: {fg};
+{q} label.quien-habla.habla-{i}, {q} .quien-habla.habla-{i} {{
+    color: {d["fg"]};
 }}
 """)
     return "\n".join(partes)

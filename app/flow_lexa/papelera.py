@@ -18,7 +18,8 @@ from flow_lexa import textos as tx
 PAPELERA_DIAS = 7
 UNDO_MS = 8000
 
-TIPOS = ("llamada", "snippet", "estilo", "diccionario", "historial", "tarea", "nota", "tarea_llamada")
+TIPOS = ("llamada", "snippet", "estilo", "diccionario", "historial", "tarea", "nota", "tarea_llamada",
+         "audio")
 ETIQUETAS = {
     "llamada": tx.NOTAS_TIPO_LLAMADA,
     "snippet": tx.TIPO_SNIPPET,
@@ -28,6 +29,7 @@ ETIQUETAS = {
     "tarea": tx.TIPO_TAREA,
     "tarea_llamada": tx.TIPO_TAREA,
     "nota": tx.HOY_NOTA,
+    "audio": tx.TIPO_AUDIO,
 }
 
 
@@ -361,6 +363,119 @@ def tirar_llamada(lid, path=None, ahora=None):
     return pid
 
 
+def tirar_audio(lid, path=None, ahora=None):
+    """Manda a la papelera solo el audio de una grabación: la transcripción, el resumen y las tareas
+    quedan. Devuelve el id en la papelera, o None si no había audio que borrar."""
+    from flow_lexa.reproductor import marca_borrado
+    lid = int(lid)
+    with conectar(path) as conn:
+        row = conn.execute("SELECT * FROM llamadas WHERE id = ?", (lid,)).fetchone()
+    if row is None:
+        return None
+    d = dict(row)
+    archivos = []
+    for clave in ("audio_yo", "audio_otra"):
+        p = d.get(clave)
+        if p and Path(p).is_file() and not Path(p).is_symlink():
+            archivos.append((clave, Path(p)))
+    if not archivos:
+        return None
+    for _c, p in archivos:
+        exigir_escritura_ok(p)
+    payload = {
+        "lid": lid,
+        "archivos": {clave: str(p) for clave, p in archivos},
+        "bytes": sum(p.stat().st_size for _c, p in archivos),
+    }
+    titulo = tx.AUDIO_DE.format(titulo=d.get("titulo") or tx.NOTAS_TIPO_LLAMADA)
+    pid = _insertar("audio", titulo, payload, path=path, ahora=ahora)
+    dest = _asegurar_raiz() / str(pid)
+    movidos = []
+    try:
+        dest.mkdir(mode=0o700)
+        for _c, p in archivos:
+            shutil.move(str(p), str(dest / p.name))
+            movidos.append(p)
+    except (OSError, RuntimeError):
+        for p in movidos:                     # a medias no: vuelve todo a su lugar
+            try:
+                shutil.move(str(dest / p.name), str(p))
+            except OSError:
+                pass
+        try:
+            dest.rmdir()
+        except OSError:
+            pass
+        _borrar_fila(pid, path=path)
+        return None
+    _actualizar_audio(pid, dest, path=path)
+    try:
+        marca_borrado(archivos[0][1].parent).write_text(_iso(ahora) + "\n")
+    except OSError:
+        pass
+    return pid
+
+
+def audio_en_papelera(lid, path=None):
+    """Id en la papelera del audio borrado de esa grabación, o None si ya no se puede recuperar."""
+    for item in listar(path=path):
+        if item.get("tipo") == "audio" and (item.get("payload") or {}).get("lid") == int(lid):
+            return item["id"]
+    return None
+
+
+def _restaurar_audio(item, path):
+    from flow_lexa.reproductor import marca_borrado
+    payload = item.get("payload") or {}
+    lid = payload.get("lid")
+    src = Path(item.get("audio_dir") or "")
+    if not lid or not src.is_dir() or src.is_symlink() or not _es_dentro_sin_seguir(src, papelera_dir()):
+        return False
+    with conectar(path) as conn:
+        row = conn.execute("SELECT audio_yo, audio_otra FROM llamadas WHERE id = ?", (int(lid),)).fetchone()
+    if row is not None:
+        destinos = {k: row[k] for k in ("audio_yo", "audio_otra")}
+    else:
+        # La grabación también está en la papelera: el audio vuelve a su carpeta, para que salga con ella.
+        dentro = None
+        for otro in listar(path=path):
+            if otro.get("tipo") == "llamada" and ((otro.get("payload") or {}).get("fila") or {}).get("id") == lid:
+                dentro = otro
+                break
+        if dentro is None or not dentro.get("audio_dir"):
+            return False
+        nombres = dentro.get("payload") or {}
+        destinos = {
+            "audio_yo": str(Path(dentro["audio_dir"]) / (nombres.get("audio_yo_name") or "yo.wav")),
+            "audio_otra": str(Path(dentro["audio_dir"]) / (nombres.get("audio_otra_name") or "otra.wav")),
+        }
+    pares = []
+    for clave, orig in (payload.get("archivos") or {}).items():
+        dest = destinos.get(clave) or orig
+        f = src / Path(orig).name
+        if not dest or not f.is_file():
+            continue
+        if Path(dest).exists():
+            return False                      # hay otro audio en su lugar: no se pisa
+        pares.append((f, Path(dest)))
+    if not pares:
+        return False
+    try:
+        for f, dest in pares:
+            exigir_escritura_ok(dest)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(f), str(dest))
+    except (OSError, RuntimeError):
+        return False
+    try:
+        marca_borrado(pares[0][1].parent).unlink()
+    except OSError:
+        pass
+    _eliminar_arbol_seguro(src)
+    _borrar_fila(item["id"], path=path)
+    return True
+
+
 def tirar_snippet(sid, path=None, ahora=None):
     sid = int(sid)
     with conectar(path) as conn:
@@ -604,6 +719,14 @@ def _restaurar_llamada(item, path):
                 vals[1:],
             )
             nuevo_id = conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
+        try:
+            pg = fila.get("preguntas")
+            conn.execute(
+                "UPDATE llamadas SET preguntas = ? WHERE id = ?",
+                (pg if isinstance(pg, str) and pg else json.dumps(pg or [], ensure_ascii=False), nuevo_id),
+            )
+        except Exception:
+            pass
         for t in payload.get("tareas") or []:
             texto = (t.get("texto") or "").strip()
             if not texto:
@@ -765,6 +888,8 @@ def restaurar(pid, path=None, config_path=None):
         return _restaurar_tarea_llamada(item, path)
     if tipo == "nota":
         return _restaurar_nota(item, path)
+    if tipo == "audio":
+        return _restaurar_audio(item, path)
     return False
 
 

@@ -169,7 +169,30 @@ def arreglar_modelo_local(run=None):
         return True, tx.ARR_MODELO_YA
     if run is None and es_test():
         return False, tx.ARR_NO_EN_TEST
-    return transcribir.bajar_modelo_local(run=run)
+    r = transcribir.bajar_modelo_local(run=run)
+    if r[0] and run is None:
+        # De paso, el modelo chico que separa las voces (27 MB). Si falla no cambia el resultado:
+        # las grabaciones se transcriben igual y se puede bajar después.
+        try:
+            from flow_lexa import voces
+            voces.bajar_modelo()
+        except Exception:
+            pass
+    return r
+
+
+def arreglar_modelo_voces(run=None, abrir=None):
+    """Baja el modelo que separa las voces (~27 MB). Solo cuando el usuario lo pide.
+    `abrir(url)` reemplaza la descarga real (tests); `run` es el de los otros arreglos y acá no se usa."""
+    from flow_lexa import voces
+    if voces.modelo_listo():
+        return True, tx.ARR_VOCES_YA
+    if abrir is None and es_test():
+        return False, tx.ARR_NO_EN_TEST
+    ok, motivo = voces.bajar_modelo(abrir=abrir)
+    if ok:
+        return True, tx.ARR_VOCES_OK
+    return False, tx.VOCES_SIN_MOTOR if motivo == "sin_motor" else tx.ARR_VOCES_FALLO
 
 
 # id de arreglo -> (función, ¿se arregla solo?)
@@ -180,6 +203,7 @@ ARREGLOS = {
     "ydotool": (arreglar_ydotool, True),
     "piper": (arreglar_piper, False),
     "modelo_local": (arreglar_modelo_local, True),
+    "modelo_voces": (arreglar_modelo_voces, True),
 }
 
 

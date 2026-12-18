@@ -4,7 +4,10 @@ ESCALA_FUENTE agranda tipografía, paddings y anchos mínimos (1.2 = +20 %).
 Los radios de la maqueta (ventana 24, tarjetas 12) no se escalan.
 CONTENIDO_MAX ~1600: el contenido usa todo el ancho con márgenes laterales.
 Tema oscuro: clase window.flow-lexa.tema-oscuro (y flow-pildora.tema-oscuro).
+Tema transparente: clase tema-liquido encima de tema-oscuro (tinta clara). Los cuatro vidrios salen de _VIDRIO.
 """
+
+import re
 
 ESCALA_FUENTE = 1.2
 RADIO_VENTANA = 24
@@ -16,6 +19,8 @@ RADIO_TARJETA = 12
 FUENTE = '"Figtree", "Adwaita Sans", "Cantarell", sans-serif'
 
 _PROVIDER = None
+_COLOR = re.compile(r"(?<![-\w])color:\s*#([0-9a-fA-F]{6})\s*;")
+_REGLA = re.compile(r"([^{}]+)\{([^{}]*)\}")
 
 
 def px(n):
@@ -26,6 +31,43 @@ def px(n):
 def _css_hablantes():
     from flow_lexa.hablantes import css_hablantes
     return css_hablantes()
+
+
+_SEL_SECUNDARIO = (
+    "label.fecha-saludo",
+    ".fecha-saludo",
+    "label.sub-pagina",
+    ".sub-pagina",
+    "label.unidad",
+    "label.etiqueta",
+    "label.meta",
+    ".meta",
+    "label.vacio",
+    ".vacio",
+    "label.fila-preview",
+    ".fila-preview",
+    "label.fila-meta",
+    ".fila-meta",
+    "label.estado-anillo",
+    "label.privacidad",
+    ".privacidad",
+    "label.hecho",
+    ".hecho",
+    "label.paso-pendiente",
+    ".paso-pendiente",
+    "label.aviso-hora",
+    ".aviso-hora",
+    "label.prio-p2",
+    ".prio-p2",
+    "expander.mas-opciones title",
+    "expander.mas-opciones > title",
+    "image.aviso-campana",
+)
+
+
+def _sel(raiz, selectores):
+    """Lista de selectores CSS colgados de una raíz."""
+    return ",\n".join(f"{raiz} {x}" for x in selectores)
 
 
 def _css_oscuro(p=px, radio=RADIO_VENTANA):
@@ -83,34 +125,7 @@ def _css_oscuro(p=px, radio=RADIO_VENTANA):
 {o} .kbd {{
     color: #f5f5f7;
 }}
-{o} label.fecha-saludo,
-{o} .fecha-saludo,
-{o} label.sub-pagina,
-{o} .sub-pagina,
-{o} label.unidad,
-{o} label.etiqueta,
-{o} label.meta,
-{o} .meta,
-{o} label.vacio,
-{o} .vacio,
-{o} label.fila-preview,
-{o} .fila-preview,
-{o} label.fila-meta,
-{o} .fila-meta,
-{o} label.estado-anillo,
-{o} label.privacidad,
-{o} .privacidad,
-{o} label.hecho,
-{o} .hecho,
-{o} label.paso-pendiente,
-{o} .paso-pendiente,
-{o} label.aviso-hora,
-{o} .aviso-hora,
-{o} label.prio-p2,
-{o} .prio-p2,
-{o} expander.mas-opciones title,
-{o} expander.mas-opciones > title,
-{o} image.aviso-campana {{
+{_sel(o, _SEL_SECUNDARIO)} {{
     color: #a1a1a6;
 }}
 {o} label.prio-p3,
@@ -263,6 +278,9 @@ def _css_oscuro(p=px, radio=RADIO_VENTANA):
 }}
 {o} box.sep {{
     background-color: rgba(255, 255, 255, 0.12);
+}}
+{o} label.titulo-grupo-ajustes {{
+    color: #a1a1a6;
 }}
 {o} entry, {o} search, {o} spinbutton {{
     background: rgba(16, 17, 19, 0.90);
@@ -1099,6 +1117,26 @@ box.chip-fecha-hist label {{
     font-weight: 400;
 }}
 box.sep {{ background-color: rgba(16, 18, 27, 0.10); min-height: 1px; }}
+label.titulo-grupo-ajustes {{
+    color: #6e6e73;
+    font-size: {p(13)}px;
+    font-weight: 600;
+    margin: {p(10)}px 0 {p(-8)}px {p(4)}px;
+}}
+box.tarjeta.grupo-ajustes {{
+    padding: {p(6)}px {p(18)}px;
+}}
+box.tarjeta.grupo-ajustes > box.fila-ajustes,
+box.tarjeta.grupo-ajustes > box > box.fila-ajustes {{
+    padding: {p(10)}px {p(2)}px;
+}}
+box.tarjeta.grupo-ajustes > box.segmento,
+box.tarjeta.grupo-ajustes > box > box.segmento {{
+    margin-bottom: {p(12)}px;
+}}
+box.tarjeta.grupo-ajustes > box.sep {{
+    margin-left: {p(36)}px;
+}}
 entry, search, spinbutton {{
     border-radius: 12px;
     min-height: {p(44)}px;
@@ -1578,7 +1616,7 @@ button.enlace-nota:hover {{
     background: transparent;
 }}
 label.enlace-nota-txt, .enlace-nota-txt {{
-    color: #5f6168;
+    color: #3f4148;
     font-size: {p(13)}px;
     font-weight: 450;
 }}
@@ -1935,8 +1973,8 @@ box.fila-hover-acc:focus-within menubutton.menu-mas {{
     opacity: 1;
 }}
 box.ajustes-lado {{
-    min-width: {p(200)}px;
-    padding: {p(20)}px {p(8)}px {p(16)}px {p(32)}px;
+    min-width: {p(180)}px;
+    padding: {p(28)}px {p(8)}px {p(16)}px {p(20)}px;
     background: transparent;
     box-shadow: none;
 }}
@@ -2724,8 +2762,822 @@ window.flow-lexa.tema-oscuro box.cuerpo-ventana stack row:focus-visible,
 window.flow-lexa.tema-oscuro box.cuerpo-ventana stack flowboxchild:focus-visible {{
     outline-color: #CDBEFA;
 }}
+{_css_vidrios(radio)}
 {_css_hablantes()}
 """
+
+
+RADIO_VIDRIO = 18
+TEMAS = ("sistema", "claro", "oscuro")  # el modo transparente es un interruptor aparte
+
+# Los cuatro vidrios salen de la misma plantilla; solo cambian estos valores.
+# Acento Nudo: #2A2145 sobre claro, #CDBEFA sobre oscuro. Sin colores saturados:
+# el color del modo líquido lo pone el fondo de pantalla que se ve a través.
+_VIDRIO = {
+    # Claro: casi opaco y limpio, para que un fondo de pantalla oscuro no lo ensucie de gris.
+    "claro": {
+        "raiz": "window.flow-lexa",
+        "ventana": "rgba(246, 247, 250, 0.94)",
+        "ventana_img": "none",
+        "lado": "rgba(20, 22, 30, 0.03)",
+        "lado_borde": "rgba(20, 22, 30, 0.08)",
+        "tarjeta": "rgba(255, 255, 255, 0.92)",
+        "tarjeta_img": "none",
+        "tarjeta_hover": "rgba(255, 255, 255, 1)",
+        "borde": "rgba(20, 22, 30, 0.07)",
+        "sombra": "0 1px 2px rgba(20,22,30,0.04)",
+        "pastilla": "rgba(255, 255, 255, 1)",
+        "pastilla_img": "none",
+        "pastilla_borde": "transparent",
+        "pastilla_sombra": "0 1px 2px rgba(20,22,30,0.14)",
+        "segmento": "rgba(20, 22, 30, 0.06)",
+        "chip": "#4a4d55",
+        "chip_activo": "#15151a",
+        "separador": "rgba(20, 22, 30, 0.08)",
+    },
+    # Oscuro: negro ahumado, plano.
+    "oscuro": {
+        "raiz": "window.flow-lexa.tema-oscuro",
+        "ventana": "rgba(4, 5, 7, 0.82)",
+        "ventana_img": "none",
+        "lado": "rgba(0, 0, 0, 0.22)",
+        "lado_borde": "rgba(255, 255, 255, 0.07)",
+        "tarjeta": "rgba(255, 255, 255, 0.055)",
+        "tarjeta_img": "none",
+        "tarjeta_hover": "rgba(255, 255, 255, 0.085)",
+        "borde": "rgba(255, 255, 255, 0.08)",
+        "sombra": "none",
+        "pastilla": "rgba(255, 255, 255, 0.13)",
+        "pastilla_img": "none",
+        "pastilla_borde": "transparent",
+        "pastilla_sombra": "none",
+        "segmento": "rgba(255, 255, 255, 0.06)",
+        "chip": "#a3aab3",
+        "chip_activo": "#ffffff",
+        "separador": "rgba(255, 255, 255, 0.09)",
+    },
+    # Transparentes: la ventana es un solo vidrio, con el tinte bajo a propósito (se quiere bien
+    # transparente). Lo que lleva texto encima —lateral y tarjetas— tapa un poco más: sobre un fondo de
+    # pantalla claro, sin eso las letras del oscuro quedaban en 3:1. El texto suelto sobre la ventana
+    # sigue dependiendo del fondo. Sin sombras en las letras.
+    "transp_oscuro": {
+        "raiz": "window.flow-lexa.tema-liquido",
+        "ventana": "rgba(10, 10, 14, 0.34)",
+        "ventana_img": "none",
+        "lado": "rgba(10, 10, 14, 0.34)",
+        "lado_borde": "rgba(255, 255, 255, 0.08)",
+        "tarjeta": "rgba(12, 12, 16, 0.40)",
+        "tarjeta_img": "linear-gradient(180deg, rgba(255,255,255,0.09) 0%, rgba(255,255,255,0.035) 100%)",
+        "tarjeta_hover": "rgba(12, 12, 16, 0.12)",
+        "borde": "rgba(255, 255, 255, 0.16)",
+        "sombra": "inset 0 1px 0 rgba(255,255,255,0.18)",
+        "pastilla": "rgba(255, 255, 255, 0.13)",
+        "pastilla_img": "none",
+        "pastilla_borde": "transparent",
+        "pastilla_sombra": "none",
+        "segmento": "rgba(0, 0, 0, 0.20)",
+        "chip": "#d2d2d8",
+        "chip_activo": "#ffffff",
+        "separador": "rgba(255, 255, 255, 0.08)",
+    },
+    "transp_claro": {
+        "raiz": "window.flow-lexa.tema-liquido-claro",
+        "ventana": "rgba(255, 255, 255, 0.18)",
+        "ventana_img": "none",
+        "lado": "rgba(255, 255, 255, 0.50)",
+        "lado_borde": "rgba(20, 22, 30, 0.10)",
+        "tarjeta": "rgba(255, 255, 255, 0.20)",
+        "tarjeta_img": "linear-gradient(180deg, rgba(255,255,255,0.16) 0%, rgba(255,255,255,0.04) 100%)",
+        "tarjeta_hover": "rgba(255, 255, 255, 0.30)",
+        "borde": "rgba(255, 255, 255, 0.46)",
+        "sombra": "inset 0 1px 0 rgba(255,255,255,0.55)",
+        "pastilla": "rgba(255, 255, 255, 0.46)",
+        "pastilla_img": "none",
+        "pastilla_borde": "transparent",
+        "pastilla_sombra": "0 1px 2px rgba(20,22,30,0.10)",
+        "segmento": "rgba(20, 22, 30, 0.08)",
+        "chip": "#2b2c33",
+        "chip_activo": "#15151a",
+        "separador": "rgba(20, 22, 30, 0.10)",
+    },
+}
+
+_SEL_TARJETAS = ("box.tarjeta", "box.tarjeta-kpi", "box.heroe-lexa", "box.tarjeta-hist", "box.tarea-card")
+
+
+def _css_vidrio(t, radio=RADIO_VENTANA):
+    """Un modo de vidrio (claro, oscuro o transparente) a partir de sus valores."""
+    o = t["raiz"]
+    return f"""
+{o} {{
+    background-color: {t["ventana"]};
+    background-image: {t["ventana_img"]};
+}}
+{o} box.lado {{
+    background-color: {t["lado"]};
+    border-right: 1px solid {t["lado_borde"]};
+    box-shadow: none;
+}}
+{_sel(o, _SEL_TARJETAS)} {{
+    background-color: {t["tarjeta"]};
+    background-image: {t["tarjeta_img"]};
+    border: 1px solid {t["borde"]};
+    border-radius: {RADIO_VIDRIO}px;
+    box-shadow: {t["sombra"]};
+}}
+{o} box.tarjeta.clickable:hover {{
+    background-color: {t["tarjeta_hover"]};
+    box-shadow: {t["sombra"]};
+}}
+{o} box.indicador-nav {{
+    background-color: {t["pastilla"]};
+    background-image: {t["pastilla_img"]};
+    border: 1px solid {t["pastilla_borde"]};
+    border-radius: 12px;
+    box-shadow: {t["pastilla_sombra"]};
+}}
+{o} box.segmento {{
+    background: {t["segmento"]};
+    box-shadow: inset 0 0 0 1px {t["separador"]};
+}}
+{o} box.segmento button.chip {{
+    background: transparent;
+    background-image: none;
+    color: {t["chip"]};
+}}
+{o} box.segmento button.chip.activo {{
+    background-color: {t["pastilla"]};
+    background-image: {t["pastilla_img"]};
+    color: {t["chip_activo"]};
+    box-shadow: {t["pastilla_sombra"]};
+}}
+{o} separator {{
+    background-color: {t["separador"]};
+}}
+"""
+
+
+def _css_vidrios(radio=RADIO_VENTANA):
+    """Los cuatro vidrios. El orden importa: claro (base), oscuro y transparente encima."""
+    liq = _VIDRIO["transp_oscuro"]["raiz"]
+    claro = _VIDRIO["transp_claro"]["raiz"]
+    return f"""
+/* Vidrio líquido: tres modos desde la misma plantilla (_VIDRIO). */
+box.segmento.segmento-compacto button.chip {{
+    min-width: 0;
+    padding: {px(8)}px {px(10)}px;
+}}
+/* GTK 4.24+ le avisa al compositor qué zona desenfocar (ext-background-effect). Si la ventana no
+   lo pide, Hyprland le apaga el blur aunque lo tenga activado. GTK más viejo ignora esta línea. */
+window.flow-lexa {{
+    backdrop-filter: blur(24px);
+}}
+{_css_vidrio(_VIDRIO["claro"], radio)}
+{_css_vidrio(_VIDRIO["oscuro"], radio)}
+{_css_vidrio(_VIDRIO["transp_oscuro"], radio)}
+{_css_vidrio(_VIDRIO["transp_claro"], radio)}
+{_css_grises_oscuro()}
+{_css_fino("claro")}
+{_css_fino("oscuro")}
+{_css_fino("transp_oscuro")}
+{_css_fino("transp_claro")}
+/* Claro sobre un fondo de pantalla oscuro: vidrio gris claro con las letras del oscuro. */
+window.flow-lexa.tema-liquido.vidrio-claro {{ background-color: rgba(96, 98, 110, 0.34); }}
+window.flow-lexa.tema-liquido.vidrio-claro box.lado {{ background-color: rgba(24, 26, 34, 0.16); }}
+/* Las tarjetas no aclaran más el vidrio: llevan letras blancas y debajo puede haber una zona luminosa. */
+{_sel("window.flow-lexa.tema-liquido.vidrio-claro", _SEL_TARJETAS)} {{
+    background-color: rgba(24, 26, 34, 0.26);
+    border-color: rgba(255, 255, 255, 0.24);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.28);
+}}
+/* Claro sin saber qué fondo hay. */
+window.flow-lexa.tema-liquido-claro.vidrio-denso {{ background-color: rgba(244, 245, 248, 0.66); }}
+"""
+
+
+# Colores de los controles en cada modo. La geometría es la misma en los cuatro (ver _css_fino).
+_FINO = {
+    "transp_oscuro": {
+        "tinta": "#f5f5f7", "tinta2": "#dcdce2",
+        "control": "rgba(255,255,255,0.10)", "control_hover": "rgba(255,255,255,0.15)",
+        "control_activo": "rgba(255,255,255,0.20)", "filo": "rgba(255,255,255,0.10)",
+        "velo": "rgba(255,255,255,0.06)", "elegido": "rgba(255,255,255,0.13)",
+        # Debajo del blanco translúcido de cada botón va una base oscura: sobre un fondo de pantalla oscuro
+        # no se nota, y sobre uno claro evita que el botón quede blancuzco con letras blancas.
+        "control_base": "rgba(10,10,14,0.40)",
+        "campo": "rgba(0,0,0,0.34)", "campo_foco": "rgba(0,0,0,0.42)",
+        "foco": "#CDBEFA", "halo": "rgba(205,190,250,0.22)",
+        "principal": "#f5f5f7", "principal_hover": "#ffffff", "principal_activo": "#dcdce2",
+        "principal_tinta": "#15151a",
+        "menu": "rgba(34,34,40,0.98)", "menu_sombra": "0 12px 32px rgba(0,0,0,0.40)",
+        "barra": "rgba(255,255,255,0.24)", "barra_hover": "rgba(255,255,255,0.40)",
+        "peligro": "#ffb8b2",
+        # Donde se lee texto largo (detalle de una grabación): más denso que el resto del vidrio.
+        "lectura": "rgba(10,10,14,0.46)", "lista": "rgba(10,10,14,0.48)", "enlace": "#f5f5f7",
+    },
+    "transp_claro": {
+        "tinta": "#15151a", "tinta2": "#1f2026",
+        "control": "rgba(255,255,255,0.34)", "control_hover": "rgba(255,255,255,0.50)",
+        "control_activo": "rgba(255,255,255,0.64)", "filo": "rgba(20,22,30,0.10)",
+        "velo": "rgba(20,22,30,0.05)", "elegido": "rgba(255,255,255,0.46)",
+        "campo": "rgba(255,255,255,0.34)", "campo_foco": "rgba(255,255,255,0.86)",
+        "foco": "#2A2145", "halo": "rgba(42,33,69,0.16)",
+        "principal": "#2A2145", "principal_hover": "#382d5a", "principal_activo": "#1e1733",
+        "principal_tinta": "#ffffff",
+        "menu": "rgba(250,250,252,0.98)", "menu_sombra": "0 12px 32px rgba(20,22,30,0.20)",
+        "barra": "rgba(20,22,30,0.26)", "barra_hover": "rgba(20,22,30,0.42)",
+        "peligro": "#9c1f2e",
+        "lectura": "rgba(255,255,255,0.50)", "lista": "rgba(255,255,255,0.30)", "enlace": "#2A2145",
+    },
+}
+
+# Radios concéntricos: tarjeta 16 > control 10 > pieza dentro de un control 8. Un solo alto de control.
+RADIO_T, RADIO_C, RADIO_P = 16, 10, 8
+ALTO_C = px(34)
+
+_SEL_BOTON_LIQ = (
+    "button.boton-vidrio", "button.boton-mini", "button.boton-hora", "button.boton-hoy",
+    "button.boton-grabar", "button.chip",
+    "menubutton.boton-vidrio > button", "menubutton.boton-hora > button",
+    "dropdown.combo-vidrio > button", "menubutton.combo-vidrio > button",
+    "banner button",
+)
+_SEL_BOTON_SUAVE_LIQ = ("button.boton-ghost", "button.boton-icono", "menubutton.menu-mas > button")
+_SEL_CAMPO_LIQ = ("entry", "search", "spinbutton", "box.caja-campo")
+_SEL_FILA_LIQ = ("list.lista-ajustes row", "list.lista-llamadas row", "list.lista-buscar row",
+                 "popover listview row", "button.item-menu", "menubutton.item-menu > button")
+
+
+def _est(raiz, selectores, estado):
+    """Selectores con un estado (:hover, .activo…) colgados de la raíz."""
+    return ",\n".join(f"{raiz} {x}{estado}" for x in selectores)
+
+
+def _css_grises_oscuro():
+    """Los grises del tema oscuro, aclarados: sobre el vidrio un #a1a1a6 no llega a AA."""
+    de, a = "window.flow-lexa.tema-oscuro", _VIDRIO["transp_oscuro"]["raiz"]
+    sels = []
+    for m in _REGLA.finditer(_css_oscuro()):
+        c = _COLOR.search(m.group(2))
+        if not c:
+            continue
+        r, g, b = (int(c.group(1)[i:i + 2], 16) for i in (0, 2, 4))
+        if max(r, g, b) - min(r, g, b) <= 28 and 90 <= (r + g + b) / 3 <= 200:
+            sels += [a + x[len(de):] for x in (" ".join(u.split()) for u in m.group(1).split(","))
+                     if x.startswith(de)]
+    return ",\n".join(sels) + " {\n    color: " + _FINO["transp_oscuro"]["tinta2"] + ";\n}"
+
+
+_FINO["claro"] = {
+    **_FINO["transp_claro"],
+    "raiz": "window.flow-lexa:not(.tema-oscuro):not(.tema-liquido-claro)",
+    "tinta2": "#55565f",
+    "control": "#ffffff", "control_hover": "#f3f3f6", "control_activo": "#e9e9ee", "filo": "rgba(20,22,30,0.12)",
+    "elegido": "rgba(20,22,30,0.08)", "campo": "#ffffff", "campo_foco": "#ffffff",
+    "lectura": "rgba(255,255,255,0.92)", "lista": "rgba(20,22,30,0.03)",
+}
+_FINO["oscuro"] = {
+    **_FINO["transp_oscuro"],
+    "raiz": "window.flow-lexa.tema-oscuro:not(.tema-liquido)",
+    "tinta2": "#b4b4bc", "control_base": None,
+    "campo": "rgba(0,0,0,0.22)", "campo_foco": "rgba(0,0,0,0.30)",
+    "lectura": "rgba(255,255,255,0.045)", "lista": "rgba(0,0,0,0.22)", "enlace": "#CDBEFA",
+}
+
+
+def _css_fino(modo):
+    """Los controles de un modo: planos, un filo de 1 px, mismos radios y mismo alto."""
+    v = _FINO[modo]
+    q = v.get("raiz") or _VIDRIO[modo]["raiz"]
+    filo = f"inset 0 0 0 1px {v['filo']}"
+    todos = _SEL_BOTON_LIQ + _SEL_BOTON_SUAVE_LIQ + ("button.boton-principal",)
+    base = v.get("control_base")
+
+    def fondo(color):
+        """Relleno de un control; con base, el color va como imagen encima de la base."""
+        if not base:
+            return f"background: {color};"
+        return f"background-color: {base};\n    background-image: linear-gradient({color}, {color});"
+
+    combos = ("dropdown.combo-vidrio > button.combo", "dropdown.combo-vidrio > button.toggle")
+    return f"""
+/* ---- {modo} ---- */
+/* Lo que no tiene color propio (títulos de desplegables, textos del sistema) toma la tinta del modo:
+   en claro transparente sobre un fondo oscuro, el negro por defecto quedaba sobre vidrio oscuro. */
+{q}, {q} expander title, {q} expander title label {{ color: {v["tinta"]}; }}
+{q} label {{ text-shadow: none; }}
+{_sel(q, _SEL_SECUNDARIO)},
+{q} label.titulo-grupo-ajustes,
+{q} .fila-ajustes-sub,
+{q} label.unidad-ctrl,
+{q} box.fila-ajustes image.fila-ajustes-icono,
+{q} box.lado label.meta {{
+    color: {v["tinta2"]};
+}}
+{q} list.barra-lado label.nav,
+{q} list.barra-lado image,
+{q} list.lista-ajustes label.cuerpo {{
+    color: {v["tinta"]};
+}}
+{q} button.boton-peligro, {q} button.boton-peligro label {{ color: {v["peligro"]}; }}
+{q} box.lado {{ border-radius: 0; }}
+{_sel(q, _SEL_TARJETAS)} {{ border-radius: {RADIO_T}px; }}
+{q} box.tarjeta:hover, {q} box.tarjeta-kpi:hover, {q} box.heroe-lexa:hover,
+{q} box.tarjeta-hist:hover, {q} box.tarea-card:hover {{ transform: none; }}
+
+/* Aviso de versión nueva: parte de la ventana, no una franja pegada encima. */
+{q} banner > revealer > widget {{
+    background-color: transparent;
+    background-image: none;
+    color: {v["tinta"]};
+    padding: {px(6)}px {px(10)}px;
+    border-bottom: 1px solid {v["filo"]};
+    box-shadow: none;
+}}
+
+/* Títulos: más chicos y firmes. */
+{q} label.titulo-pagina, {q} label.titulo-grande, {q} .titulo-grande {{
+    font-size: {px(26)}px;
+    font-weight: 500;
+    letter-spacing: -0.6px;
+}}
+{q} box.ajustes-lado label.titulo-pagina {{ margin: 0 0 {px(12)}px {px(12) + px(6)}px; }}
+
+/* Filas */
+{q} box.fila-nav {{ padding: {px(3)}px {px(12)}px; min-height: {px(30)}px; }}
+{q} list.barra-lado row {{ min-height: {px(30)}px; border-radius: {RADIO_C}px; }}
+{q} list.barra-lado label.nav {{ font-size: {px(14)}px; }}
+{q} box.indicador-nav {{ border: none; border-radius: {RADIO_C}px; }}
+/* «Uso y gasto» es un renglón más de la barra: empieza donde los íconos y termina donde las filas. */
+{q} box.uso-gasto-fila {{
+    margin: 0 0 {px(4)}px;
+    padding: {px(3)}px {px(12)}px;
+    min-height: {px(30)}px;
+    border-radius: {RADIO_C}px;
+}}
+{q} box.uso-gasto-fila:hover {{ background: {v["velo"]}; }}
+{q} box.uso-gasto-fila label.meta {{ font-size: {px(13)}px; }}
+{q} label.uso-gasto-val {{ font-size: {px(13)}px; color: {v["tinta"]}; }}
+/* Categorías de Ajustes: una lista agrupada, con su propio fondo para que se lea sobre cualquier foto. */
+{q} list.lista-ajustes {{ background: {v["lista"]}; border-radius: {RADIO_T}px; padding: {px(6)}px; }}
+{q} list.lista-ajustes row {{ min-height: {px(30)}px; }}
+{q} box.fila-ajuste-cat {{ padding: {px(3)}px {px(12)}px; min-height: {px(30)}px; }}
+{q} box.tarjeta.grupo-ajustes {{ padding: {px(4)}px {px(18)}px; }}
+{q} box.tarjeta.grupo-ajustes > box.fila-ajustes,
+{q} box.tarjeta.grupo-ajustes > box > box.fila-ajustes {{ padding: {px(5)}px {px(2)}px; }}
+{q} label.fila-ajustes-tit, {q} .fila-ajustes-tit {{ font-size: {px(14)}px; }}
+{q} box.sep {{ background-color: {_VIDRIO[modo]["separador"]}; }}
+/* El dibujo lleva 8 px de aire para el anillo de foco: se compensa para que la pista termine donde
+   terminan los botones. */
+{q} drawingarea.interruptor, {q} widget.interruptor {{ margin-right: -8px; }}
+{_sel(q, _SEL_FILA_LIQ)} {{ border-radius: {RADIO_C}px; }}
+{q} popover listview row, {q} button.item-menu, {q} menubutton.item-menu > button {{ border-radius: {RADIO_P}px; }}
+{_est(q, _SEL_FILA_LIQ, ":hover")},
+{q} list.barra-lado row:hover {{
+    background: {v["velo"]};
+    box-shadow: none;
+}}
+{_est(q, _SEL_FILA_LIQ[:4], ":selected")},
+{_est(q, _SEL_FILA_LIQ[:4], ":selected:hover")} {{
+    background: {v["elegido"]};
+    box-shadow: none;
+}}
+{q} list.barra-lado row:selected:hover {{ background: transparent; box-shadow: none; }}
+
+/* Botones */
+{_sel(q, _SEL_BOTON_LIQ)},
+{_sel(q, combos)} {{
+    {fondo(v["control"])}
+    border: none;
+    border-radius: {RADIO_C}px;
+    min-height: {ALTO_C}px;
+    padding: 0 {px(14)}px;
+    font-size: {px(14)}px;
+    font-weight: 500;
+    color: {v["tinta"]};
+    box-shadow: {filo};
+    transform: none;
+}}
+/* El MenuButton es una caja con un botón adentro: el vidrio va solo en el botón. */
+{q} menubutton.boton-vidrio, {q} menubutton.boton-hora {{
+    background: none;
+    box-shadow: none;
+    padding: 0;
+    min-height: 0;
+}}
+{q} button.boton-mini {{ min-height: {px(28)}px; padding: 0 {px(12)}px; font-size: {px(13)}px; }}
+{q} dropdown.combo-vidrio, {q} menubutton.combo-vidrio,
+{q} dropdown.combo-vidrio > button > box {{ min-height: 0; }}
+{_est(q, _SEL_BOTON_LIQ, ":hover")},
+{_est(q, combos, ":hover")} {{
+    {fondo(v["control_hover"])}
+    box-shadow: {filo};
+    transform: none;
+}}
+{_est(q, _SEL_BOTON_LIQ, ":active")},
+{_est(q, _SEL_BOTON_LIQ, ":checked")},
+{_est(q, combos, ":active")},
+{_est(q, combos, ":checked")},
+{q} button.chip.activo {{
+    {fondo(v["control_activo"])}
+    color: {v["tinta"]};
+    box-shadow: {filo};
+}}
+{_sel(q, _SEL_BOTON_SUAVE_LIQ)} {{
+    background: transparent;
+    border-radius: {RADIO_C}px;
+    box-shadow: none;
+    color: {v["tinta"]};
+}}
+{q} button.boton-ghost {{ min-height: {ALTO_C}px; font-size: {px(14)}px; }}
+{_est(q, _SEL_BOTON_SUAVE_LIQ, ":hover")} {{ background: {v["velo"]}; }}
+{_est(q, _SEL_BOTON_SUAVE_LIQ, ":active")},
+{_est(q, _SEL_BOTON_SUAVE_LIQ, ":checked")} {{ background: {v["elegido"]}; }}
+{q} button.boton-principal {{
+    background: {v["principal"]};
+    color: {v["principal_tinta"]};
+    border-radius: {RADIO_C}px;
+    min-height: {ALTO_C}px;
+    padding: 0 {px(16)}px;
+    font-size: {px(14)}px;
+    font-weight: 500;
+    box-shadow: none;
+}}
+{q} button.boton-principal label {{ color: {v["principal_tinta"]}; }}
+{q} button.boton-principal:hover {{ background: {v["principal_hover"]}; box-shadow: none; transform: none; }}
+{q} button.boton-principal:active {{ background: {v["principal_activo"]}; box-shadow: none; }}
+{_est(q, todos, ":disabled")} {{ opacity: 0.45; }}
+
+/* Selector de opciones: la pieza elegida calza dentro de la caja (10 − 3 ≈ 8). */
+{q} box.segmento {{ border-radius: {RADIO_C + 1}px; padding: 3px; box-shadow: none; }}
+{q} box.segmento button.chip {{
+    background: transparent;
+    border-radius: {RADIO_P}px;
+    min-height: {ALTO_C - 6}px;
+    min-width: 0;
+    padding: 0 {px(18)}px;
+    box-shadow: none;
+    transform: none;
+}}
+{q} box.segmento.segmento-compacto button.chip {{ padding: 0 {px(10)}px; }}
+{q} box.segmento button.chip:not(.activo):hover {{ background: {v["velo"]}; box-shadow: none; transform: none; }}
+{q} box.segmento button.chip.activo,
+{q} box.segmento button.chip.activo:hover {{
+    background: {_VIDRIO[modo]["pastilla"]};
+    color: {_VIDRIO[modo]["chip_activo"]};
+    box-shadow: {_VIDRIO[modo]["pastilla_sombra"]};
+}}
+
+/* Campos: mismo alto y mismo radio que los botones de al lado. */
+{_sel(q, _SEL_CAMPO_LIQ)} {{
+    background: {v["campo"]};
+    border-radius: {RADIO_C}px;
+    box-shadow: {filo};
+    color: {v["tinta"]};
+}}
+{q} entry, {q} search, {q} spinbutton {{ min-height: {ALTO_C}px; font-size: {px(14)}px; padding: 0 {px(12)}px; }}
+{q} entry.campo-compacto {{ padding: 0 {px(8)}px; }}
+/* Mismo alto que el resto: el borde propio de estos dos sumaba 2 px. */
+{q} entry.barra-campo {{ border: none; }}
+{q} menubutton.menu-mas > button {{ min-width: {ALTO_C}px; min-height: {ALTO_C}px; }}
+{q} entry > text > placeholder {{ color: {v["tinta2"]}; opacity: 1; }}
+{_est(q, ("entry", "search", "spinbutton"), ":focus-within")},
+{q} box.caja-campo:focus-within {{
+    background: {v["campo_foco"]};
+    box-shadow: inset 0 0 0 1px {v["foco"]}, 0 0 0 3px {v["halo"]};
+}}
+{q} entry.titulo-doc, {q} entry.titulo-doc:focus-within,
+{q} box.caja-campo entry, {q} box.caja-campo entry:focus-within {{
+    background: transparent;
+    box-shadow: none;
+}}
+
+/* Bloques, casillas y teclas. */
+{q} box.bloque-md, {q} box.caja-mis-notas, {q} box.grilla-semana {{
+    background: {v["velo"]};
+}}
+{q} checkbutton check:not(:checked), {q} radiobutton radio:not(:checked),
+{q} box.check:not(.hecho), {q} button.check-boton:not(.hecho) {{
+    background: transparent;
+    border: 1.5px solid {v["tinta2"]};
+}}
+/* La casilla acompaña al renglón (texto de 14): ni más alta que la línea ni un botón aparte. */
+{q} box.check, {q} button.check-boton {{ min-width: {px(18)}px; min-height: {px(18)}px; }}
+/* Marcada mide lo mismo que sin marcar (antes perdía el borde y quedaba 3 px más chica). */
+{q} box.check.hecho, {q} button.check-boton.hecho, {q} button.check-boton.hecho:hover {{ border: 1.5px solid transparent; }}
+
+/* Grabaciones: lista y detalle son un solo panel, con las esquinas de las tarjetas. */
+{q} box.panel-grab {{ border-radius: {RADIO_T}px; box-shadow: {filo}; }}
+{q} box.lado-llamadas {{
+    background: {v["lista"]};
+    background-image: none;
+    border: none;
+    border-right: 1px solid {v["filo"]};
+    border-radius: 0;
+    box-shadow: none;
+    padding: {px(10)}px;
+}}
+{q} box.detalle-notas {{ background: {v["lectura"]}; background-image: none; }}
+{q} box.doc-notas {{ padding: {px(22)}px {px(28)}px {px(28)}px; }}
+/* Transcripción: nombre y hora en un renglón, texto debajo; copiar es un ícono al costado. */
+{q} box.intervencion {{
+    padding: {px(8)}px {px(8)}px {px(10)}px {px(10)}px;
+    border-radius: {RADIO_C}px;
+    margin-top: {px(4)}px;
+}}
+{q} box.barra-habla {{ min-width: 3px; min-height: {px(16)}px; border-radius: 2px; }}
+{q} label.quien-habla, {q} .quien-habla {{ font-size: {px(13)}px; font-weight: 600; }}
+{q} label.marca-habla {{
+    color: {v["tinta2"]};
+    font-size: {px(12)}px;
+    font-weight: 400;
+    font-feature-settings: "tnum";
+}}
+{q} box.intervencion label.cuerpo, {q} box.intervencion .cuerpo {{ color: {v["tinta"]}; }}
+{q} button.copiar-habla {{
+    min-width: {px(24)}px;
+    min-height: {px(24)}px;
+    padding: 0;
+    border-radius: {RADIO_P}px;
+    background: transparent;
+    box-shadow: none;
+    color: {v["tinta2"]};
+}}
+{q} button.copiar-habla image {{ color: {v["tinta2"]}; -gtk-icon-size: {px(14)}px; }}
+{q} button.copiar-habla:hover {{ background: {v["velo"]}; }}
+{q} button.copiar-habla:hover image {{ color: {v["tinta"]}; }}
+{q} button.copiar-habla:active {{ background: {v["elegido"]}; }}
+/* Enlaces: el azul del sistema no se lee sobre el vidrio. */
+{q} button.link, {q} button.link > label, {q} link {{ color: {v["enlace"]}; }}
+{q} button.link > label {{ text-decoration-line: underline; font-weight: 500; }}
+{q} button.link:hover {{ background: {v["velo"]}; box-shadow: none; }}
+{q} button.keycap, {q} label.keycap {{
+    {fondo(v["control"])}
+    border-radius: {RADIO_P}px;
+    min-height: {px(26)}px;
+    padding: 0 {px(9)}px;
+    color: {v["tinta"]};
+    box-shadow: {filo};
+}}
+{q} button.keycap:hover {{ {fondo(v["control_hover"])} box-shadow: {filo}; }}
+{q} box.chip-sync {{ background: {v["velo"]}; box-shadow: none; }}
+
+/* Desplegables «Avanzado»: alineados con el resto de la tarjeta. */
+{q} expander.mas-opciones {{ margin-top: 0; min-height: {ALTO_C}px; }}
+{q} expander.mas-opciones title {{ min-height: {ALTO_C}px; font-size: {px(14)}px; font-weight: 500; color: {v["tinta"]}; }}
+{q} expander.mas-opciones title label {{ font-size: {px(14)}px; font-weight: 500; color: {v["tinta"]}; }}
+{q} expander.mas-opciones arrow {{ color: {v["tinta2"]}; margin-right: {px(8)}px; }}
+
+/* Lo que flota tapa texto de la app y GTK no lo desenfoca: va casi opaco. */
+{q} popover > contents, {q} popover.background > contents,
+{q} popover.menu > contents, {q} dropdown popover > contents,
+{q} box.aviso-deshacer, {q} box.buscar-vidrio, {q} box.panel-lexa {{
+    background: {v["menu"]};
+    border: none;
+    box-shadow: {filo}, {v["menu_sombra"]};
+}}
+{q} popover, {q} popover.background, {q} popover.menu, {q} dropdown popover {{
+    background: transparent;
+    box-shadow: none;
+}}
+{q} popover > contents, {q} popover.background > contents,
+{q} popover.menu > contents, {q} dropdown popover > contents {{ border-radius: 14px; }}
+{q} box.aviso-deshacer {{ border-radius: 14px; padding: {px(7)}px {px(16)}px; }}
+
+/* Botones de la ventana (escritorios sin atajos para cerrar). */
+{q} box.barra-ventana {{ padding: {px(7)}px {px(9)}px {px(2)}px; }}
+{q} windowcontrols {{ border-spacing: {px(8)}px; }}
+{q} windowcontrols button {{
+    min-width: {px(42)}px;
+    min-height: {px(32)}px;
+    padding: 0;
+    margin: 0;
+    border-radius: 9px;
+    background: alpha(currentColor, 0.14);
+    box-shadow: inset 0 0 0 1px alpha(currentColor, 0.22);
+    color: {v["tinta"]};
+}}
+{q} windowcontrols button image {{ background: none; box-shadow: none; padding: 0; -gtk-icon-size: {px(18)}px; }}
+{q} windowcontrols button:hover {{ background: alpha(currentColor, 0.26); color: {v["tinta"]}; }}
+{q} windowcontrols button:active {{ background: alpha(currentColor, 0.34); }}
+{q} windowcontrols button.close {{ background: #c62f37; color: #ffffff; box-shadow: none; }}
+{q} windowcontrols button.close:hover {{ background: #e0424b; color: #ffffff; }}
+{q} windowcontrols button.close:active {{ background: #a9252d; color: #ffffff; }}
+
+/* Escuchar la grabación: reproductor fijo abajo del detalle y buscador fijo arriba. */
+{q} box.dock-escuchar {{
+    background: {v["lectura"]};
+    background-image: none;
+    border-top: 1px solid {v["filo"]};
+    padding: {px(8)}px {px(16)}px {px(8)}px {px(12)}px;
+}}
+{q} box.busca-trans {{
+    background: {v["lectura"]};
+    background-image: none;
+    border-bottom: 1px solid {v["filo"]};
+    padding: {px(8)}px {px(10)}px {px(8)}px {px(14)}px;
+}}
+{q} box.busca-trans image.busca-lupa {{ color: {v["tinta2"]}; margin-right: {px(2)}px; }}
+{q} label.busca-cuenta {{
+    color: {v["tinta2"]};
+    font-size: {px(12)}px;
+    font-feature-settings: "tnum";
+    margin: 0 {px(4)}px;
+}}
+{q} button.esc-play {{
+    min-width: {px(36)}px;
+    min-height: {px(36)}px;
+    padding: 0;
+    border-radius: 999px;
+    background: {v["principal"]};
+    background-image: none;
+    box-shadow: none;
+    color: {v["principal_tinta"]};
+}}
+{q} button.esc-play image {{ color: {v["principal_tinta"]}; -gtk-icon-size: {px(15)}px; }}
+{q} button.esc-play:hover {{ background: {v["principal_hover"]}; }}
+{q} button.esc-play:active {{ background: {v["principal_activo"]}; }}
+{q} button.esc-salto, {q} button.esc-vel {{
+    min-height: {px(30)}px;
+    padding: 0 {px(8)}px;
+    border-radius: {RADIO_P}px;
+    background: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: {v["tinta"]};
+    font-size: {px(13)}px;
+    font-weight: 500;
+    font-feature-settings: "tnum";
+}}
+{q} button.esc-salto > label, {q} button.esc-vel > label {{ color: {v["tinta"]}; }}
+{q} button.esc-salto:hover, {q} button.esc-vel:hover {{ background: {v["velo"]}; }}
+{q} button.esc-salto:active, {q} button.esc-vel:active {{ background: {v["elegido"]}; }}
+{q} label.esc-tiempo {{
+    color: {v["tinta2"]};
+    font-size: {px(12)}px;
+    font-feature-settings: "tnum";
+}}
+{q} .esc-msj {{ color: {v["tinta2"]}; font-size: {px(13)}px; }}
+{q} image.esc-msj-icono {{ color: {v["tinta2"]}; }}
+{q} scale.esc-barra {{ padding: {px(9)}px {px(8)}px; min-height: {px(12)}px; background: none; }}
+{q} scale.esc-barra > trough {{
+    min-height: 4px;
+    border-radius: 999px;
+    background: alpha({v["tinta"]}, 0.18);
+    border: none;
+    box-shadow: none;
+    outline: none;
+}}
+{q} scale.esc-barra > trough > highlight {{
+    min-height: 4px;
+    border-radius: 999px;
+    background: {v["principal"]};
+    border: none;
+    box-shadow: none;
+}}
+{q} scale.esc-barra > trough > slider {{
+    min-width: {px(12)}px;
+    min-height: {px(12)}px;
+    margin: -{px(4)}px;
+    border-radius: 999px;
+    background: {v["principal"]};
+    border: none;
+    box-shadow: none;
+    outline: none;
+}}
+{q} scale.esc-barra:hover > trough > slider, {q} scale.esc-barra > trough > slider:active {{
+    min-width: {px(14)}px;
+    min-height: {px(14)}px;
+    margin: -{px(5)}px;
+}}
+{q} scale.esc-barra:focus-visible > trough {{ outline: 2px solid {v["foco"]}; outline-offset: 4px; }}
+/* La hora de cada tramo, cuando hay audio, lleva a ese momento. */
+{q} button.marca-habla {{
+    min-height: 0;
+    min-width: 0;
+    padding: 0 {px(5)}px;
+    margin: 0 -{px(5)}px;
+    border-radius: 6px;
+    background: transparent;
+    background-image: none;
+    box-shadow: none;
+    font-size: {px(12)}px;
+    font-weight: 500;
+    font-feature-settings: "tnum";
+}}
+{q} button.marca-habla > label {{ color: {v["enlace"]}; }}
+{q} button.marca-habla:hover {{ background: {v["velo"]}; }}
+{q} button.marca-habla:hover > label {{ text-decoration-line: underline; }}
+{q} button.marca-habla:active {{ background: {v["elegido"]}; }}
+/* El nombre de quien habla es un botón: se toca para cambiarlo o unirlo con otra voz. */
+{q} button.nombre-voz {{
+    min-height: 0;
+    min-width: 0;
+    padding: 0 {px(6)}px;
+    margin: 0 -{px(6)}px;
+    border-radius: 6px;
+    background: transparent;
+    background-image: none;
+    box-shadow: none;
+}}
+{q} button.nombre-voz > label {{ font-size: {px(13)}px; font-weight: 600; }}
+{q} button.nombre-voz:hover {{ background: {v["velo"]}; }}
+{q} button.nombre-voz:hover > label {{ text-decoration-line: underline; }}
+{q} button.nombre-voz:active {{ background: {v["elegido"]}; }}
+{q} button.nombre-voz:focus-visible {{ outline: 2px solid {v["foco"]}; outline-offset: 1px; }}
+{q} popover.voz-pop > contents {{ padding: {px(12)}px; }}
+{q} popover.voz-pop entry.campo.error {{ box-shadow: inset 0 0 0 1.5px {v["peligro"]}; }}
+{q} button.voz-unir {{ padding: {px(6)}px {px(8)}px; min-height: {px(30)}px; }}
+{q} box.punto-voz {{ min-width: {px(8)}px; min-height: {px(8)}px; border-radius: 99px; }}
+{q} box.parte-habla {{ border-radius: {RADIO_P}px; padding: {px(1)}px {px(6)}px {px(2)}px; margin: 0 -{px(6)}px; }}
+/* Lo que se está diciendo: el tramo se tiñe y la intervención lleva un filo. */
+{q} box.parte-habla.sonando {{ background: alpha({v["tinta"]}, 0.09); }}
+{q} box.intervencion.sonando {{ box-shadow: inset 0 0 0 1.5px alpha({v["foco"]}, 0.75); }}
+{q} box.intervencion.busca-fila {{ box-shadow: 0 0 0 2px #ffc14a; }}
+/* Preguntas a la grabación: cada respuesta es una ficha plana con el filo de los controles; la cita va
+   adentro como una intervención de la transcripción. */
+{q} box.preg-tarjeta {{
+    {fondo(v["velo"])}
+    border-radius: {RADIO_T}px;
+    box-shadow: {filo};
+    padding: {px(14)}px {px(14)}px {px(14)}px {px(16)}px;
+}}
+{q} .preg-q {{ color: {v["tinta"]}; font-size: {px(15)}px; font-weight: 600; }}
+{q} .preg-sin {{ color: {v["tinta2"]}; font-size: {px(15)}px; font-weight: 450; }}
+{q} .preg-nota {{ color: {v["tinta"] if modo.startswith("transp") else v["tinta2"]}; font-size: {px(12)}px; font-weight: 400; }}
+{q} box.preg-error {{ padding: {px(2)}px 0; }}
+{q} box.preg-error image, {q} .preg-error-txt {{ color: {v["peligro"]}; }}
+{q} .preg-error-txt {{ font-size: {px(13)}px; font-weight: 500; }}
+{q} box.intervencion.preg-cita {{ margin-top: 0; background: alpha({v["tinta"]}, 0.03); }}
+/* Dentro de una ficha los botones son más bajos que los de la página. */
+{q} button.boton-vidrio.preg-ir {{
+    min-height: {px(26)}px;
+    padding: 0 {px(10)}px;
+    border-radius: {RADIO_P}px;
+    font-size: {px(13)}px;
+    font-weight: 500;
+}}
+{q} button.boton-ghost.preg-todas {{
+    min-height: {px(24)}px;
+    padding: 0 {px(8)}px;
+    border-radius: {RADIO_P}px;
+    font-size: {px(13)}px;
+}}
+{q} button.boton-ghost.preg-todas > label {{ color: {v["tinta2"]}; }}
+
+{q} scrollbar, {q} scrollbar trough {{ background: transparent; border: none; box-shadow: none; }}
+{q} scrollbar slider {{ background: {v["barra"]}; border-radius: 999px; box-shadow: none; }}
+/* Al pasar el mouse la barra engorda lo justo para agarrarla, no el doble. */
+{q} scrollbar.hovering slider, {q} scrollbar.dragging slider {{ min-width: 6px; min-height: 6px; }}
+{q} scrollbar slider:hover {{ background: {v["barra_hover"]}; }}
+
+/* El foco del teclado se sigue viendo, sin pelear con el filo. */
+{q} button:focus-visible, {q} dropdown:focus-visible, {q} row:focus-visible,
+{q} flowboxchild:focus-visible {{
+    outline: 2px solid {v["foco"]};
+    outline-offset: 1px;
+    box-shadow: none;
+}}
+{q} box.segmento button.chip:focus-visible, {q} list row:focus-visible {{ outline-offset: -2px; }}
+"""
+
+
+TINTA_LIQUIDA = "#141418"
+TINTA_LIQUIDA_2 = "#1f2026"
+
+
+def _css_tinta_liquida(texto):
+    """Colores de texto del transparente claro: los del tema claro, con los grises medios pasados a tinta.
+
+    Sobre vidrio casi transparente un gris #5f6168 no llega a AA. Se recorre el CSS ya armado y
+    se repite cada regla de color bajo window.flow-lexa.tema-liquido-claro, en el mismo orden (así la
+    cascada queda igual que en claro); solo cambian los grises. Lo que el transparente ya define, se respeta.
+    """
+    liq = _VIDRIO["transp_claro"]["raiz"]
+    reglas = [(m.group(1), _COLOR.search(m.group(2))) for m in _REGLA.finditer(texto)]
+    propias = {" ".join(u.split()) for sel, c in reglas if c and "tema-liquido" in sel
+               for u in sel.split(",")}
+    out = []
+    for sel, c in reglas:
+        if not c or "tema-oscuro" in sel or "tema-liquido" in sel or "@" in sel:
+            continue
+        r, g, b = (int(c.group(1)[i:i + 2], 16) for i in (0, 2, 4))
+        gris = max(r, g, b) - min(r, g, b) <= 28 and 45 <= (r + g + b) / 3 <= 175
+        sels = []
+        for uno in sel.split(","):
+            uno = " ".join(uno.split())
+            if not uno or "flow-pildora" in uno:
+                continue
+            if uno.startswith("window.flow-lexa"):
+                uno = liq + uno[len("window.flow-lexa"):]
+            else:
+                uno = f"{liq} {uno}"
+            if uno not in propias:
+                sels.append(uno)
+        if sels:
+            color = TINTA_LIQUIDA_2 if gris else "#" + c.group(1)
+            out.append(",\n".join(sels) + " {\n    color: " + color + ";\n}")
+    return "\n/* Transparente claro: tinta (generado) */\n" + "\n".join(out) + "\n"
 
 
 def _css_pildora(p=px):
@@ -2870,11 +3722,124 @@ window.flow-pildora.tema-oscuro button.boton-esconder:focus {{
 window.flow-pildora.tema-oscuro button.boton-esconder:focus-visible {{
     box-shadow: 0 0 0 2px #f5f5f7;
 }}
+window.flow-pildora.tema-liquido box.pildora {{
+    background-color: rgba(14, 14, 18, 0.62);
+    background-image: linear-gradient(180deg, rgba(255,255,255,0.08) 0%, rgba(255,255,255,0) 60%);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.16), 0 16px 40px rgba(0,0,0,0.40);
+}}
+window.flow-pildora.tema-liquido label.aviso-pildora {{
+    color: #d6d7de;
+}}
+window.flow-pildora.tema-liquido button.boton-esconder {{
+    background: rgba(255, 255, 255, 0.10);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.14);
+}}
+window.flow-pildora.tema-liquido button.boton-esconder:hover,
+window.flow-pildora.tema-liquido button.boton-esconder:focus {{
+    background: rgba(255, 255, 255, 0.18);
+}}
+window.flow-pildora.tema-liquido-claro box.pildora {{
+    background-color: rgba(255, 255, 255, 0.52);
+    background-image: linear-gradient(135deg, rgba(255,255,255,0.55) 0%,
+                                      rgba(255,255,255,0.05) 55%,
+                                      rgba(255,255,255,0.20) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.90);
+    box-shadow: inset 1px 1px 0 rgba(255,255,255,1),
+                inset -1px -1px 0 rgba(255,255,255,0.45),
+                0 0 0 1px rgba(16,18,27,0.06),
+                0 16px 40px rgba(0,0,0,0.28);
+}}
+window.flow-pildora.tema-liquido-claro label.titulo-pildora,
+window.flow-pildora.tema-liquido-claro label.tiempo-mini {{
+    color: #141418;
+}}
+window.flow-pildora.tema-liquido-claro label.aviso-pildora {{
+    color: #25262c;
+}}
+window.flow-pildora.tema-liquido-claro button.boton-detener {{
+    background: rgba(42, 33, 69, 0.80);
+    background-image: linear-gradient(170deg, rgba(255,255,255,0.34) 0%, rgba(255,255,255,0) 55%);
+    color: #ffffff;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.40), inset 1px 1px 0 rgba(255,255,255,0.70),
+                0 4px 12px rgba(42,33,69,0.28);
+}}
+window.flow-pildora.tema-liquido-claro button.boton-detener:hover,
+window.flow-pildora.tema-liquido-claro button.boton-detener:focus {{
+    background-color: rgba(42, 33, 69, 0.90);
+}}
+window.flow-pildora.tema-liquido-claro button.boton-detener:focus-visible {{
+    box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px #2A2145;
+}}
+window.flow-pildora.tema-liquido-claro button.boton-esconder {{
+    background: rgba(255, 255, 255, 0.34);
+    background-image: linear-gradient(170deg, rgba(255,255,255,0.60) 0%, rgba(255,255,255,0.08) 100%);
+    color: #141418;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.85), inset 1px 1px 0 rgba(255,255,255,1),
+                0 2px 8px rgba(20,24,40,0.12);
+}}
+window.flow-pildora.tema-liquido-claro button.boton-esconder:hover,
+window.flow-pildora.tema-liquido-claro button.boton-esconder:focus {{
+    background-color: rgba(255, 255, 255, 0.55);
+}}
+window.flow-pildora.tema-liquido-claro button.boton-esconder:focus-visible {{
+    box-shadow: 0 0 0 2px #2A2145;
+}}
 """
 
 
 CSS = _css_ventana()
+CSS += _css_tinta_liquida(CSS)
 CSS_PILDORA = _css_pildora()
+
+
+def _css_aviso_llamada(p=px):
+    """Tarjeta «¿La grabo?»: mismo material y botones que la píldora, en forma de tarjeta."""
+    w = "window.flow-pildora"
+    return f"""
+box.pildora.aviso-llamada {{
+    border-radius: {p(24)}px;
+    padding: {p(18)}px {p(18)}px {p(12)}px {p(20)}px;
+}}
+box.aviso-llamada label.titulo-pildora {{ font-size: {p(15)}px; font-weight: 500; }}
+box.aviso-llamada label.aviso-pildora {{ font-size: {p(13)}px; }}
+box.aviso-llamada button.boton-detener,
+box.aviso-llamada button.boton-esconder {{
+    min-height: {max(36, p(38))}px;
+    padding: 0 {p(18)}px;
+    font-size: {p(13.5)}px;
+}}
+button.enlace-aviso {{
+    background: none;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    min-height: 36px;
+    padding: 0 {p(4)}px;
+    color: #4a4d55;
+    font-size: {p(12.5)}px;
+    font-weight: 400;
+    border-radius: {p(8)}px;
+}}
+button.enlace-aviso:hover, button.enlace-aviso:focus {{ color: #1d1d1f; text-decoration: underline; }}
+button.enlace-aviso:focus-visible {{ box-shadow: 0 0 0 2px #1d1d1f; }}
+{w}.tema-oscuro button.enlace-aviso {{ color: #c7c7cc; }}
+{w}.tema-oscuro button.enlace-aviso:hover, {w}.tema-oscuro button.enlace-aviso:focus {{ color: #f5f5f7; }}
+{w}.tema-oscuro button.enlace-aviso:focus-visible {{ box-shadow: 0 0 0 2px #f5f5f7; }}
+{w}.tema-liquido button.enlace-aviso {{ color: #d6d7de; }}
+{w}.tema-liquido box.aviso-llamada label.aviso-pildora {{ color: #d6d7de; }}
+{w}.tema-liquido-claro button.enlace-aviso {{ color: #25262c; }}
+{w}.tema-liquido-claro button.enlace-aviso:hover {{ color: #141418; }}
+/* Esta capa no tiene desenfoque del escritorio detrás: el vidrio va denso para que no se lea lo de atrás. */
+box.pildora.aviso-llamada {{ background-color: rgba(246, 247, 250, 1); }}
+{w}.tema-oscuro box.pildora.aviso-llamada {{ background-color: rgba(34, 34, 38, 1); }}
+{w}.tema-liquido box.pildora.aviso-llamada {{ background-color: rgba(20, 20, 25, 0.96); }}
+{w}.tema-liquido-claro box.pildora.aviso-llamada {{ background-color: rgba(250, 250, 252, 0.96); }}
+"""
+
+
+CSS_AVISO_LLAMADA = CSS_PILDORA + _css_aviso_llamada()
 
 
 def oscuro_activo(Adw):
@@ -2885,9 +3850,15 @@ def oscuro_activo(Adw):
         return False
 
 
+def normalizar_tema(clave):
+    """Clave de tema válida: sistema | claro | oscuro."""
+    clave = str(clave or "").strip().lower()
+    return clave if clave in TEMAS else "sistema"
+
+
 def aplicar_esquema(Adw, clave):
     """Aplica ColorScheme según tema: claro | oscuro | sistema. Devuelve si está oscuro."""
-    clave = clave if clave in ("claro", "oscuro", "sistema") else "sistema"
+    clave = normalizar_tema(clave)
     try:
         sm = Adw.StyleManager.get_default()
         if clave == "oscuro":
@@ -2901,22 +3872,51 @@ def aplicar_esquema(Adw, clave):
         return clave == "oscuro"
 
 
-def sync_clase_oscuro(widget, oscuro):
-    """Agrega/quita tema-oscuro en la ventana (CSS propio)."""
+def _repintar(widget):
+    """Los dibujos (interruptores, gráficos, logo) leen el tema al pintar: sin esto, al cambiar de tema
+    quedaban con los colores del anterior."""
+    try:
+        widget.queue_draw()
+        hijo = widget.get_first_child()
+        while hijo is not None:
+            _repintar(hijo)
+            hijo = hijo.get_next_sibling()
+    except Exception:
+        pass
+
+
+def sync_clase_oscuro(widget, oscuro, transparente=False):
+    """Clases de tema en la ventana: tema-oscuro y, si el modo transparente está prendido,
+    tema-liquido (sobre oscuro) o tema-liquido-claro (sobre claro). Con un fondo de pantalla oscuro, el
+    claro usa tema-liquido + vidrio-claro."""
     if widget is None:
         return
+    # Claro sobre un fondo de pantalla oscuro: el vidrio casi no tapa, así que las letras van blancas.
+    # Si no se sabe qué fondo hay, el claro queda más denso para que se lea sobre cualquiera.
+    claro = transparente and not oscuro
+    fondo_oscuro = None
+    if claro:
+        from flow_lexa import fondo
+        fondo_oscuro = fondo.es_oscuro()
+    oscuro = oscuro or bool(fondo_oscuro)
     try:
         from flow_lexa import dibujo
         dibujo.set_oscuro(oscuro)
+        dibujo.set_liquido(transparente and oscuro)
     except Exception:
         pass
-    try:
-        if oscuro:
-            widget.add_css_class("tema-oscuro")
-        else:
-            widget.remove_css_class("tema-oscuro")
-    except Exception:
-        pass
+    for clase, activa in (("tema-oscuro", oscuro), ("tema-liquido", transparente and oscuro),
+                          ("tema-liquido-claro", transparente and not oscuro),
+                          ("vidrio-claro", claro and bool(fondo_oscuro)),
+                          ("vidrio-denso", claro and fondo_oscuro is None)):
+        try:
+            if activa:
+                widget.add_css_class(clase)
+            else:
+                widget.remove_css_class(clase)
+        except Exception:
+            pass
+    _repintar(widget)
 
 
 def aplicar(Gtk, Gdk):

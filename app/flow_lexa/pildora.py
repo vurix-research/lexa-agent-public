@@ -557,8 +557,9 @@ def mostrar(t0=None, on_detener=None, max_seg=0, evento=None, aviso_seg=0):
             from flow_lexa import ajustes as _aj
             from flow_lexa import css as _css
             _Adw.init()
-            osc = _css.aplicar_esquema(_Adw, _aj.tema())
-            _css.sync_clase_oscuro(win, osc)
+            _tema = _aj.tema()
+            osc = _css.aplicar_esquema(_Adw, _tema)
+            _css.sync_clase_oscuro(win, osc, transparente=_aj.transparente())
         except Exception:
             pass
         Gtk4LayerShell.init_for_window(win)

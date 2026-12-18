@@ -72,6 +72,18 @@ def esfera(Gtk, tam=26):
 _OSCURO = [False]
 
 
+_LIQUIDO = [False]
+
+
+def set_liquido(v):
+    """Lo llama css.sync_clase_oscuro: en el transparente oscuro los grises van más claros."""
+    _LIQUIDO[0] = bool(v)
+
+
+def liquido():
+    return _LIQUIDO[0]
+
+
 def set_oscuro(v):
     """Lo llama css.sync_clase_oscuro: los dibujos leen el tema al pintar."""
     _OSCURO[0] = bool(v)
@@ -99,11 +111,15 @@ def _verde():
 
 def _tenue():
     """Gris de etiquetas de gráficos: legible en ambos temas (~0.63 en oscuro)."""
+    if _LIQUIDO[0]:
+        return (0.84, 0.84, 0.87)
     return (0.63, 0.63, 0.63) if _OSCURO[0] else (95 / 255, 97 / 255, 104 / 255)
 
 
 def _gris():
     """Gris base de los gráficos (cuerpo de barras y celdas)."""
+    if _LIQUIDO[0]:
+        return (0.66, 0.67, 0.72)
     return (0.42, 0.45, 0.50) if _OSCURO[0] else (0.70, 0.72, 0.77)
 
 
@@ -1048,7 +1064,7 @@ def grafico_barras(Gtk, por_dia, formato="miles", alto=180):
                 cr.set_source_rgb(*_acento())
                 peso = 1
             else:
-                cr.set_source_rgba(*_tinta(), 0.62)
+                cr.set_source_rgba(*_tinta(), 0.90 if _LIQUIDO[0] else 0.62)
                 peso = 0
             try:
                 cr.select_font_face("Figtree", 0, peso)

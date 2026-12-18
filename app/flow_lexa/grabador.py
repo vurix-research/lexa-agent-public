@@ -762,6 +762,11 @@ def grabar():
         _notify("Lexa", str(e))
         print(str(e), file=sys.stderr)
         return 1
+    try:    # si Lexa está reproduciendo una grabación vieja, se corta: no tiene que entrar en la nueva
+        from flow_lexa import reproductor
+        reproductor.cortar_externo()
+    except Exception:
+        pass
     parar = threading.Event()
     procs = []
     sesion = None
@@ -877,6 +882,11 @@ def cmd_grabacion(_argv=None):
     aviso_breve(AVISO_TARJETA_GRABANDO)
     if _falso() or os.environ.get("FLOW_LEXA_GRABACION_FOREGROUND") == "1":
         return grabar()
+    return lanzar_grabar()
+
+
+def lanzar_grabar():
+    """Arranca `flow-lexa grabar` suelto, con la plantilla por defecto. Siempre a pedido de la persona."""
     env = os.environ.copy()
     try:
         from flow_lexa import ajustes

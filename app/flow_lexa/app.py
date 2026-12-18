@@ -96,6 +96,12 @@ class FlowApp(Adw.Application):
             win.present()
         if not self.smoke and not os.environ.get("FLOW_LEXA_TEST"):
             threading.Thread(target=self._cifrar_claves, daemon=True).start()
+        if not self.smoke:
+            try:    # mira si otra app abre el micrófono para preguntar «¿La grabo?»; nunca graba sola
+                from flow_lexa import detector_llamadas
+                detector_llamadas.arrancar()
+            except Exception:
+                pass
         if self.smoke:
             GLib.timeout_add(4000, self._humo_timeout)
 
@@ -127,6 +133,11 @@ class FlowApp(Adw.Application):
             if _memoria_mb() > float(os.environ.get("FLOW_LEXA_TOPE_MB", "500")):
                 # Cada refresco deja algo de memoria: pasado el tope se reinicia sola, escondida y sin que se note.
                 signal.signal(signal.SIGUSR1, signal.SIG_IGN)   # un SUPER+L justo acá no puede matarla
+                try:
+                    from flow_lexa import reproductor
+                    reproductor.detener_todo()
+                except Exception:
+                    pass
                 os.execv(sys.executable, [sys.executable, sys.argv[0], "--residente"])
             try:
                 self.win._recargar()
@@ -209,6 +220,9 @@ def main(argv=None):
     if argv and argv[0] == "pildora":
         from flow_lexa.pildora import cmd_pildora
         return cmd_pildora(argv[1:])
+    if argv and argv[0] == "aviso-llamada":
+        from flow_lexa.aviso_llamada import cmd_aviso_llamada
+        return cmd_aviso_llamada(argv[1:])
     if argv and argv[0] == "hoy":
         from flow_lexa.cli import cmd_hoy
         return cmd_hoy(argv[1:])

@@ -116,6 +116,17 @@ def _chequeo_modelo_local():
                  "modelo_local" if est == "sin_modelo" else None)
 
 
+def _chequeo_modelo_voces():
+    from flow_lexa import voces
+    est = voces.modelo_estado()
+    if est == "ok":
+        return _item("modelo_voces", tx.DOC_VOCES, OK, tx.DOC_VOCES_OK)
+    if est == "sin_motor":
+        return _item("modelo_voces", tx.DOC_VOCES, AVISO, tx.DOC_VOCES_SIN_MOTOR)
+    return _item("modelo_voces", tx.DOC_VOCES, AVISO, tx.DOC_VOCES_FALTA.format(mb=voces.MODELO_MB),
+                 "lexa doctor --arreglar", "modelo_voces")
+
+
 def _chequeo_limpieza(tiene_ia_fn=None, leer_ia_fn=None):
     """La limpieza del dictado usa la IA configurada; sin clave queda la básica local (voz_dictado.limpiar_local)."""
     from flow_lexa import claves
@@ -154,6 +165,7 @@ def diagnosticar(filas=None, audio_fn=None, run=None, which_fn=None, config=True
     items += _chequeos_audio(audio_fn) if (audio_fn or not paths.es_test()) else []
     items += _chequeos_servicios(run, paths.es_test())
     items.append(_chequeo_modelo_local())
+    items.append(_chequeo_modelo_voces())
     if config:
         items.append(_chequeo_limpieza())
     if config:

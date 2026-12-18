@@ -639,6 +639,31 @@
       "atribucion": "Parakeet TDT 0.6B v3 was created by NVIDIA (CC BY 4.0). The ONNX conversion is by istupakov. Credit NVIDIA as the original author, link the license, and note that the model was converted."
     },
     {
+      "id": "wespeaker-voces",
+      "nombre": "WeSpeaker ResNet34-LM speaker model (Wespeaker/wespeaker-voxceleb-resnet34-LM)",
+      "version": "f0c48c298fd835726c27956a5d617bad7115627e",
+      "licencia": "CC-BY-4.0",
+      "codigo": "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM",
+      "llegada": "primer_uso",
+      "fuentes": [
+        "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM (license: cc-by-4.0)"
+      ],
+      "fijados": [
+        {
+          "archivo": "app/flow_lexa/voces.py",
+          "patron": "MODELO_REPO = \"([^\"]+)\"",
+          "valor": "Wespeaker/wespeaker-voxceleb-resnet34-LM"
+        },
+        {
+          "archivo": "app/flow_lexa/voces.py",
+          "patron": "MODELO_REV = \"([^\"]+)\"",
+          "valor": "f0c48c298fd835726c27956a5d617bad7115627e"
+        }
+      ],
+      "nota": "Speaker model used to tell the voices in a call apart (voxceleb_resnet34_LM.onnx, 27 MB). Downloaded unmodified the first time it is needed and checked with SHA-256; never part of the package.",
+      "atribucion": "WeSpeaker ResNet34-LM speaker embedding model, (c) WeSpeaker authors, trained on VoxCeleb. Licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Used unmodified."
+    },
+    {
       "id": "numpy",
       "nombre": "NumPy",
       "version": null,

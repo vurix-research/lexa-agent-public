@@ -256,6 +256,7 @@ SOFTWARE.
 | Component | Version | License | Source | Note |
 |---|---|---|---|---|
 | Parakeet TDT 0.6B v3, ONNX conversion (istupakov/parakeet-tdt-0.6b-v3-onnx) | not pinned | CC-BY-4.0 | [link](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) | Local speech model, downloaded the first time it is used or from Settings (never part of the package). Attribution: Parakeet TDT 0.6B v3 was created by NVIDIA (CC BY 4.0). The ONNX conversion is by istupakov. Credit NVIDIA as the original author, link the license, and note that the model was converted. |
+| WeSpeaker ResNet34-LM speaker model (Wespeaker/wespeaker-voxceleb-resnet34-LM) | commit f0c48c298fd8 | CC-BY-4.0 | [link](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM) | Speaker model used to tell the voices in a call apart (voxceleb_resnet34_LM.onnx, 27 MB). Downloaded unmodified the first time it is needed and checked with SHA-256; never part of the package. Attribution: WeSpeaker ResNet34-LM speaker embedding model, (c) WeSpeaker authors, trained on VoxCeleb. Licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Used unmodified. |
 
 ### 4. System packages installed by the installer
 

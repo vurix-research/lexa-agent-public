@@ -356,7 +356,7 @@ def _pdf_cairo(path, bloques):
 
 
 def _bloques_llamada(d):
-    from flow_lexa.hablantes import agrupar_intervenciones, color_hablante
+    from flow_lexa.hablantes import agrupar_intervenciones, color_hablante, mapa_colores, mostrar
     bloques = [{"tipo": "h1", "texto": d.get("titulo") or "Llamada"}]
     f = _parse_fecha(d.get("fecha") or "")
     meta = f.strftime("%d/%m/%Y %H:%M") if f else (d.get("fecha") or "")
@@ -383,11 +383,12 @@ def _bloques_llamada(d):
     grupos = agrupar_intervenciones(d.get("transcripcion") or [])
     if not grupos:
         bloques.append({"tipo": "p", "texto": "(sin transcripción)"})
+    mapa = mapa_colores(d.get("transcripcion") or [])
     for g in grupos:
-        col = color_hablante(g.get("quien") or "")
+        col = color_hablante(g.get("quien") or "", mapa)
         bloques.append({
             "tipo": "habla",
-            "quien": g.get("quien") or "",
+            "quien": mostrar(g.get("quien") or ""),
             "marca": g.get("marca") or "",
             "texto": g.get("texto") or "",
             "fg": col["fg"],

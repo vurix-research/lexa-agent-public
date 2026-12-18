@@ -457,6 +457,11 @@ def correr_background(intervalo=INTERVALO_S, una_vez=False):
         if una_vez:
             tick()
             return 0
+        try:    # con la ventana cerrada, este proceso también pregunta «¿La grabo?» al entrar a una llamada
+            from flow_lexa import detector_llamadas
+            detector_llamadas.arrancar()
+        except Exception:
+            pass
         while True:
             try:
                 tick()
