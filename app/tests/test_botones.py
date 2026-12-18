@@ -144,7 +144,7 @@ def test_botones_tienen_handler_y_no_explotan():
                         except Exception:
                             css = []
                         toolkit = (
-                            "close", "titlebutton", "flat", "suggested-action",
+                            "close", "minimize", "maximize", "titlebutton", "flat", "suggested-action",
                             "toggle", "image-button", "arrow-button", "up", "down",
                             "destructive-action", "default",
                         )
