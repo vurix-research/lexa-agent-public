@@ -29,6 +29,7 @@ from flow_lexa.transcribir import (
     reparar_cabecera_wav,
     wav_incompleto,
 )
+from flow_lexa import grab_estados, marcas, vivo
 from flow_lexa import textos as tx
 
 RATE = 16000
@@ -170,6 +171,15 @@ def nivel_mic_vivo():
     if rms is None:
         return None
     # ~80 = umbral de voz; ~3000 = hablar cerca del mic
+    return max(0.0, min(1.0, float(rms) / 3000.0))
+
+
+def nivel_pista_viva(path):
+    """Nivel 0..1 de una pista (yo.wav u otra.wav) mientras graba; None si no se puede leer.
+    Mismo criterio que nivel_mic_vivo: ~3000 = hablar cerca del mic."""
+    rms = _rms_cola_wav(path)
+    if rms is None:
+        return None
     return max(0.0, min(1.0, float(rms) / 3000.0))
 
 
@@ -562,11 +572,12 @@ def _aviso_seg():
     return horas * 3600.0 if horas > 0 else 0.0
 
 
-def pedir_detener():
-    """Pide parar al grabador (otro proceso): SIGTERM + archivo detener."""
+def pedir_detener(cancelar=False):
+    """Pide parar al grabador (otro proceso): SIGTERM + archivo detener. Con `cancelar`, lo grabado va
+    a la papelera sin transcribir ni resumir."""
     stop_path().parent.mkdir(parents=True, exist_ok=True)
     try:
-        stop_path().write_text("1\n", encoding="utf-8")
+        stop_path().write_text("cancelar\n" if cancelar else "1\n", encoding="utf-8")
     except OSError:
         pass
     pid = leer_pid()
@@ -583,6 +594,23 @@ def _hay_stop():
     return stop_path().is_file()
 
 
+def _hay_cancelar():
+    try:
+        return stop_path().read_text(encoding="utf-8").strip() == "cancelar"
+    except OSError:
+        return False
+
+
+def _descartar(sesion):
+    """Grabación cancelada: a la papelera de Lexa (se recupera unos días). Nada sale de la compu."""
+    from flow_lexa import llamadas
+    lid = llamadas.guardar(titulo=tx.GRAB_CANCELADA, fecha=sesion["inicio_iso"],
+                           duracion=int(round(sesion.get("duracion") or 0)), audio_yo=str(sesion["yo"]),
+                           audio_otra=str(sesion["otra"]), estado="interrumpida")
+    llamadas.borrar(lid)
+    aviso_breve(tx.GRAB_CANCELADA)
+
+
 def _aviso_pistas(resumen_txt):
     aviso = AVISO_PISTAS[0].upper() + AVISO_PISTAS[1:]
     prev = (resumen_txt or "").strip()
@@ -594,15 +622,16 @@ def _aviso_pistas(resumen_txt):
 
 
 def _procesar(sesion):
-    from flow_lexa import ajustes, calendario, llamadas, resumen, transcribir
+    from flow_lexa import ajustes, calendario, diccionario, llamadas, resumen, transcribir
     from flow_lexa.util import error_humano
     yo, otra = sesion["yo"], sesion["otra"]
     dur = sesion.get("duracion") or 0
     if not dur:
         dur = max(duracion_wav(yo), duracion_wav(otra))
     cal = calendario.titulo_para(sesion["inicio_iso"])
+    mar = marcas.leer(sesion["dir"]) if sesion.get("dir") else []
     lid = llamadas.guardar(
-        titulo=cal or "Llamada",
+        titulo=cal or tx.GRAB_SIN_TITULO,
         fecha=sesion["inicio_iso"],
         duracion=int(round(dur)),
         resumen="",
@@ -612,6 +641,8 @@ def _procesar(sesion):
         plantilla="reunion",
         estado="transcribiendo",
     )
+    if mar:
+        llamadas.guardar_marcas(lid, mar)
     try:
         for wav in (yo, otra):
             if wav and Path(wav).is_file() and wav_incompleto(wav):
@@ -623,6 +654,7 @@ def _procesar(sesion):
             )
         else:
             segs = transcribir.transcribir_llamada(yo, otra, lid=lid)
+        segs = diccionario.aplicar_segmentos(segs)  # diccionario personal (mismo que el dictado)
         if not ajustes.resumir_llamadas_auto():
             # Sin permiso para resumir solo: queda la transcripción, nada sale a la IA.
             llamadas.actualizar_resumen(lid, transcripcion=segs, estado="")
@@ -634,10 +666,10 @@ def _procesar(sesion):
         llamadas.actualizar_resumen(lid, transcripcion=segs, estado="resumiendo")
         transcribir.escribir_progreso("resumiendo", 0, 0, lid=lid)
         texto = transcribir.como_texto(segs)
-        datos = resumen.resumir(texto)
+        datos = resumen.resumir(texto, marcas=mar, vocabulario=diccionario.vocabulario())
         if identicas and _hay_audio(yo, otra):
             datos["resumen"] = _aviso_pistas(datos.get("resumen") or "")
-        titulo = cal or datos.get("titulo") or "Llamada"
+        titulo = cal or datos.get("titulo") or tx.GRAB_SIN_TITULO
         plantilla_ok = datos.get("plantilla") or resumen.plantilla_de_tipo(
             datos.get("tipo")
         )
@@ -649,13 +681,14 @@ def _procesar(sesion):
             decisiones=datos.get("decisiones") or [],
             plantilla=plantilla_ok,
             transcripcion=segs,
-            estado="",
+            estado=grab_estados.estado_tras_resumen(datos, segs),
+            calidad=datos.get("calidad") or "",
         )
         return lid
     except Exception as e:
         msg = error_humano(e)
         try:
-            llamadas.actualizar_resumen(lid, resumen=msg, estado="")
+            llamadas.actualizar_resumen(lid, resumen=msg, estado=grab_estados.FALLO)
         except Exception:
             pass
         _notify("Lexa", msg)
@@ -783,6 +816,7 @@ def grabar():
             "duracion": 0,
         }
         escribir_sesion(carpeta)
+        marcas.escribir_inicio(carpeta)
         t0 = _clock()
         if _falso():
             segs = _max_seg() or 1.0
@@ -797,6 +831,9 @@ def grabar():
                 procs.append(_arrancar_pw(otra, sink, capture_sink=True))
             else:
                 _wav_silencio(otra, 0.1)
+            vivo_proc = vivo.arrancar_transcripcion(carpeta)
+            if vivo_proc is not None:
+                procs.append(vivo_proc)
             _esperar(parar, t0, _max_seg(), aviso_seg=_aviso_seg())
             for p in procs:
                 _parar_proc(p)
@@ -812,6 +849,9 @@ def grabar():
         if os.environ.get("FLOW_LEXA_SOLO_GRABAR") == "1":
             print(str(yo))
             print(str(otra))
+            return 0
+        if _hay_cancelar():
+            _descartar(sesion)
             return 0
         lid = _procesar(sesion)
         print(f"llamada {lid} {yo} {otra}")
@@ -1013,7 +1053,7 @@ def procesar_incompleta(lid, path=None):
         "duracion": d.get("duracion") or 0,
     }
     # Reusa el id existente: _procesar siempre inserta. Acá transcribimos in-place.
-    from flow_lexa import ajustes, resumen, transcribir
+    from flow_lexa import ajustes, diccionario, resumen, transcribir
     yo_p, otra_p = sesion["yo"], sesion["otra"]
     for wav in (yo_p, otra_p):
         if wav and Path(wav).is_file() and wav_incompleto(wav):
@@ -1026,13 +1066,14 @@ def procesar_incompleta(lid, path=None):
             )
         else:
             segs = transcribir.transcribir_llamada(yo_p, otra_p, lid=lid)
+        segs = diccionario.aplicar_segmentos(segs)  # diccionario personal (mismo que el dictado)
         if not ajustes.resumir_llamadas_auto():
             llamadas.actualizar_resumen(lid, transcripcion=segs, estado="", path=path)
             return lid
         llamadas.actualizar_resumen(lid, transcripcion=segs, estado="resumiendo", path=path)
         transcribir.escribir_progreso("resumiendo", 0, 0, lid=lid)
         texto = transcribir.como_texto(segs)
-        datos = resumen.resumir(texto)
+        datos = resumen.resumir(texto, vocabulario=diccionario.vocabulario())
         plantilla_ok = datos.get("plantilla") or resumen.plantilla_de_tipo(
             datos.get("tipo")
         )
@@ -1044,8 +1085,9 @@ def procesar_incompleta(lid, path=None):
             decisiones=datos.get("decisiones") or [],
             plantilla=plantilla_ok,
             transcripcion=segs,
-            estado="",
+            estado=grab_estados.estado_tras_resumen(datos, segs),
             path=path,
+            calidad=datos.get("calidad") or "",
         )
         return lid
     except Exception:

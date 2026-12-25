@@ -4,6 +4,7 @@ si >= 50 %), Agenda (hora DM Mono, barrita de color, 'en 36 min' en lav, botón 
 Derecha: Tareas (círculo / check lav, hora DM Mono) y Recordatorios (campana). Pie 'Fuente de datos'.
 Fuentes: voz-clima --json, voz-agenda hoy --json, voz-tarea lista --json (caché 5 min)."""
 import datetime
+import re
 
 from .. import colores as C, estado as E, iconos, medidas as M, widgets as W
 from ..fuentes import menus as D
@@ -63,11 +64,31 @@ def partir_tareas(datos):
     return tar, [t for t in rec if not t.get("hecha")]
 
 
+def clima_de_frase(frase):
+    """Cuando el clima llega solo como frase («En Miami hay 78°F (sensación 84°F). sin lluvia ahora. hoy entre 75 y 81°F.
+    mañana 48–76°F, lluvia ~56%.»), saca los números para mostrar la tarjeta de siempre. {} si no la entiende."""
+    f = str(frase or "")
+    t = re.search(r"hay (-?\d+)\s*°", f)
+    if not t:
+        return {}
+    d = {"temp": int(t[1])}
+    h = re.search(r"hoy entre (-?\d+) y (-?\d+)", f)
+    if h:
+        d["min"], d["max"] = int(h[1]), int(h[2])
+    c = re.search(r"\)?\.\s*([^.\d]+?) ahora\.", f)
+    if c:
+        d["cond"] = c[1].strip().capitalize()
+    m = re.search(r"mañana (-?\d+)\s*[–-]\s*(-?\d+)\s*°[CF]?(?:, lluvia ~?(\d+)\s*%)?", f)
+    if m:
+        d["aviso"] = f"Mañana {m[1]}° a {m[2]}°" + (f", {m[3]} % de lluvia." if m[3] else ".")
+    return d
+
+
 # ------------------------------------------------------------------ piezas
 def tarjeta_clima(L, cl):
     """v4 .clima-c: padding 12/14, 27° (500 36 px) + descripción; fila de 6 horas bajo un filete."""
     cr = L.cr
-    cd = cl.get("datos") or {}
+    cd = cl.get("datos") or clima_de_frase(cl.get("frase"))
     px, py = Si(14), Si(12)
     xg = L.xi + px
     grande = f"{cd['temp']}°" if cd.get("temp") is not None else ""
@@ -82,7 +103,7 @@ def tarjeta_clima(L, cl):
         partes.append(cd["aviso"])
     det = " ".join(partes) if partes else (cl.get("frase") or "Clima no disponible")
     ic = Si(16)
-    bh = max(W.medir(cr, cond or "A", W.T_TIT, 500, wd - ic - Si(6))[1], ic) if cond else 0
+    bh = max(W.medir(cr, cond or "A", W.T_TIT, 500, wd - ic - Si(6), 2)[1], ic) if cond else 0
     sh = W.medir(cr, det, Si(12), 400, wd, 4, Si(17))[1]
     hd = bh + (Si(2) if cond else 0) + sh
     h_sup = max(gh, hd)
@@ -101,7 +122,7 @@ def tarjeta_clima(L, cl):
         yd = yt + (h_sup - hd) / 2
         if cond:
             iconos.dibujar(cr, "nubeSol", xd, yd + (bh - ic) / 2, ic, C.TEXTO_C)
-            W.texto(cr, cond, xd + ic + Si(6), yd, W.T_TIT, C.TEXTO_C, 500, wd - ic - Si(6))
+            W.texto(cr, cond, xd + ic + Si(6), yd, W.T_TIT, C.TEXTO_C, 500, wd - ic - Si(6), False, 2)
             yd += bh + Si(2)
         W.texto(cr, det, xd, yd, Si(12), C.C2, 400, wd, False, 4, Si(17))
         if horas:

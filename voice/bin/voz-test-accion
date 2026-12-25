@@ -213,16 +213,16 @@ url = url_abierta(l)
 dest, _, _ = parsear_mailto(url)
 prueba("papá (tilde / fuzzy): mail de contactos", "papa@ejemplo.com", dest)
 
-# --- 2) contacto desconocido: tarjeta, no abre nada ---
+# --- 2) contacto desconocido: el borrador se abre igual, sin destinatario inventado ---
 print("--- mail desconocido ---")
+if os.path.exists(URL_FILE):
+    os.remove(URL_FILE)
 cod, out, err, l = accion(*mail_args("Zzinventado", "Hola", "Chau"))
+esperar_archivo(URL_FILE)
 url = url_abierta(l)
-prueba("desconocido: exit 1", 1, cod)
-prueba("desconocido: avisa (tarjeta)", True, any("voz-tarjeta" in x for x in l) or "No tengo" in out)
-prueba("desconocido: no abre librewolf ni xdg-open ni firefox", False,
-       any(x.startswith(("librewolf ", "xdg-open ", "firefox ", "setsid ")) and "librewolf" in x
-           for x in l) or bool(url))
-prueba("desconocido: no hay URL", "", url)
+prueba("desconocido: exit 0", 0, cod)
+prueba("desconocido: avisa que falta el destinatario", True, "Zzinventado" in out and "destinatario" in out)
+prueba("desconocido: destinatario vacío, con asunto y cuerpo", proton_url("", "Hola", "Chau"), url)
 
 # --- 3) inyección: comillas, $() y backticks no se ejecutan ---
 print("--- inyección ---")

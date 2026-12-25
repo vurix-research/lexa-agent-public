@@ -1,4 +1,5 @@
-"""Arreglos de un clic para Ajustes > Sistema. Nunca sudo, nunca pide contraseñas.
+"""Arreglos de un clic para Ajustes > Sistema. Nunca sudo, nunca pide contraseñas
+(lo que las necesita lo ofrece instalar.py, en una ventana a la vista).
 
 Cada arreglo devuelve (ok, mensaje). Todo es inyectable (run, which, ...) para probar sin
 tocar servicios reales. En modo prueba (FLOW_LEXA_TEST=1) sin inyectar nada no ejecuta nada.
@@ -60,6 +61,14 @@ def _grupos_real():
         return {grp.getgrgid(g).gr_name for g in os.getgroups()}
     except (KeyError, OSError):
         return set()
+
+
+def puede_teclado(grupos_fn=None, uinput_fn=None):
+    """¿Este usuario puede simular teclas? Alcanza con acceso a /dev/uinput (regla uaccess o ACL); el grupo input
+    también sirve, pero además deja leer el teclado: no se pide si no hace falta."""
+    if (uinput_fn or (lambda: os.access("/dev/uinput", os.R_OK | os.W_OK)))():
+        return True
+    return "input" in (grupos_fn or _grupos_real)()
 
 
 def arreglar_hyprwhspr(run=None, which=None, config_fn=None, script_fn=None):
@@ -131,13 +140,13 @@ def arreglar_microfono(run=None):
     return (True, tx.ARR_MIC_OK) if rc == 0 else (False, tx.ARR_MIC_FALLO)
 
 
-def arreglar_ydotool(run=None, which=None, grupos_fn=None):
+def arreglar_ydotool(run=None, which=None, grupos_fn=None, uinput_fn=None):
     if _bloqueado(run):
         return False, tx.ARR_NO_EN_TEST
     which = which or shutil.which
     if not which("ydotool"):
         return False, tx.ARR_YD_NO_INSTALADO
-    en_grupo = "input" in (grupos_fn or _grupos_real)()
+    con_permiso = puede_teclado(grupos_fn, uinput_fn)
     hay_unidad = _unidad_existe("ydotool", run)
     msg, ok = [], True
     if not hay_unidad:
@@ -149,15 +158,19 @@ def arreglar_ydotool(run=None, which=None, grupos_fn=None):
         rc, _ = _usuario(run, ["systemctl", "--user", "enable", "--now", "ydotool"])
         ok = rc == 0
         msg.append(tx.ARR_YD_OK if ok else tx.ARR_YD_FALLO)
-    if not en_grupo:
+    if not con_permiso:
         ok = False
         msg.append(tx.ARR_YD_GRUPO)
     return ok, " ".join(msg)
 
 
 def arreglar_piper(which=None):
-    which = which or shutil.which
-    if which("piper") or which("voz-hablar"):
+    if which is None:
+        from flow_lexa import estado_sistema
+        ya = estado_sistema.chequear_piper()["estado"] == estado_sistema.OK   # lo mismo que muestra la fila
+    else:
+        ya = bool(which("piper"))
+    if ya:
         return True, tx.ARR_PIPER_YA
     return False, tx.ARR_PIPER
 

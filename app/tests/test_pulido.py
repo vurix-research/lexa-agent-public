@@ -123,7 +123,7 @@ def test_margenes_iguales_por_pantalla():
         return
     xs = {}
     # Ajustes tiene su propio menú lateral: el título arranca más a la derecha.
-    claves = [c for c, _t in PAGINAS if c not in ("grabaciones", "ajustes")]
+    claves = [c for c, _t in PAGINAS if c not in ("grabaciones", "notas", "ajustes")]
 
     def _x_pagina(win):
         """X del box.pagina (padding compartido). Más estable que el label del título."""
@@ -209,11 +209,11 @@ def test_margenes_iguales_por_pantalla():
 def test_hoy_card_y_combo_sin_ayuda_abajo():
     src = (ROOT / "flow_lexa" / "ventana.py").read_text(encoding="utf-8")
     assert "_titulo_bloque_hoy" in src
-    assert "boton-hoy" in src
+    assert "fila-hoy-acc" in src
     assert "col_combo.append(ayuda)" not in src
     assert "recol.append(ayuda_p)" not in src
     from flow_lexa import css
-    assert "button.boton-hoy" in css.CSS
+    assert "box.fila-hoy-acc > button" in css.CSS
     assert "box.bloque-hoy" in css.CSS
     from flow_lexa import textos as tx
     assert tx.HOY_VACIO_AGENDA == "Nada en tu agenda hoy"
@@ -223,12 +223,9 @@ def test_hoy_card_y_combo_sin_ayuda_abajo():
 def test_asistente_calendario_en_pantalla():
     src = (ROOT / "flow_lexa" / "ventana.py").read_text(encoding="utf-8")
     assert "_asistente_calendario" in src
-    assert "_al_probar_ical" in src
     assert "_al_conectar_gcal" in src
     from flow_lexa import textos as tx, agenda
-    assert "1 minuto" in tx.CAL_WIZ_VER
-    assert "10 minutos" in tx.CAL_WIZ_EDITAR
-    assert tx.CAL_WIZ_PROBAR == "Probar"
+    assert "10 minutos" in tx.CAL_WIZ_EDITAR_INTRO
     assert tx.CAL_WIZ_CONECTAR == "Conectar"
     with tempfile.TemporaryDirectory(prefix="flow-lexa.") as tmp:
         _entorno(tmp)

@@ -8,7 +8,7 @@ _NOMBRES = {
     "python-cairo": ("python3-gi-cairo", "python3-cairo", "python3-gobject-cairo"),
     "pipewire": ("pipewire-bin", "pipewire-utils", "pipewire-tools"),
 }
-_INSTALAR = {"pacman": "sudo pacman -S {p}", "apt": "sudo apt install {p}", "dnf": "sudo dnf install {p}",
+_INSTALAR = {"pacman": "sudo pacman -S {p}", "apt": "sudo apt install -y {p}", "dnf": "sudo dnf install -y {p}",
              "zypper": "sudo zypper install {p}"}
 
 
@@ -43,4 +43,8 @@ def comando_hyprwhspr(which_fn=None):
             except Exception:
                 pass
         return "paru -S hyprwhspr"
-    return "curl -fsSL https://hyprwhspr.com/install.sh | bash"
+    try:
+        sin_curl = not w("curl") and bool(w("wget"))   # Ubuntu recién instalado no trae curl
+    except Exception:
+        sin_curl = False
+    return ("wget -qO- " if sin_curl else "curl -fsSL ") + "https://hyprwhspr.com/install.sh | bash"

@@ -9,7 +9,6 @@ HAY_PANGO = _isla.HAY_PANGO
 if HAY_PANGO:
     from gi.repository import Pango, PangoCairo
 
-_FAMILIA_BARRA = "Inter"
 _FUENTE_LEXA = os.path.expanduser("~/.local/share/fonts/lexa")
 
 
@@ -28,13 +27,15 @@ def faltan_fuentes():
     return out
 
 
-def layout(cr, s, px, peso=400, mono=False, tnum=False, ancho=None, elipsis=False):
+def layout(cr, s, px, peso=400, mono=False, tnum=False, ancho=None, elipsis=False, marca=False):
+    """Una sola letra, Figtree, en la barra, los menús y los paneles (2026-12-24). `marca` ya no cambia nada."""
     lo = _isla.layout(cr, s, px, peso, mono, ancho)
     if lo is None:
         return None
-    if not mono:                       # 2026-11-13: Inter en la barra y menús; la fila de Lexa no pasa por acá
+    if mono:                           # horas y números: la misma letra, con cifras parejas
+        tnum = True
         fd = lo.get_font_description().copy()
-        fd.set_family(_FAMILIA_BARRA)
+        fd.set_family(familia())
         lo.set_font_description(fd)
     if tnum:
         at = Pango.AttrList()
@@ -45,17 +46,17 @@ def layout(cr, s, px, peso=400, mono=False, tnum=False, ancho=None, elipsis=Fals
     return lo
 
 
-def medir(cr, s, px, peso=400, mono=False, tnum=False):
+def medir(cr, s, px, peso=400, mono=False, tnum=False, marca=False):
     """Ancho en px del texto."""
-    lo = layout(cr, s, px, peso, mono, tnum)
+    lo = layout(cr, s, px, peso, mono, tnum, marca=marca)
     if lo is None:
         return _isla.medir(cr, s, px, peso, mono)
     return lo.get_pixel_size()[0]
 
 
-def dibujar_centrado(cr, s, x, cy, px, color, peso=400, mono=False, tnum=False):
+def dibujar_centrado(cr, s, x, cy, px, color, peso=400, mono=False, tnum=False, marca=False):
     """Texto con su caja centrada verticalmente en cy, esquina izquierda en x. Devuelve el ancho."""
-    lo = layout(cr, s, px, peso, mono, tnum)
+    lo = layout(cr, s, px, peso, mono, tnum, marca=marca)
     cr.save()
     cr.new_path()
     cr.set_source_rgba(*color)

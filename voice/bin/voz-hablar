@@ -8,14 +8,28 @@
 # para los demás voz-hablar, que así empiezan a sonar sin esperar la carga. Si el servicio no corre, todo sigue como
 # antes (cada voz-hablar carga sus voces). El que suena es siempre el voz-hablar que se llamó: --parar lo corta igual.
 # Interprete: LEXA_PIPER_PYTHON / VOZ_PIPER_PYTHON, o el venv de Piper bajo ~/.local/share/voz/piper.
-import json
 import os
+import sys
+
+if sys.argv[1:] == ["--parar"]:
+    # Camino rápido (F12 lo llama antes de abrir el micrófono): corta la voz sin cargar nada más (~25 ms en vez de ~120).
+    import signal as _signal
+    try:
+        with open(os.path.expanduser("~/.cache/voz/hablar.pid")) as _f:
+            _pid = int(_f.read().strip())
+        with open(f"/proc/{_pid}/cmdline", "rb") as _f:
+            if b"voz-hablar" in _f.read() and _pid != os.getpid():
+                os.killpg(_pid, _signal.SIGTERM)
+    except (OSError, ValueError):
+        pass
+    sys.exit(0)
+
+import json
 import re
 import shutil
 import signal
 import socket
 import subprocess
-import sys
 import time
 import unicodedata
 
@@ -263,6 +277,7 @@ def cargar_piper(fijo=False):
             o.enable_cpu_mem_arena = False
         return o
     onnxruntime.SessionOptions = opciones_livianas
+    os.environ["ORT_DISABLE_TELEMETRY"] = "1"  # onnxruntime intenta mandar telemetría a Microsoft
     from piper import PiperVoice
     return PiperVoice
 
@@ -286,25 +301,124 @@ def grupos(partes):
     return out
 
 
-def audio_xai(partes):
-    """Audio de Eve (xAI) para esas oraciones; None = apagada o falló (sigue la voz local)."""
+def valor_config(nombre):
     try:
-        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-        import voz_path  # noqa: F401,E402  (suma ~/.local/bin después de este bin/)
-        import voz_xai
+        with open(CONFIG, encoding="utf-8") as f:
+            return next((v.strip() for k, _, v in (l.partition("=") for l in f) if k.strip() == nombre), "")
+    except OSError:
+        return ""
+
+
+def velocidad():
+    """VOZ_VELOCIDAD en config.txt: 1 = normal; por defecto 1.15."""
+    try:
+        return min(1.5, max(0.7, float(valor_config("VOZ_VELOCIDAD") or 1.15)))
+    except ValueError:
+        return 1.15
+
+
+def sintetizar(voz, texto):
+    try:
+        from piper import SynthesisConfig
+    except ImportError:   # Piper viejo: sin velocidad
+        return voz.synthesize(texto)
+    return voz.synthesize(texto, SynthesisConfig(length_scale=1 / velocidad()))
+
+
+NOMBRES = {"voz_xai": "xAI", "voz_eleven": "ElevenLabs"}
+
+
+def motor_natural():
+    """El módulo de la voz natural elegida con VOZ_TTS (voz_xai o voz_eleven), o None = voz de la compu."""
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    import voz_path  # noqa: F401,E402  (suma ~/.local/bin después de este bin/)
+    import voz_xai
+    if voz_xai.activa():
+        return voz_xai
+    import voz_eleven
+    return voz_eleven if voz_eleven.activa() else None
+
+
+def calentar_xai():
+    """Mientras Claude piensa la primera frase: módulo, clave y conexión listos."""
+    try:
+        motor = motor_natural()
+        import voz_numeros  # noqa: F401,E402
+        if motor:
+            motor.calentar()
+    except Exception as e:
+        log(f"voz natural sin calentar: {e}")
+
+
+TIEMPOS = {}     # de la primera frase, para saber qué parte de la demora es de xAI y cuál es nuestra
+
+
+def anotar_marca(marca, t_llego):
+    """Deja la marca del primer sonido. Adentro: segundos que tardó xAI en mandar el primer audio y segundos entre que
+    llegó la frase y se le pidió (la charla lo pone en su línea [tiempos])."""
+    try:
+        with open(marca, "w", encoding="utf-8") as f:
+            if "xai" in TIEMPOS and t_llego is not None:
+                f.write(f"{TIEMPOS['xai']:.2f} {max(0.0, time.monotonic() - t_llego - TIEMPOS['xai']):.2f}\n")
+    except OSError:
+        pass
+
+
+def flujo_xai(partes, esperar=None):
+    """Audio de la voz natural (xAI o ElevenLabs) para esas oraciones, de a pedazos; None = apagada o falló (sigue la voz local).
+    VOZ_TTS_ES=local en config.txt deja el español en Daniela, sin internet ni costo."""
+    lengua = "es" if "es" in idiomas([o for o in partes if o != PAUSA]) else "en"
+    if lengua == "es" and valor_config("VOZ_TTS_ES") == "local":
+        return None
+    try:
+        motor = motor_natural()
     except ImportError:
         return None
-    if not voz_xai.activa():
+    if motor is None:
         return None
-    datos = voz_xai.audio(" ".join(o for o in partes if o != PAUSA), RATE)
+    nombre = NOMBRES[motor.__name__]
+    dicho = " ".join(o for o in partes if o != PAUSA)
+    if lengua == "es":
+        try:
+            import voz_numeros
+            dicho = voz_numeros.en_palabras(dicho)   # xAI lee las cifras en inglés aunque se le pida español
+        except Exception as e:
+            log(f"números sin convertir: {e}")
+    if esperar is not None:      # el calentamiento y este pedido usan la misma conexión: que no se pisen
+        esperar.join(5)
+    t0 = time.monotonic()
+    datos = motor.flujo(dicho, RATE, velocidad(), lengua)
+    TIEMPOS.setdefault("xai", time.monotonic() - t0)       # del pedido al primer pedazo de audio (solo la primera frase)
     if datos is None:
-        print("xAI no contestó: uso la voz local.", file=sys.stderr)
+        print(f"{nombre} no contestó: uso la voz local.", file=sys.stderr)
         try:
             import voz_aviso
-            voz_aviso.aviso("Lexa", "La voz Eve no respondió; uso la local.", segundos=6)
+            voz_aviso.aviso("Lexa", getattr(motor, "motivo", "") or f"La voz de {nombre} no respondió; uso la local.", segundos=6)
         except Exception:
             pass
     return datos
+
+
+def sin_colas(pedazos, cola=0.22):
+    """Los mismos pedazos sin el silencio que sobra en las puntas: xAI deja hasta 0,4 s y, entre frases, sonaba a que se
+    trababa. Lo que se oye pasa enseguida; un silencio se guarda hasta saber si la frase sigue."""
+    from array import array
+    paso = RATE // 100 * 2          # 10 ms en bytes
+    resto, guardado, empezo = b"", b"", False
+    for p in pedazos:
+        resto += p
+        sale = b""
+        while len(resto) >= paso:
+            c, resto = resto[:paso], resto[paso:]
+            if max(map(abs, array("h", c))) > 300:
+                sale += (guardado if empezo else guardado[-2 * paso:]) + c
+                guardado, empezo = b"", True
+            else:
+                guardado += c
+        if sale:
+            yield sale
+    if empezo:
+        yield guardado[:int(RATE * cola) * 2]
 
 
 def hablar_por_servicio(partes):
@@ -345,8 +459,16 @@ def hablar_flujo(lineas):
     """Dice cada línea apenas llega, en un solo sonido. Las voces ya están en el servicio; si no está, junta todo."""
     reproductor = None
     pendientes = []
+    sono = False
     try:
         tabla_dicha = False
+        # Con xAI el reproductor se abre ya, mientras el modelo piensa: conectarse al audio tarda 0,05-0,15 s que antes
+        # se sumaban justo cuando llegaba el primer sonido.
+        try:
+            if os.environ.get("VOZ_HABLAR_MARCA") and motor_natural() and valor_config("VOZ_TTS_ES") != "local":
+                reproductor = subprocess.Popen(REPRODUCTOR, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except Exception as e:
+            log(f"reproductor sin abrir antes: {e}")
         for linea in lineas:
             if linea.strip() == MARCA_PARRAFO:   # la charla avisa que acá termina un párrafo
                 if reproductor is not None:
@@ -362,20 +484,25 @@ def hablar_flujo(lineas):
                 linea = FRASE_TABLA
             elif FRASE_TABLA in linea:
                 tabla_dicha = True
+            t_llego = time.monotonic()
             partes = [o for o in oraciones(limpiar(linea)) if o != PAUSA]
             if not partes:
                 continue
             if pendientes:
                 pendientes.extend(partes)
                 continue
-            eve = audio_xai(partes)
+            eve = flujo_xai(partes)
             if eve is not None:
-                if reproductor is None:
-                    reproductor = subprocess.Popen(REPRODUCTOR, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                    if os.environ.get("VOZ_HABLAR_MARCA"):
-                        open(os.environ["VOZ_HABLAR_MARCA"], "w").close()
-                reproductor.stdin.write(eve)
-                reproductor.stdin.flush()
+                # Un pedazo que no termina la oración sigue de largo, sin pausa.
+                for pcm in sin_colas(eve, 0.22 if partes[-1][-1:] in ".!?…" and linea.strip()[-1:] in ".!?…" else 0.04):
+                    if reproductor is None:
+                        reproductor = subprocess.Popen(REPRODUCTOR, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                    if not sono:
+                        sono = True
+                        if os.environ.get("VOZ_HABLAR_MARCA"):
+                            anotar_marca(os.environ["VOZ_HABLAR_MARCA"], t_llego)
+                    reproductor.stdin.write(pcm)
+                    reproductor.stdin.flush()
                 continue
             try:
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
@@ -390,6 +517,8 @@ def hablar_flujo(lineas):
                             break
                         if reproductor is None:
                             reproductor = subprocess.Popen(REPRODUCTOR, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                        if not sono:
+                            sono = True
                             marca = os.environ.get("VOZ_HABLAR_MARCA")
                             if marca:  # para medir el primer sonido
                                 open(marca, "w").close()
@@ -414,7 +543,7 @@ def hablar_flujo(lineas):
             if o == PAUSA:
                 rep.stdin.write(silencio())
                 continue
-            for chunk in v.synthesize(o):
+            for chunk in sintetizar(v, o):
                 rep.stdin.write(chunk.audio_int16_bytes)
         rep.stdin.close()
         rep.wait()
@@ -482,7 +611,7 @@ def servidor():
                     with candado:
                         if mio != turno[0]:
                             return
-                        for chunk in voz(lang, prestadas).synthesize(o):
+                        for chunk in sintetizar(voz(lang, prestadas), o):
                             self.request.sendall(chunk.audio_int16_bytes)
             except (OSError, ValueError, TypeError):  # el voz-hablar que pidió ya no está, o mandó algo raro
                 pass
@@ -526,6 +655,7 @@ def main():
         with open(PIDFILE, "w") as f:
             f.write(f"{os.getpid()}\n")
         signal.signal(signal.SIGTERM, lambda *_: (borrar_pid(), os._exit(0)))
+        calentar_xai()
         try:
             hablar_flujo(iter(sys.stdin.readline, ""))
         finally:
@@ -559,10 +689,33 @@ def main():
         f.write(f"{os.getpid()}\n")
     signal.signal(signal.SIGTERM, lambda *_: (borrar_pid(), os._exit(0)))
 
-    eve = audio_xai(partes)
+    # Con xAI: la conexión TLS (módulo, clave, saludo) y el reproductor se preparan a la vez, mientras se arma el texto,
+    # como hace --flujo; antes iban uno detrás del otro justo antes del primer sonido.
+    rep = calentando = None
+    try:
+        if motor_natural() and valor_config("VOZ_TTS_ES") != "local":
+            import threading
+            calentando = threading.Thread(target=calentar_xai, daemon=True)
+            calentando.start()
+            rep = subprocess.Popen(REPRODUCTOR, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except Exception as e:
+        log(f"calentamiento sin armar: {e}")
+    eve = flujo_xai(partes, calentando)
+    if eve is None and rep is not None:    # la voz natural no sirvió: el reproductor de la voz local es otro
+        rep.kill()
+        rep.wait()
+        rep = None
     if eve is not None:
-        rep = subprocess.Popen(REPRODUCTOR, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        rep.communicate(eve)
+        if rep is None:
+            rep = subprocess.Popen(REPRODUCTOR, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            for pcm in sin_colas(eve):
+                rep.stdin.write(pcm)
+                rep.stdin.flush()
+            rep.stdin.close()
+            rep.wait()
+        except BrokenPipeError:     # lo cortaron
+            rep.stdin = None
         borrar_pid()
         return 0
 
@@ -587,7 +740,7 @@ def main():
             if lang not in cargadas:
                 cargadas[lang] = PiperVoice.load(VOCES[lang])
                 log(f"voz {lang} cargada")
-            for chunk in cargadas[lang].synthesize(o):
+            for chunk in sintetizar(cargadas[lang], o):
                 if reproductor is None:
                     reproductor = subprocess.Popen(REPRODUCTOR, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
                     log("empieza a sonar")

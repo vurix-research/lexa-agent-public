@@ -1,10 +1,10 @@
 {
  "reglas": [
   {
-   "nombre": "correo: dentro del panel, abajo (960,674) es vidrio",
+   "nombre": "correo: dentro del panel, abajo (960,630) es vidrio",
    "xy": [
     960,
-    674
+    630
    ],
    "rgb": [
     8,
@@ -14,10 +14,10 @@
    "tol": 6
   },
   {
-   "nombre": "correo: bajo el panel (960,692) no es vidrio",
+   "nombre": "correo: bajo el panel (960,674) no es vidrio",
    "xy": [
     960,
-    730
+    674
    ],
    "no_rgb": [
     8,

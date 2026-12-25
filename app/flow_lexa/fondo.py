@@ -4,6 +4,9 @@ import tomllib
 
 # Por debajo de este brillo medio (0 a 255) las letras negras no se leen sobre un vidrio claro y fino.
 BRILLO_OSCURO = 100
+# Zona del fondo que ya molesta: clara bajo letras blancas, oscura bajo letras negras.
+CLARO_MOLESTA = 110
+OSCURO_MOLESTA = 150
 _CACHE = {}
 
 
@@ -37,24 +40,41 @@ def ruta_fondo():
     return None
 
 
-def brillo(ruta):
-    """Brillo medio de la imagen, de 0 a 255, o None si no se puede leer."""
+def _medir(ruta):
+    """(brillo medio, zonas más oscuras, zonas más claras), de 0 a 255, o None si no se puede leer."""
     try:
         clave = (ruta, os.stat(ruta).st_mtime_ns)
         if clave not in _CACHE:
             from gi.repository import GdkPixbuf
             p = GdkPixbuf.Pixbuf.new_from_file_at_scale(ruta, 48, 48, True)
             datos, n, salto = p.get_pixels(), p.get_n_channels(), p.get_rowstride()
-            total = 0.0
+            luces = []
             for y in range(p.get_height()):
                 for x in range(p.get_width()):
                     i = y * salto + x * n
-                    total += 0.2126 * datos[i] + 0.7152 * datos[i + 1] + 0.0722 * datos[i + 2]
+                    luces.append(0.2126 * datos[i] + 0.7152 * datos[i + 1] + 0.0722 * datos[i + 2])
+            luces.sort()
+            n = len(luces)
             _CACHE.clear()
-            _CACHE[clave] = total / (p.get_width() * p.get_height())
+            _CACHE[clave] = (sum(luces) / n, luces[n // 20], luces[-1 - n // 20])
         return _CACHE[clave]
     except Exception:
         return None
+
+
+def brillo(ruta):
+    """Brillo medio de la imagen, de 0 a 255, o None si no se puede leer."""
+    m = _medir(ruta)
+    return m and m[0]
+
+
+def pide_firme(letras_blancas):
+    """True si alguna zona del fondo se come las letras: ahí el vidrio tiene que tapar más."""
+    ruta = ruta_fondo()
+    m = _medir(ruta) if ruta else None
+    if m is None:
+        return False        # sin dato, el claro ya usa su propio vidrio denso
+    return m[2] > CLARO_MOLESTA if letras_blancas else m[1] < OSCURO_MOLESTA
 
 
 def es_oscuro():

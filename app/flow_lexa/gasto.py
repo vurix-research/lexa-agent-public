@@ -3,11 +3,11 @@ import calendar
 import json
 import math
 import os
+import re
 from datetime import date, timedelta
 from pathlib import Path
 
 from flow_lexa.paths import (
-    busquedas_uso_path,
     gasto_legacy_path,
     gasto_log,
     gasto_path,
@@ -19,17 +19,45 @@ from flow_lexa.paths import (
 from flow_lexa.store import conectar
 from flow_lexa import textos as tx
 
-GROQ_USD_HORA = 0.04
+_PRECIOS_SERVICIOS_DEFECTO = {   # solo si no está service/ (app instalada): igual que el bloque "servicios" de precios.json
+    "groq_usd_hora": 0.04, "groq_v3_usd_hora": 0.111, "groq_minimo_s": 10.0, "xai_usd_millon": 15.0, "eleven_usd_millon": 40.0,
+    "oido_openai_usd_hora": 0.27, "oido_eleven_usd_hora": 0.22,
+}
+
+
+def _precios_servicios():
+    """Precios de Groq, xAI y ElevenLabs. Viven en service/lexa_bot/precios.json (bloque "servicios"), que también lee el tope del bot."""
+    p = dict(_PRECIOS_SERVICIOS_DEFECTO)
+    try:
+        raiz = Path(__file__).resolve().parents[2] / "service" / "lexa_bot" / "precios.json"
+        bloque = json.loads(raiz.read_text(encoding="utf-8")).get("servicios") or {}
+        for k in p:
+            v = float(bloque.get(k))
+            if math.isfinite(v) and v >= 0:
+                p[k] = v
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return p
+
+
+_SRV = _precios_servicios()
+GROQ_USD_HORA = _SRV["groq_usd_hora"]
 GROQ_TOPE_USD = 2.0
-USD_BUSQUEDA = 0.014
-PPM_HABLA = 150
+GROQ_V3_USD_HORA = _SRV["groq_v3_usd_hora"]   # whisper-large-v3; el turbo es GROQ_USD_HORA (console.groq.com/docs/speech-to-text)
+GROQ_MINIMO_S = _SRV["groq_minimo_s"]         # lo mínimo que cobra por pedido
+XAI_USD_MILLON = _SRV["xai_usd_millon"]       # voz, por millón de letras (docs.x.ai/docs/pricing, 2026-12-24)
+PPM_HABLA = 150                # solo mientras no haya dictados medidos
 AVISO_FRAC = 0.80
+OIDO_USD_HORA = {"oido_openai": _SRV["oido_openai_usd_hora"], "oido_eleven": _SRV["oido_eleven_usd_hora"]}   # voz a texto
+VOZ_USD_MILLON = {"xai": XAI_USD_MILLON, "eleven": _SRV["eleven_usd_millon"]}   # ElevenLabs: Flash v2.5 (elevenlabs.io/pricing/api, 2026-12-24)
 
 
 def presupuesto_mes():
+    """El tope del mes: el que se guardó en Ajustes (queda en el archivo de la voz), no solo el de esta sesión."""
     try:
-        return float(os.environ.get("LEXA_BOT_BUDGET_USD") or 60)
-    except (TypeError, ValueError):
+        from flow_lexa import presupuesto
+        return presupuesto._tope_fallback()
+    except Exception:
         return 60.0
 
 
@@ -393,8 +421,8 @@ def _float_campo(d, *claves):
     return None
 
 
-def segundos_dictado(entrada):
-    """Duración en segundos. Si no hay, palabras/150 ppm."""
+def segundos_dictado(entrada, ppm=None):
+    """Duración en segundos. Si no se midió, palabras al ritmo de la persona (o 150 por minuto si no se sabe)."""
     e = entrada or {}
     seg = _float_campo(
         e, "segundos", "duracion", "duration", "duration_s", "secs", "audio_s",
@@ -410,7 +438,7 @@ def segundos_dictado(entrada):
         pal = 0
     if pal < 0:
         pal = 0
-    return (pal / float(PPM_HABLA)) * 60.0
+    return (pal / float(ppm or PPM_HABLA)) * 60.0
 
 
 def _leer_estadisticas_groq(path=None):
@@ -442,114 +470,107 @@ def groq_por_dia(path=None, usd_hora=None, dia=None):
     return {k: round(v, 6) for k, v in dias.items()}
 
 
-def _tipo_claude(d):
-    o = str((d or {}).get("origen") or (d or {}).get("source") or "").strip().lower()
-    if o in ("buscar", "busqueda", "búsqueda", "captura", "capturas", "grounding", "vision"):
-        return "vision"
-    mod = str((d or {}).get("modelo") or "").lower()
-    if "sonnet" in mod or "vision" in mod or "opus" in mod:
-        return "vision"
-    return "texto"
+def nombre_modelo(modelo):
+    """'claude-haiku-5-5' → 'Claude Haiku 5.5'. Lo que no se reconoce sale tal cual."""
+    m = str(modelo or "").strip()
+    if not m:
+        return "Claude"          # registros viejos, de cuando solo había Claude
+    p = re.match(r"claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$", m)
+    if p:
+        return f"Claude {p[1].capitalize()} {p[2]}" + (f".{p[3]}" if p[3] else "")
+    return m
 
 
-def claude_por_dia(path=None, log_path=None, db_path=None, dia=None, n=31):
-    """{iso: {texto, vision}} desde uso.jsonl + legacy."""
-    dia = _iso_dia(dia)
-    try:
-        d0 = date.fromisoformat(dia)
-    except ValueError:
-        d0 = hoy()
-        dia = d0.isoformat()
-    fechas = {(d0 - timedelta(days=i)).isoformat() for i in range(max(1, int(n)))}
-    out = {f: {"texto": 0.0, "vision": 0.0} for f in fechas}
-
+def ia_por_dia(path=None, log_path=None):
+    """{iso: {nombre del modelo: USD}}: lo que informó cada respuesta de la IA, por su precio oficial."""
+    out = {}
     for d in _registros_gasto(path=path, log_path=log_path):
-        fecha = _fecha_registro(d)
-        if fecha not in out:
+        fecha, usd = _fecha_registro(d), _usd_de(d)
+        if len(fecha) < 10 or not usd:
             continue
-        usd = _usd_de(d)
-        if usd is None:
-            continue
-        kind = _tipo_claude(d)
-        out[fecha][kind] = round(out[fecha][kind] + usd, 6)
-
-    hoy_e = leer_gasto(path, d0)
-    if dia in out:
-        if out[dia]["texto"] == 0 and out[dia]["vision"] == 0:
-            out[dia]["texto"] = hoy_e["usd"]
-        elif out[dia]["vision"] > 0:
-            resto = max(0.0, hoy_e["usd"] - out[dia]["vision"])
-            out[dia]["texto"] = resto
-        else:
-            out[dia]["texto"] = hoy_e["usd"]
+        dia = out.setdefault(fecha, {})
+        nom = nombre_modelo(d.get("modelo"))
+        dia[nom] = dia.get(nom, 0.0) + usd
     return out
 
 
-def _busquedas_por_dia(uso_path=None, dia=None, n=31):
-    dia = _iso_dia(dia)
+def leer_servicios(path=None):
+    """Pedidos a Groq y a la voz natural: {"ts", "servicio": "groq"|"xai"|"eleven", "modelo", "segundos"|"letras"}."""
+    ruta = Path(path) if path else lexa_bot_uso_path().with_name("servicios.jsonl")
+    out = []
     try:
-        d0 = date.fromisoformat(dia)
-    except ValueError:
-        d0 = hoy()
-        dia = d0.isoformat()
-    fechas = {(d0 - timedelta(days=i)).isoformat() for i in range(max(1, int(n)))}
-    out = {f: 0 for f in fechas}
-    ruta = Path(uso_path) if uso_path else busquedas_uso_path()
-    try:
-        lineas = ruta.read_text(encoding="utf-8", errors="replace").split("\n")
-    except OSError:
-        return out
-    for line in lineas:
-        line = line.strip()
-        if not line:
-            continue
-        fecha = ""
-        cnt = 1
-        if line[:1] in "{[":
-            try:
-                d = json.loads(line)
-            except (ValueError, TypeError):
-                d = None
-            if isinstance(d, dict):
-                fecha = str(d.get("fecha") or d.get("dia") or "")[:10]
+        with open(ruta, encoding="utf-8") as f:
+            for linea in f:
                 try:
-                    cnt = int(d.get("n") or d.get("count") or 1)
-                except (TypeError, ValueError):
-                    cnt = 1
-        else:
-            ped = line.replace("\t", " ").split()
-            if ped and len(ped[0]) >= 10 and ped[0][4] == "-":
-                fecha = ped[0][:10]
-                if len(ped) > 1:
-                    try:
-                        cnt = int(ped[1])
-                    except ValueError:
-                        cnt = 1
-        if fecha in out:
-            out[fecha] += max(0, cnt)
+                    d = json.loads(linea)
+                except ValueError:
+                    continue
+                if isinstance(d, dict) and len(str(d.get("ts") or "")) >= 10:
+                    out.append(d)
+    except OSError:
+        pass
     return out
 
 
-def _sumar_rango(mapa, fechas, clave=None):
-    t = 0.0
-    for f in fechas:
-        v = mapa.get(f)
-        if v is None:
+def _usd_groq(segundos, modelo="", usd_hora=None):
+    """Groq cobra por hora de audio y nunca menos de 10 segundos por pedido."""
+    hora = groq_usd_hora() if usd_hora is None else float(usd_hora)
+    if hora and modelo == "whisper-large-v3":
+        hora = max(hora, GROQ_V3_USD_HORA)
+    return max(GROQ_MINIMO_S, float(segundos or 0)) / 3600.0 * hora
+
+
+def groq_por_dia(path=None, usd_hora=None, servicios=None):
+    """{iso: usd}. Desde que se anota cada pedido, sale de ahí; lo anterior, de los dictados guardados."""
+    from flow_lexa import estadisticas, periodos
+    servicios = leer_servicios() if servicios is None else servicios
+    pedidos = [d for d in servicios if d.get("servicio") == "groq"]
+    # Desde que se anota cualquier oído (también el de la compu), un dictado sin pedido a Groq no fue a Groq.
+    oidos = [d for d in servicios if d.get("servicio") in ("groq", "compu", *OIDO_USD_HORA)]
+    desde = min((periodos.cuando(d["ts"]) for d in oidos if periodos.cuando(d["ts"])), default=None)
+    dias = {}
+    for d in pedidos:
+        f = str(d["ts"])[:10]
+        dias[f] = dias.get(f, 0.0) + _usd_groq(_float_campo(d, "segundos"), str(d.get("modelo") or ""), usd_hora)
+    dictados = [e for e in _leer_estadisticas_groq(path=path) if (e.get("fuente") or "") != "edicion"]
+    ppm = estadisticas.ritmo(dictados)
+    for e in dictados:
+        c = periodos.cuando(e.get("fecha"))
+        if c is None or (desde is not None and c >= desde):
             continue
-        if clave and isinstance(v, dict):
-            t += float(v.get(clave) or 0)
-        else:
-            try:
-                t += float(v)
-            except (TypeError, ValueError):
-                pass
-    return round(t, 6)
+        f = c.date().isoformat()
+        dias[f] = dias.get(f, 0.0) + _usd_groq(segundos_dictado(e, ppm), usd_hora=usd_hora)
+    return dias
+
+
+def voz_por_dia(servicio, servicios=None):
+    """{iso: usd} de una voz natural ('xai' o 'eleven'), por letra leída."""
+    dias = {}
+    for d in (leer_servicios() if servicios is None else servicios):
+        if d.get("servicio") == servicio:
+            f = str(d["ts"])[:10]
+            dias[f] = dias.get(f, 0.0) + (_float_campo(d, "letras") or 0.0) * VOZ_USD_MILLON[servicio] / 1e6
+    return dias
+
+
+def oido_por_dia(servicio, servicios=None):
+    """{iso: usd} de OpenAI o ElevenLabs pasando voz a texto. Sin duración se cuentan 10 s, como en el tope."""
+    dias = {}
+    for d in (leer_servicios() if servicios is None else servicios):
+        if d.get("servicio") == servicio:
+            f = str(d["ts"])[:10]
+            dias[f] = dias.get(f, 0.0) + (_float_campo(d, "segundos") or 10.0) / 3600.0 * OIDO_USD_HORA[servicio]
+    return dias
+
+
+def xai_por_dia(servicios=None):
+    return voz_por_dia("xai", servicios)
 
 
 def unificado(dia=None, path=None, log_path=None, est_path=None):
     """Hoy, mes y 30 días por servicio. Total vs presupuesto mensual (Claude + Groq).
 
-    Claude: real (uso.jsonl). Groq: ESTIMACIÓN (horas × USD/h).
+    IA: tokens que informó cada respuesta × precio oficial. Groq, xAI y ElevenLabs no informan el cobro: uso medido × precio de lista.
     """
     dia = _iso_dia(dia)
     try:
@@ -564,27 +585,26 @@ def unificado(dia=None, path=None, log_path=None, est_path=None):
     ]
     fechas_30 = [(d0 - timedelta(days=i)).isoformat() for i in range(29, -1, -1)]
 
-    claude = claude_por_dia(path=path, log_path=log_path, dia=d0, n=40)
-    groq = groq_por_dia(path=est_path, dia=d0)
-    busq = _busquedas_por_dia(dia=d0, n=40)
+    ia = ia_por_dia(path=path, log_path=log_path)
+    servicios = leer_servicios()
+    groq = groq_por_dia(path=est_path, servicios=servicios)
+    voces = {m: voz_por_dia(m, servicios) for m in VOZ_USD_MILLON}
+    voces.update({m: oido_por_dia(m, servicios) for m in OIDO_USD_HORA})
     presu = presupuesto_mes()
 
     def _pack(fechas):
-        texto = _sumar_rango(claude, fechas, "texto")
-        bus = _sumar_rango(claude, fechas, "vision")
-        n_b = sum(int(busq.get(f, 0) or 0) for f in fechas)
-        if bus <= 0 and n_b:
-            bus = round(n_b * USD_BUSQUEDA, 6)
-            if texto >= bus:
-                texto = round(texto - bus, 6)
-        gq = _sumar_rango(groq, fechas)
-        total = round(texto + bus + gq, 6)
+        modelos = {}
+        for f in fechas:
+            for nom, usd in ia.get(f, {}).items():
+                modelos[nom] = modelos.get(nom, 0.0) + usd
+        gq = sum(groq.get(f, 0.0) for f in fechas)
+        vz = {m: round(sum(v.get(f, 0.0) for f in fechas), 6) for m, v in voces.items()}
         return {
-            "claude_texto": texto,
-            "claude_vision": bus,
-            "groq": gq,
-            "total": total,
-            "n_busquedas": n_b,
+            "modelos": sorted(((n, round(u, 6)) for n, u in modelos.items()), key=lambda m: -m[1]),
+            "ia": round(sum(modelos.values()), 6),
+            "groq": round(gq, 6),
+            **vz,
+            "total": round(sum(modelos.values()) + gq + sum(vz.values()), 6),
         }
 
     hoy_p = _pack([dia])
@@ -592,8 +612,10 @@ def unificado(dia=None, path=None, log_path=None, est_path=None):
     d30_p = _pack(fechas_30)
     total_mes = mes_p["total"]
     frac = (total_mes / presu) if presu else 0.0
-    promedio = total_mes / max(1, d0.day)
-    proyeccion = round(promedio * n_mes, 6)
+    con_datos = sorted(f for m in (ia, groq, *voces.values()) for f in m if f.startswith(mes) and f <= dia)
+    primero = date.fromisoformat(con_datos[0]).day if con_datos else d0.day
+    promedio = total_mes / (d0.day - primero + 1)       # desde el primer día con registros, no desde el 1
+    proyeccion = round(total_mes + promedio * (n_mes - d0.day), 6)
     tope_g = groq_tope_usd()
     avisos = []
     if frac >= 1.0:
@@ -610,6 +632,8 @@ def unificado(dia=None, path=None, log_path=None, est_path=None):
         "hoy": hoy_p,
         "mes_p": mes_p,
         "d30": d30_p,
+        "serie": [[f, _pack([f])["total"]] for f in fechas_30[-14:]],
+        **{m + "_desde": min((str(d["ts"])[:10] for d in servicios if d.get("servicio") == m), default="") for m in voces},
         "presupuesto": presu,
         "fraccion": frac,
         "proyeccion": proyeccion,

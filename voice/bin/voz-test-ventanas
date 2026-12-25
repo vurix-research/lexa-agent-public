@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+# Pruebas de las ventanas por voz (voz_ventanas, voz-ventana, pedido_ventana) y de los frenos de voz-manos: con ventanas
+# de mentira, sin tocar Hyprland, sin teclado, sin red ni IA.
+import base64
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+TMP = tempfile.mkdtemp(prefix="voz-test-ventanas-")
+os.environ["XDG_RUNTIME_DIR"] = TMP
+os.makedirs(os.path.join(TMP, "voz"))
+os.environ["VOZ_AUTORIZACION_PENDIENTE"] = os.path.join(TMP, "voz", "pendiente.json")
+os.environ["VOZ_CHARLA_APRENDIDO"] = ""   # lo aprendido en la charla real no cambia las pruebas
+import voz_apps  # noqa: E402
+import voz_clave as v  # noqa: E402
+import voz_ventanas as vv  # noqa: E402
+
+ok = total = 0
+
+
+def prueba(nombre, esperado, obtenido):
+    global ok, total
+    total += 1
+    ok += esperado == obtenido
+    print(f"✅ {nombre}" if esperado == obtenido else f"❌ {nombre}\n     esperado:  {esperado!r}\n     obtenido:  {obtenido!r}")
+
+
+def app(id_, nombre, exe):
+    return dict(id=id_, nombre=nombre, nombres=[voz_apps.norm(nombre)], exe=exe, gen=[], kw=[], idn=voz_apps.norm(id_),
+                idc=voz_apps.norm(id_.split(".")[-1]), path="", wm="")
+
+
+def ventana(i, clase, titulo, orden):
+    return {"address": f"0x{i}", "class": clase, "initialClass": clase, "title": titulo, "focusHistoryID": orden,
+            "workspace": {"id": i}, "mapped": True}
+
+
+APPS = [app("discord", "Discord", "discord"), app("librewolf", "LibreWolf", "librewolf"), app("kitty", "kitty", "kitty"),
+        app("org.kde.kate", "Kate", "kate"), app("spotify", "Spotify", "spotify")]
+ABIERTAS = sorted([ventana(1, "discord", "#general | Discord", 1), ventana(2, "librewolf", "YouTube — LibreWolf", 2),
+                   ventana(3, "librewolf", "Inbox — LibreWolf", 0), ventana(4, "kitty", "~", 4),
+                   ventana(5, "org.kde.kate", "nota.txt", 3), ventana(6, "Spotify", "Spotify", 5)],
+                  key=lambda c: c["focusHistoryID"])
+vv.clientes = lambda: ABIERTAS
+voz_apps.indice = lambda *a, **k: APPS
+voz_apps.navegador_exe = lambda *a, **k: "librewolf"
+v._app_instalada = lambda x: voz_apps.norm(x) in ("kate", "discord", "spotify", "terminal")
+
+
+def cual(q, **k):
+    try:
+        c = vv.elegir(q, ABIERTAS, APPS, **k)
+    except vv.Dudoso:
+        return "dudoso"
+    return c and c["address"]
+
+
+print("--- elegir la ventana ---")
+prueba("por nombre", "0x1", cual("Discord"))
+prueba("clase con puntos (org.kde.kate)", "0x5", cual("Kate"))
+prueba("varias de la misma: la última usada", "0x3", cual("LibreWolf"))
+prueba("ya estás en una: va a la otra", "0x2", cual("LibreWolf", activa="0x3"))
+prueba("por título", "0x2", cual("YouTube"))
+prueba("terminal", "0x4", cual("la terminal"))
+prueba("solo app exacta: el título no alcanza", None, cual("YouTube", por_titulo=False))
+prueba("no abierta", None, cual("Blender"))
+_dos = [ventana(7, "uno.Notas", "a", 0), ventana(8, "dos.Notas", "b", 1)]
+try:
+    vv.elegir("Notas", _dos, [])
+    prueba("dos apps iguales: no adivina", "Dudoso", "eligió")
+except vv.Dudoso:
+    prueba("dos apps iguales: no adivina", "Dudoso", "Dudoso")
+
+print("--- frases ---")
+
+
+def orden(frase):
+    def claro(m):
+        return m[1] + "<" + base64.urlsafe_b64decode(m[2]).decode("utf-8") + ">"
+    r = v.procesar("Lexa, " + frase, os.path.join(BIN, "..", "config", "comandos.txt.ejemplo"), "/no-existe", usar_ia=False)
+    cmds = v.marcar_espera([c for _, c in r[3]])
+    return " ;; ".join(re.sub(r"(b64:|voz-manos escribir |ESPERA=)([\w=-]{4,})", claro, c) for c in cmds)
+
+
+for frase, esperado in [
+    ("andá a Discord", "voz-ventana enfocar b64:<Discord>"),
+    ("volvé a la terminal", "voz-ventana enfocar b64:<terminal>"),
+    ("switch to Spotify", "voz-ventana enfocar b64:<Spotify>"),
+    ("andá a la ventana de YouTube", "voz-ventana enfocar b64:<YouTube>"),
+    ("mové la ventana al workspace 3", "voz-ventana mover - 3"),
+    ("mové esta ventana al escritorio tres", "voz-ventana mover - 3"),
+    ("move this window to workspace 4", "voz-ventana mover - 4"),
+    ("mandá Discord al workspace 2", "voz-ventana mover b64:<Discord> 2"),
+    ("mové la ventana a la derecha", "voz-ventana lado - derecha"),
+    ("pasá la ventana a la izquierda", "voz-ventana lado - izquierda"),
+    ("traé Spotify acá", "voz-ventana traer b64:<Spotify>"),
+    ("traé la ventana de Spotify", "voz-ventana traer b64:<Spotify>"),
+    ("pantalla completa", "voz-ventana completa -"),
+    ("poné la ventana en pantalla completa", "voz-ventana completa -"),
+    ("poné Spotify en pantalla completa", "voz-ventana completa b64:<Spotify>"),
+    ("sacá la pantalla completa", "voz-ventana normal -"),
+    ("maximizá la ventana", "voz-ventana maximizar -"),
+    # 2026-12-18: una ventana clara, sin nada sin guardar y que no es terminal se cierra sin preguntar.
+    ("cerrá la ventana de Discord", "voz-ventana cerrar b64:<Discord>"),
+    ("cerrá esto", "voz-ventana cerrar -"),
+    ("cerrá las dos bibliotecas", "voz-ventana cerrar-todas b64:<bibliotecas>"),
+    ("cerrá Spotify", "voz-ventana cerrar b64:<Spotify>"),
+    ("cerrá Blender", "voz-hablar '¿Cierro Blender? Decí «sí»'"),
+    ("sí", "voz-ventana cerrar b64:<Blender>"),
+    ("cerrá Blender", "voz-hablar '¿Cierro Blender? Decí «sí»'"),
+    ("no", "voz-hablar 'Listo, no lo hago.'"),
+    # Pestañas y lo que hacen Hyprland y Noctalia con el teclado (17/12 22:15: "cerrá la pestaña del LibreWolf" no hacía nada).
+    ("cerrá la pestaña del LibreWolf", "voz-ventana enfocar b64:<LibreWolf> && voz-manos tecla cerrar-pestana"),
+    ("cerrá la pestaña de YouTube", "voz-ventana enfocar b64:<YouTube> && voz-manos tecla cerrar-pestana"),
+    ("recargá la página de YouTube", "voz-ventana enfocar b64:<YouTube> && voz-manos tecla recargar"),
+    ("cerrá la pestaña", "voz-manos tecla cerrar-pestana"),
+    ("reabrí la pestaña", "voz-manos tecla reabrir-pestana"),
+    ("pestaña siguiente", "voz-manos tecla pestana-siguiente"),
+    ("andá a la ventana de la izquierda", "hyprctl dispatch 'hl.dsp.focus({ direction = \"left\" })'"),
+    ("pasá a la ventana de la derecha", "hyprctl dispatch 'hl.dsp.focus({ direction = \"right\" })'"),
+    ("la ventana de arriba", "hyprctl dispatch 'hl.dsp.focus({ direction = \"up\" })'"),
+    ("ventana siguiente", "hyprctl dispatch 'hl.dsp.window.cycle_next()'"),
+    ("cambiá de ventana", "hyprctl dispatch 'hl.dsp.window.cycle_next()'"),
+    ("volvé a la ventana anterior", "voz-ventana anterior"),
+    ("andá a la otra ventana", "voz-ventana anterior"),
+    ("andá a un workspace vacío", "hyprctl dispatch 'hl.dsp.focus({ workspace = \"emptym\" })'"),
+    ("cambiá la división", "hyprctl dispatch 'hl.dsp.layout(\"togglesplit\")'"),
+    ("escribí Hola, ¿cómo estás? en Kate", "voz-ventana enfocar b64:<Kate> && voz-manos escribir <Hola, ¿cómo estás?>"),
+    ("escribí en Discord hola a todos", "voz-ventana enfocar b64:<Discord> && voz-manos escribir <hola a todos>"),
+    ("andá a Kate y escribí Mañana voy y chau", "voz-ventana enfocar b64:<Kate> && voz-manos escribir <Mañana voy y chau>"),
+    ("andá a Discord, escribí ya salgo y apretá enter",
+     "voz-ventana enfocar b64:<Discord> && voz-manos escribir <ya salgo> && voz-manos tecla enter"),
+    ("andá a la ventana de YouTube y mandala al workspace 2", "voz-ventana enfocar b64:<YouTube> ;; voz-ventana mover - 2"),
+    ("poné pausa y andá a Discord", "voz-media pausa ;; voz-ventana enfocar b64:<Discord>"),
+    ("abrí Kate y escribí hola Juan", "setsid -f voz-app abrir kate ;; VOZ_MANOS_ESPERA=<kate> voz-manos escribir <hola Juan>"),
+]:
+    prueba(frase, esperado, orden(frase))
+# Las mil formas de pedir lo mismo (las tres primeras son de verdad, del 17/12).
+for frase in ("¿puedes mover esta ventana al workspace número 3?", "Ehm... mover la ventana al workspace 3.", "Esta ventana en workspace 3.",
+              "mueve la ventana al workspace tres", "quiero que muevas esta ventana al workspace 3", "mové la ventana al 3", "mové esto al workspace 3",
+              "No, te dije que muevas la ventana al workspace 3", "pasame la ventana al worspace 3", "can you move this window to workspace 3?",
+              "¿me podés mover esta ventana al workspace 3, por favor?",
+              "Quiero que muevas esta pestaña al workspace número 3.", "¿puedes mover esta terminal al workspace 3?",
+              "mandá esta app al workspace 3", "move this tab to workspace 3"):
+    prueba(frase, "voz-ventana mover - 3", orden(frase))
+for frase in ("mové esta terminal al workspace 3 y llevame a mí también", "mandá esta ventana al workspace 3 y mandame a mí también",
+              "quiero que muevas esta pestaña al workspace 3 y me lleves a mí también", "mové esta ventana al workspace 3 conmigo",
+              "mové esta ventana al 3 y vamos"):
+    prueba(frase, [f"voz-ventana mover - 3 && hyprctl dispatch 'hl.dsp.focus({{ workspace = 3 }})'"], [c for _, c in v.pedido_ventana(frase, os.devnull) or []])
+for frase in ("mandame al workspace 3", "Eh, sí, mandame al workspace número 3, ahí está la terminal, ¿no?", "quiero que me mandes a mí también al workspace 3",
+              "llevame a mí al workspace 3", "pasá al workspace 3", "cambiá al workspace 3", "quiero ir al workspace 3", "¿puedes ir al workspace 3?"):
+    prueba(frase, "hyprctl dispatch 'hl.dsp.focus({ workspace = 3 })'", orden(frase))
+for frase, esperado in (("¿puedes poner esto en pantalla completa?", "voz-ventana completa -"), ("¿podés ir a Spotify?", "voz-ventana enfocar b64:<Spotify>"),
+                        ("necesito que pongas pausa", "voz-media pausa"), ("¿puedes subir el volumen?", "voz-media subir")):
+    prueba(frase, esperado, orden(frase))
+# Lo que NO es de ventanas sigue su camino.
+for frase in ("andá al workspace 3", "volvé a la canción anterior", "mové la reunión del lunes a la derecha", "mandá un mail a Juan",
+              "andá a Wikipedia", "escribí un poema sobre el mar en Kate", "escribí nos vemos en casa", "poné música en Spotify",
+              "no muevas la ventana", "no muevas la ventana al workspace 3", "¿qué hace mover la ventana al workspace 3?", "cómo maximizo la ventana", "mové la ventana al workspace 40", "cerrá Blender"):
+    prueba("no es de ventanas: " + frase, False, "voz-ventana" in orden(frase))
+v._leer_autorizacion()      # "cerrá Blender" de arriba dejó la pregunta
+for t, e in (("nota.txt * — Kate", True), ("* nota.txt", True), ("● app.py - Code", True), ("informe [modificado] - LibreOffice", True),
+             ("YouTube — LibreWolf", False), ("nota.txt — Kate", False), ("5 * 3 = 15", False)):
+    prueba(f"sin guardar: {t}", e, vv.sin_guardar({"title": t}))
+_kate = [ventana(9, "org.kde.kate", "nota.txt * — Kate", 0)]
+_viejas, vv.clientes = vv.clientes, lambda: _kate
+prueba("con algo sin guardar lo dice", "voz-hablar '¿Cierro Kate? Tiene algo sin guardar. Decí «sí»'", orden("cerrá Kate"))
+v._leer_autorizacion()
+vv.clientes = _viejas
+prueba("cerrar pide el sí", ["cierro la ventana"], [es for rx, es, _ in v.ACCIONES_SENSIBLES if rx.search("voz-ventana cerrar b64:eA==")])
+prueba("cerrar pide el sí también encadenado", True,
+       any(rx.search("voz-ventana enfocar b64:eA== && voz-ventana cerrar -") for rx, _, _ in v.ACCIONES_SENSIBLES))
+
+for c in ("voz-ventana cerrar -", "voz-ventana enfocar b64:eA== && voz-ventana  cerrar b64:eA=="):
+    prueba("la IA nunca cierra: " + c[:40], True, bool(v._RE_PELIGROSO.search(c)))
+prueba("la IA sí puede ir a una ventana", False, bool(v._RE_PELIGROSO.search("voz-ventana enfocar b64:eA==")))
+
+print("--- al instante (localdive) ---")
+import voz_instantaneas as vi  # noqa: E402
+for frase, t in (("abrí una pestaña nueva", "nueva-pestana"), ("cerrá esta pestaña", "cerrar-pestana"), ("cambiá a la pestaña siguiente", "pestana-siguiente"),
+                 ("¿puedes recargar la página?", "recargar"), ("volvé atrás", "atras"), ("volvé a la página anterior", "atras"), ("andá para adelante", "adelante"),
+                 ("bajá la página", "abajo"), ("scroll down", "abajo"), ("andá al final de la página", "final"), ("andá arriba de todo", "principio"),
+                 ("reload the page", "recargar"), ("go back", "atras")):
+    prueba(frase, f"voz-manos tecla {t}", orden(frase))
+for frase in ("pará", "no, pará", "Basta, basta.", "Ya está, callate", "Stop"):
+    prueba("freno: " + frase, True, vi.es_freno(frase))
+for frase in ("pará la música", "no", "gracias", "basta de ruido en la calle", "para mañana"):
+    prueba("no es freno: " + frase, False, vi.es_freno(frase))
+prueba("eco: saca lo de Lexa y deja lo tuyo", "subí el volumen", vi.sin_eco("Hoy en Miami hay sol, subí el volumen", "Hoy en Miami hay sol y calor."))
+prueba("eco: todo de Lexa", "", vi.sin_eco("Hoy en Miami hay sol", "Hoy en Miami hay sol y calor."))
+prueba("eco: nada de Lexa", "mové esta ventana", vi.sin_eco("mové esta ventana", "Hoy en Miami hay sol."))
+# Caso real 2026-12-18: su voz quedó al final, después de tu pregunta repetida
+prueba("eco al final + pregunta repetida: nada", "", vi.quitar_eco("¿Qué es lo que estoy viendo ahora? Dale, miro tu pantalla. Estás en una terminal con Claude trabajando en tu asistente Lexa.", "Dale, miro tu pantalla. Estás en una terminal con Claude trabajando en tu asistente Lexa.", "¿Qué es lo que estoy viendo ahora?"))
+prueba("eco en el medio: queda lo tuyo", "Y abrí YouTube", vi.quitar_eco("¿Qué es lo que estoy viendo ahora? Dale, miro tu pantalla. Estás en una terminal con Claude trabajando en tu asistente Lexa. Y abrí YouTube", "Dale, miro tu pantalla. Estás en una terminal con Claude trabajando en tu asistente Lexa.", "¿Qué es lo que estoy viendo ahora?"))
+prueba("orden corta igual a lo dicho: se queda", "abrí YouTube", vi.quitar_eco("abrí YouTube", "abrí YouTube ya", ""))
+prueba("sin eco: igual", "buscá la cobra en YouTube", vi.quitar_eco("buscá la cobra en YouTube", "Listo, abrí YouTube.", "abrí YouTube"))
+
+P = "¿Quién está a ventana a workspace 3?"
+prueba("no dice lo que piensa en inglés", [True, True, False, False, False], [vi.piensa_en_ingles(f, p) for f, p in (
+    ('The question is probably "¿Qué ventana está en workspace 3?"', P), ("That's a question about the screen, so I can take a screenshot to see it.", P),
+    ("En el workspace 3 hay una terminal.", P), ("The sky is blue because of the air.", "why is the sky blue"),
+    ("The window is open.", "¿cómo se dice la ventana está abierta en inglés?"))])
+
+print("--- escribir y Enter ---")
+
+
+def manos(*args, activa, **extra):
+    log = os.path.join(TMP, "log")
+    open(log, "w").close()
+    r = subprocess.run([sys.executable, os.path.join(BIN, "voz-manos"), *args], capture_output=True, text=True, timeout=15,
+                       env={**os.environ, "VOZ_MANOS_PRUEBA": "1", "VOZ_MANOS_LOG": log, "VOZ_MANOS_VENTANA": json.dumps(activa),
+                            "VOZ_MANOS_CLIENTES": json.dumps(ABIERTAS), **extra})
+    with open(log, encoding="utf-8") as f:
+        return r.returncode, f.read()
+
+
+DISCORD, KATE = ABIERTAS[1], ABIERTAS[3]
+TEXTO = v.codificar("uno\ndos")
+cod, log = manos("escribir", TEXTO, activa=KATE)
+prueba("editor: renglón con Enter", (0, True, False), (cod, "Return" in log, "shift" in log))
+cod, log = manos("escribir", TEXTO, activa=DISCORD)
+prueba("mensajes: renglón con Shift+Enter", (0, True), (cod, "-M shift -k Return -m shift" in log))
+cod, log = manos("tecla", "enter", activa=DISCORD)
+prueba("mensajes: Enter pregunta y muestra el texto; sin Sí no manda", (1, True, False), (cod, "uno" in log, "wtype" in log))
+cod, log = manos("tecla", "enter", activa=DISCORD, VOZ_TARJETA_RESPUESTA="si")
+prueba("mensajes: con Sí manda", (0, True), (cod, "wtype" in log))
+cod, log = manos("tecla", "enter", activa=KATE)
+prueba("editor: Enter no pregunta", (0, False), (cod, "confirmar" in log))
+cod, log = manos("escribir", TEXTO, activa=KATE, VOZ_MANOS_ESPERA=v.codificar("Blender"))
+prueba("la app que abrió no apareció: no escribe en otra", (1, False), (cod, "wtype" in log))
+cod, log = manos("escribir", TEXTO, activa=KATE, VOZ_MANOS_ESPERA=v.codificar("Kate"))
+prueba("la app ya estaba abierta: escribe ahí", (0, True), (cod, "wtype" in log))
+
+# ------------------------------------------------------------------ carpetas tuyas y pedidos a Claude Code
+for frase, cmd in (("abri mi carpeta de imagenes", "carpeta imagenes"), ("mostrame mis descargas", "carpeta descargas"), ("abri el folder de lexa agent", "carpeta 'lexa agent'"),
+                   ("open my downloads folder", "carpeta --en downloads"), ("abri la ultima captura de pantalla", "ultimo 'captura de pantalla'"),
+                   ("show me the latest screenshot", "ultimo --en screenshot"), ("mostrame mis tareas", None), ("abri la puerta", None), ("abri kate", None)):
+    r = v.pedido_carpeta(frase)
+    prueba(f"«{frase}»", cmd and f"setsid -f voz-app {cmd}", r and r[1])
+for frase, donde, pedido in (("Lexa, pedile a Claude en lexa-agent que revise las pruebas", "lexa-agent", "Te pido que revise las pruebas"),
+                             ("pedile a Claude Code en la carpeta de imágenes que ordene las fotos por año", "imágenes", "Te pido que ordene las fotos por año"),
+                             ("pedile a Claude que busque el archivo $(rm) `x`", "", "Te pido que busque el archivo $(rm) `x`"), ("decile a Pedro que venga", None, None)):
+    r = v.pedido_claude(frase)
+    partes = r and [base64.urlsafe_b64decode(x).decode() if x != "-" else "" for x in r[1].split()[2:]]
+    prueba(f"«{frase}»", donde is not None and [donde, pedido] or None, partes)
+CASA = os.path.join(TMP, "casa")
+for d in ("Pictures/Screenshots", "Downloads", "lexa-agent", ".oculta", "Documents/Impuestos"):
+    os.makedirs(os.path.join(CASA, d))
+for n, t in (("Pictures/vieja.jpg", 100), ("Pictures/Screenshots/nueva.png", 200), ("Pictures/notas.txt", 300), ("Downloads/a.pdf", 100), ("Downloads/b.zip.part", 900)):
+    open(os.path.join(CASA, n), "w").close()
+    os.utime(os.path.join(CASA, n), (t, t))
+casa, os.environ["HOME"] = os.environ.get("HOME"), CASA
+os.environ.pop("XDG_CONFIG_HOME", None)
+for q, r in (("imágenes", "Pictures"), ("mis fotos", "Pictures"), ("capturas de pantalla", "Pictures/Screenshots"), ("descargas", "Downloads"), ("lexa agent", "lexa-agent"),
+             ("lexa agente", "lexa-agent"), ("impuestos", "Documents/Impuestos"), ("oculta", None), ("cualquiera", None), ("../../etc", None)):
+    prueba(f"carpeta «{q}»", r and os.path.join(CASA, r) or "", voz_apps.carpeta(q))
+for q, r in (("foto", "Pictures/Screenshots/nueva.png"), ("captura de pantalla", "Pictures/Screenshots/nueva.png"), ("descarga", "Downloads/a.pdf"), ("video", None)):
+    prueba(f"lo último: «{q}»", r and os.path.join(CASA, r) or "", voz_apps.ultimo(q))
+os.environ["HOME"] = casa
+
+# Órdenes de carpetas: la frase a comando (nombres nuevos con tildes y ñ) y las órdenes de verdad en una casa de mentira
+def _frase_carpeta(x):
+    r = v.pedido_borrar_mover(re.sub(r"^\W*(?:(?:lexa|alexa)\W+)?", "", v.normalizar(x)), x)
+    return r and r[1]
+
+
+for frase, cmd in (("Lexa, creá una carpeta que se llame Año 2026 en Descargas", "crear 'Año 2026' descargas"),
+                   ("creá una carpeta llamada prueba-lexa", "crear prueba-lexa"),
+                   ("Lexa, creá una carpeta que se llame Fotos Niños", "crear 'Fotos Niños'"),
+                   ("creá una carpeta en documentos que se llame Matemática", "crear 'Matemática' documentos"),
+                   ("Lexa, renombrá la carpeta mac 2233 a Matemática Ñandú", "renombrar 'mac 2233' 'Matemática Ñandú'"),
+                   ("cambiale el nombre a tareas por Tareas Finales", "renombrar tareas 'Tareas Finales'"),
+                   ("poné de nombre Fotos Niños a la carpeta imágenes", "renombrar imagenes 'Fotos Niños'"),
+                   ("renombrá el archivo factura a Factura-Mayo", "renombrar factura Factura-Mayo"),
+                   ("copiá la carpeta mac 2233 a Documentos", "copiar 'mac 2233' documentos"),
+                   ("Lexa, copiá el archivo factura a Descargas", "copiar factura descargas"),
+                   ("comprimí la carpeta mac 2233", "comprimir 'mac 2233'"),
+                   ("hacé un zip de mac 2233", "comprimir 'mac 2233'"),
+                   ("eliminá la carpeta mac 2233", "borrar 'mac 2233'"),
+                   ("mové la carpeta fotos a documentos", "mover fotos documentos"),
+                   ("copiá el texto", None), ("comprimí la imagen", None), ("hacé un zip", None), ("renombrá", None),
+                   ("abrí la carpeta mac 2233", None)):
+    prueba(f"«{frase}»", cmd and "voz-carpetas " + cmd, _frase_carpeta(frase))
+prueba("abrir carpeta propia por nombre: «abrí la carpeta mac 2233»", "setsid -f voz-app carpeta 'mac 2233'", v.pedido_carpeta("abri la carpeta mac 2233")[1])
+H = os.path.join(TMP, "casa2")
+for d in ("Downloads", "Documents", "mac2233", "Documents/Fotos", "Año 2026"):
+    os.makedirs(os.path.join(H, d))
+open(os.path.join(H, "mac2233", "a.txt"), "w").write("hola")
+open(os.path.join(H, "factura.pdf"), "w").write("pdf")
+casa, os.environ["HOME"] = os.environ.get("HOME"), H
+for q in ("mac 2233", "mac veintidós treinta y tres", "Año 2026"):
+    prueba(f"abrir «{q}» (carpeta propia por nombre)", os.path.join(H, "mac2233" if q.startswith("mac") else "Año 2026"), voz_apps.carpeta(q))
+os.environ["HOME"] = casa
+
+
+def carpetas(*args, prueba_=False):
+    env = dict(os.environ, HOME=H, VOZ_CARPETAS_MUDO="1", XDG_DATA_HOME="", XDG_CONFIG_HOME=os.path.join(H, ".config"))
+    env.pop("XDG_DATA_HOME")
+    env["VOZ_CARPETAS_PRUEBA"] = "1" if prueba_ else "0"
+    r = subprocess.run([os.path.join(BIN, "voz-carpetas"), *args], capture_output=True, text=True, env=env, timeout=30)
+    return r.returncode, r.stdout.strip()
+
+
+def hay(*partes):
+    return os.path.exists(os.path.join(H, *partes))
+
+
+prueba("renombrar: modo prueba no toca nada", (0, True), (carpetas("renombrar", "mac 2233", "Matemática", prueba_=True)[0], hay("mac2233")))
+prueba("renombrar: lo hace y conserva tildes", (0, "Listo, renombré mac2233 a Matemática Ñandú.", True, False),
+       (*carpetas("renombrar", "mac 2233", "Matemática Ñandú"), hay("Matemática Ñandú", "a.txt"), hay("mac2233")))
+prueba("renombrar: si el nombre existe lo dice", (1, "Ya hay una que se llama Documents."), carpetas("renombrar", "factura", "Documents"))
+prueba("renombrar: no pisa nada", True, hay("factura.pdf"))
+prueba("renombrar: el mismo nombre", (1, "Ya se llama factura.pdf."), carpetas("renombrar", "factura", "factura.pdf"))
+prueba("renombrar: nombre con barra", (1, "Ese nombre no me sirve."), carpetas("renombrar", "factura", "../x"))
+prueba("renombrar: carpeta del sistema no", 1, carpetas("renombrar", "descargas", "Bajadas")[0])
+prueba("renombrar: la Papelera nunca", (1, "La Papelera no la toco nunca."), carpetas("renombrar", "papelera", "x"))
+prueba("renombrar: no encontrada", (1, "No encontré cosa rara."), carpetas("renombrar", "cosa rara", "x"))
+prueba("renombrar: archivo", (0, True, False), (carpetas("renombrar", "factura", "Factura-Mayo")[0], hay("Factura-Mayo"), hay("factura.pdf")))
+prueba("copiar: carpeta entera", (0, "Listo, copié Matemática Ñandú a Documents.", True, True),
+       (*carpetas("copiar", "matematica nandu", "documentos"), hay("Documents", "Matemática Ñandú", "a.txt"), hay("Matemática Ñandú", "a.txt")))
+prueba("copiar: si hay dos con ese nombre pide cuál", 1, carpetas("copiar", "Matemática Ñandú", "documentos")[0])
+prueba("copiar: archivo", (0, True), (carpetas("copiar", "Factura-Mayo", "descargas")[0], hay("Downloads", "Factura-Mayo")))
+prueba("copiar: dentro de sí misma no", 1, carpetas("copiar", "Año 2026", "Año 2026")[0])
+os.makedirs(os.path.join(H, "Solo"))
+prueba("copiar: a la Papelera no", (1, "La Papelera no la toco nunca."), carpetas("copiar", "solo", "papelera"))
+prueba("comprimir: zip al lado con el contenido", (0, "Listo, comprimí Año 2026: quedó Año 2026.zip.", True), (*carpetas("comprimir", "ano 2026"), hay("Año 2026.zip")))
+prueba("comprimir: si existe lo dice", (1, "Ya hay un Año 2026.zip."), carpetas("comprimir", "ano 2026"))
+prueba("comprimir: sin restos", [], [n for n in os.listdir(H) if n.endswith(".parcial.zip")])
+carpetas("comprimir", "solo")
+prueba("comprimir: la carpeta no se confunde con su zip", (1, "Ya hay un Solo.zip."), carpetas("comprimir", "solo"))
+prueba("comprimir: la Papelera nunca", (1, "La Papelera no la toco nunca."), carpetas("comprimir", "papelera"))
+import zipfile  # noqa: E402
+prueba("comprimir: el zip trae lo de adentro", ["Año 2026/"], zipfile.ZipFile(os.path.join(H, "Año 2026.zip")).namelist())
+
+print("--- lo que falló el 17/12 ---")
+import base64  # noqa: E402
+import re  # noqa: E402
+import voz_instantaneas as vi  # noqa: E402
+import voz_oido  # noqa: E402
+
+
+def legible(frase):
+    import voz_charla_clasificar as cl
+    tipo, datos = cl.clasificar(voz_oido.arreglar(frase))
+    cmd = " && ".join(cl.resolver(datos, ia=False)[3]) if tipo == "ORDEN" else ""
+    return re.sub(r"b64:([\w=-]+)", lambda x: "<" + base64.urlsafe_b64decode(x[1]).decode().lower() + ">", cmd)
+
+
+IR2 = " && hyprctl dispatch 'hl.dsp.focus({ workspace = 2 })'"
+for frase in ("Mové la terminal Kitty al workspace 2", "Alexa,mové la terminal Kitty al workspace 2", "Lexa, mové la terminal Kitty al Wordspress 2", "pasame la Kitty al 2",
+              "mové la app de Discord al workspace 2", "mandá el navegador al Wospés 2", "move the kitty terminal to workspace 2"):
+    r = legible(frase)
+    prueba(f"nunca al calendario: {frase}", (True, False), (r.startswith("voz-ventana mover "), "agenda" in r))
+for frase in ("mové la terminal de Claude al workspace 2", "mové la terminal de Clot al Wordspress 2", "mové la terminal donde estaba trabajando al workspace 2",
+              "quiero que muevas la terminal donde yo estaba trabajando al workspace número dos y que me lleves con ella", "en el workspace 2 poné la terminal de Claude",
+              "me mandaste a Wordspress número dos, pero me falta la terminal que estaba trabajando.", "move the terminal I was working in to workspace 2"):
+    r = legible(frase)
+    prueba(f"la mueve y te lleva: {frase}", (True, True), (r.startswith("voz-ventana mover b64:".replace("b64:", "<")), r.endswith(IR2)))
+# Caso real 2026-12-20: "entrame en el workspace 2" iba a charla y "Wars Piece"/"walkspace" no se entendían.
+for frase in ("Entrame en el workspace número 2", "entrá en el workspace dos", "Ahora mostrame Wars Piece número dos.", "entrá al walkspace 2"):
+    prueba(f"te lleva al 2: {frase}", IR2[4:], legible(frase))
+prueba("abrir en el 2 sigue abriendo", True, legible("abrí YouTube en el workspace 2").startswith(IR2[4:] + " && "))
+# Auditoría 2026-12-20: sin decir "workspace", "dejame acá", y lo que NO es una ventana.
+for frase in ("llevame al 2", "mandame al 2", "andá al 2", "volvé al 2", "vamos al 2"):
+    prueba(f"te lleva al 2: {frase}", IR2[4:], legible(frase))
+for frase in ("andá al 2 y abrí Netflix", "abrí Netflix en el 2"):
+    r = legible(frase)
+    prueba(f"en el 2, sin piloto web: {frase}", (True, False, True), (r.startswith(IR2[4:] + " && "), "voz-piloto" in r, "netflix" in r))
+for frase in ("mové la reunión al 2", "llevame al aeropuerto", "mandame al carajo", "llevame al 11", "mové Chrome al 12", "pasá a la canción 2",
+              "poné la temporada 2 de Dark", "llevame al 2 de la tarde", "por qué abriste otro workspace", "estoy en el workspace 2 jugando"):
+    prueba(f"no es ventana: {frase}", False, "voz-ventana" in legible(frase) or "workspace" in legible(frase))
+prueba("dejame acá: se va la ventana, vos no", "voz-ventana mover - 2 quieto", legible("mandá esta ventana al 2 pero dejame acá"))
+prueba("sin moverme", "voz-ventana mover - 3 quieto", legible("mové esta ventana al workspace 3 sin moverme"))
+for frase in ("agendá una reunión mañana a las 3", "agendá turno con el médico el viernes a las 10"):
+    prueba(f"sigue siendo agenda: {frase}", True, "agenda" in legible(frase))
+for frase, sitio in (("abrí Audible", "audible.com"), ("entrá a Audible", "audible.com"), ("abrí la biblioteca de Audible", "audible.com/library"), ("abrí Google", "https://www.google.com")):
+    prueba(f"abre: {frase}", True, sitio in legible(frase))
+r = legible("abrí la biblioteca, abrí Audible y entrá a Google y buscame vuelos a Madrid")
+prueba("las tres órdenes de una frase", [True] * 3, [x in r for x in ("Documents", "audible.com", "q=vuelos+a+madrid")])
+for a, b in (("Alexa,¿qué hora es?", "Alexa, ¿qué hora es?"), ("Chelexa, abrí YouTube", "che lexa, abrí YouTube"), ("al Wospés 2", "al workspace 2"), ("abrí WordPress", "abrí WordPress"),
+             ("poneme huós dos, déjame ver huóspes dos", "poneme workspace dos, déjame ver workspace dos"), ("los huéspedes dos", "los huéspedes dos")):
+    prueba(f"oído: {a}", b.lower(), voz_oido.arreglar(a).lower())
+for frase in ("Eh, interesante.", "ah, mirá vos", "okay, genial", "qué bueno", "wow, interesting"):
+    prueba(f"no contesta: {frase}", True, vi.es_comentario(frase))
+for frase in ("sí", "no", "dale", "¿interesante?", "qué interesante, contame más", "genial, abrí YouTube", "está bien pero no me gusta"):
+    prueba(f"sí contesta: {frase}", False, vi.es_comentario(frase))
+for frase, e in (("che Lexa, vos podés poner esta", True), ("mové la terminal de Claude", True), ("andá al workspace", True), ("qué hora es", False), ("abrí YouTube", False),
+                 ("mové la terminal de Claude al workspace 2", False), ("cerrá esta ventana", False)):
+    prueba(f"espera que sigas: {frase}", e, vi.quedo_colgada(frase))
+for frase, e in (("¿Querés que te cuente más?", True), ("¿Algo más?", True), ("Avisame si necesitás algo.", True), ("¿Querés que lo mueva al dos?", False), ("¿Querés abrir YouTube o Netflix?", False)):
+    prueba(f"ofrecimiento: {frase}", e, vi.es_ofrecimiento(frase))
+
+prueba("andá a Google abre Google, no un documento", True, "https://www.google.com" in legible("andá a Google"))
+import voz_clave as _vc  # noqa: E402
+_v = _vc._Ventanas()
+_v.v, _v.apps = [{"address": "0x1", "class": "google-chrome", "title": "Pedidos", "pid": 1, "workspace": {"id": 1}}], {}
+for q, e in (("Chrome", True), ("Google Chrome", True), ("google", False), ("Firefox", False), ("Pedidos", False)):
+    prueba(f"app abierta por parte del nombre: {q}", e, _v.abierta(q))
+for f in ("workspace siguiente", "anda al workspace siguiente", "pasame al siguiente workspace", "volve al workspace anterior"):
+    prueba(f"workspace de al lado: {f}", True, bool(_vc._RE_V_WS_REL.match(f)))
+for f in ("cancion anterior", "volve a la anterior", "siguiente", "anda al workspace 3"):
+    prueba(f"no es workspace de al lado: {f}", False, bool(_vc._RE_V_WS_REL.match(f)))
+
+# La burbuja (charla) pregunta "¿Cierro X?" y la respuesta llega por voz, sin F12. Probar una frase no gasta la pregunta.
+import voz_charla_clasificar as _cl  # noqa: E402
+_cl.COMANDOS = os.path.join(BIN, "..", "config", "comandos.txt.ejemplo")
+prueba("22:15: cerrá la pestaña del LibreWolf", "voz-ventana enfocar <librewolf> && voz-manos tecla cerrar-pestana", legible("Y Lexa, cerra la pestaña del LibreWolf."))
+prueba("ventana siguiente no es el tema siguiente", True, "cycle_next" in legible("ventana siguiente"))
+prueba("burbuja: probar no pregunta ni guarda", ("PREGUNTA", "", False), _cl.resolver("cerrá la ventana de Blender", ia=False)[:2] + (_cl.pregunta_pendiente(),))
+prueba("burbuja: la orden pregunta", ("PREGUNTA", "¿Cierro Blender? Decí «sí»", True),
+       _cl.resolver("cerrá la ventana de Blender", ia=False, preguntar=True)[:2] + (_cl.pregunta_pendiente(),))
+prueba("burbuja: «Lexa, sí» es la respuesta, no charla", "ORDEN", _cl.clasificar("Lexa, sí.")[0])
+prueba("burbuja: otra frase no contesta", False, _cl.contesta_pregunta("abrí YouTube"))
+prueba("burbuja: probar el sí no lo gasta", ("MATCH", True), (_cl.resolver("sí", ia=False)[0], _cl.pregunta_pendiente()))
+_r = _cl.resolver("sí", ia=False, preguntar=True)
+prueba("burbuja: el sí la cierra", ("MATCH", ["voz-ventana cerrar b64:QmxlbmRlcg=="], False), (_r[0], _r[3], _cl.pregunta_pendiente()))
+_cl.resolver("cerrá Blender", ia=False, preguntar=True)
+_r = _cl.resolver("no", ia=False, preguntar=True)
+prueba("burbuja: el no no hace nada", ("MATCH", "Listo, no lo hago.", []), (_r[0], _r[1], _r[3]))
+_cl.resolver("cerrá Blender", ia=False, preguntar=True)
+_cl.descartar_pregunta()
+prueba("burbuja: descartada, un sí después no cierra", False, "voz-ventana cerrar" in " ".join(_cl.resolver("sí", ia=False, preguntar=True)[3]))
+prueba("burbuja: apagar sigue bloqueado", (False, True, False), (_cl._solo_cerrar_ventana([("x", "systemctl poweroff")]),
+       _cl._solo_cerrar_ventana([("x", "voz-ventana cerrar -")]), _cl._solo_cerrar_ventana([("x", "voz-ventana cerrar -"), ("y", "rm -rf x")])))
+
+print(f"ventanas {ok}/{total} OK")
+sys.exit(ok != total)

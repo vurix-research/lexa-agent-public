@@ -23,7 +23,7 @@ SEMANA = ["L", "M", "M", "J", "V", "S", "D"]
 DIAS_N = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 FUERA = C.con_alfa(C.TEXTO_C[:3], .36)
 COLORES_EV = (C.LAV, C._c("#A9DCC9"), C._c("#F2B8B5"), C._c("#B8C4D6"))   # los usa la pestaña Hoy: NO cambiar
-COLORES_CAL = C.PALETA          # pestaña Calendario (v4): lav, menta, ámbar, rosa, azul
+COLORES_CAL = COLORES_EV        # los mismos que en Hoy: cada evento tiene un solo color en toda la barra
 T_DIA, T_DN = Si(13), Si(11)                # 18, 16
 AG_HORA, AG_GAP, AG_BARRA = Si(44), Si(10), Si(3)
 ENTRAR_H = Si(26)                           # 37
@@ -43,6 +43,8 @@ def cargar(io=None, ahora=None):
     if d is None:
         d, aviso = {"eventos": []}, "Sin conexión con voz-agenda: no se ven los eventos"
         D.anotar_fixture("calendario", "voz-agenda")
+    if hasattr(io, "precargar_meses"):         # los meses vecinos quedan listos: las flechas responden al instante
+        io.precargar_meses(ahora.year, ahora.month)
     return {"anio": ahora.year, "mes": ahora.month, "sel": None, "mes_datos": d, "_aviso": aviso,
             "hoy": [ahora.year, ahora.month, ahora.day]}
 
@@ -244,8 +246,8 @@ def construir(datos, ahora=None, cr=None):
         pasados = [e for e in evs if es_hoy and (e["fin"] or e["ini"]) < ahora]
         futuros = [e for e in evs if e not in pasados]
         if pasados:
-            fila_agenda(der, {"titulo": f"{len(pasados)} antes", "hora": pasados[0]["hora"], "link": "",
-                              "lugar": " · ".join(e["titulo"] for e in pasados)}, None, False, C.C3, pasado=True)
+            fila_agenda(der, {"titulo": pasados[0]["titulo"] if len(pasados) == 1 else f"{len(pasados)} terminados", "hora": pasados[0]["hora"],
+                              "link": "", "lugar": "Terminado" if len(pasados) == 1 else " · ".join(e["titulo"] for e in pasados)}, None, False, C.C3, pasado=True)
         prox = next((e for e in futuros if e["link"]), None) if es_hoy else None
         for j, e in enumerate(evs):
             if e in pasados:

@@ -3,6 +3,9 @@
 #   voz-memoria            muestra lo guardado
 #   voz-memoria borrar N   borra el dato N
 #   voz-memoria borrar     borra todo
+#   voz-memoria olvidar TEMA  borra datos y resúmenes de charlas que hablan de TEMA
+#   voz-memoria ordenar    junta los datos repetidos (queda el más nuevo de cada grupo)
+#   voz-memoria aprendido  frases que aprendió a hacer en la charla (Lexa/Aprendido.md)
 #   voz-memoria --extraer  aprende de la charla terminada (lo lanza voz-charla)
 import os
 import sys
@@ -37,7 +40,23 @@ def main():
             return 0
         print("No existe ese número.", file=sys.stderr)
         return 1
-    print("Uso: voz-memoria [borrar [N]] | --extraer", file=sys.stderr)
+    if args == ["ordenar"]:
+        n = voz_memoria.ordenar()
+        print(f"Junté {n} repetidos." if n else "No había repetidos.")
+        return 0
+    if args == ["aprendido"]:
+        import voz_charla_aprender
+        items = voz_charla_aprender.leer()
+        for i, (frase, orden, fecha) in enumerate(items, 1):
+            print(f"{i}. {frase} → {orden} ({fecha})")
+        if not items:
+            print("Lexa todavía no aprendió frases nuevas en la charla.")
+        return 0
+    if args[0] == "olvidar" and len(args) > 1:
+        n = voz_memoria.olvidar(" ".join(args[1:]))
+        print(f"Borré {n}." if n else "No había nada sobre eso.")
+        return 0
+    print("Uso: voz-memoria [borrar [N]] | olvidar TEMA | ordenar | aprendido | --extraer", file=sys.stderr)
     return 2
 
 

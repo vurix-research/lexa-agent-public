@@ -1,10 +1,10 @@
 {
  "reglas": [
   {
-   "nombre": "control: dentro del panel, abajo (1158,716) es vidrio",
+   "nombre": "control: dentro del panel, abajo (1602,717) es vidrio",
    "xy": [
-    1158,
-    716
+    1602,
+    717
    ],
    "rgb": [
     8,
@@ -14,10 +14,10 @@
    "tol": 6
   },
   {
-   "nombre": "control: bajo el panel (1441,688) no es vidrio",
+   "nombre": "control: bajo el panel (1602,735) no es vidrio",
    "xy": [
-    1441,
-    688
+    1602,
+    735
    ],
    "no_rgb": [
     8,
@@ -29,18 +29,18 @@
   {
    "nombre": "control: título del menú",
    "caja": [
-    1210,
+    1222,
     99,
-    1430,
+    1442,
     133
    ],
    "brillo_min": 200,
    "cuenta_min": 30
   },
   {
-   "nombre": "control: fuera del panel a la izquierda (1138,380) no es vidrio",
+   "nombre": "control: fuera del panel a la izquierda (1150,380) no es vidrio",
    "xy": [
-    1138,
+    1150,
     380
    ],
    "no_rgb": [
@@ -53,8 +53,8 @@
   {
    "nombre": "control: deslizador de volumen relleno al 30 % (glassy, blanco .38)",
    "xy": [
-    1325,
-    416
+    1516,
+    429
    ],
    "rgb": [
     126,
@@ -66,7 +66,7 @@
   {
    "nombre": "control: deslizador de volumen vacío al 90 % (no CLARO)",
    "xy": [
-    1557,
+    1569,
     430
    ],
    "no_rgb": [
@@ -79,7 +79,7 @@
   {
    "nombre": "control: tile Wi-Fi encendido (fondo lav suave ≠ vidrio)",
    "xy": [
-    1260,
+    1273,
     112
    ],
    "no_rgb": [

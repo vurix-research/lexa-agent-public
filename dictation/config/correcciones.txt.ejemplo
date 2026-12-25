@@ -1,6 +1,7 @@
 # Correcciones de dictado: mal escuchado=correcto (lo mismo que diccionario.txt; se lee si existe).
 # Varias formas a la izquierda: mal1|mal2=correcto. Agregá las tuyas; voz-aprender propone más.
 
+rein me disluxa=read me this lexa
 rein me dis|rin mi dis|rid mi dis|rin me dis|rid me dis|rein mi dis|reed me dis|ri mi dis=read me this
 rinme dis|rinme this|rinmi dis|ridme dis|reinme dis=read me this
 alex a|a lex a|a lexa|e lexa|elexa|leksa|lek sa|lec sa|le xa|lex a|luxa|laksa|loxa|lexy|lexi|halexa|olexa|alixa|aliksa|aleksa|al exa|alexa=lexa

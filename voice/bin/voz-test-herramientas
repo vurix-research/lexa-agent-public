@@ -42,3 +42,84 @@ a=V.Herramientas("che, qué hora es");b=V.Herramientas("explicame qué estoy vie
 n=lambda h:[x["name"] for x in h.defs()]
 print(n(a),n(b),n(c),n(d),sep=' | ')
 x=V.Herramientas("hola",orden=lambda f:True);x.leyo=True;print(x.correr("ejecutar_orden",{"orden":"abri"})[:10])
+
+# --- mejoras 2026-12-18 (lote, verificar, tarea). Sin pantalla real ni pilotos reales: todo con piezas falsas.
+import time as _t, types as _ty
+def _h(**k): return V.Herramientas("hacé eso", **k)
+llamadas=[]
+def orden_ok(f): llamadas.append(f); return True
+def orden_corta(f): llamadas.append(f); return "Todavía no la cerré. Preguntá solo esto." if "cerrá" in f else True
+h=_h(orden=orden_ok); r=h.correr("ejecutar_orden",{"ordenes":["abrí YouTube","subí el volumen"]})
+ok=[llamadas==["abrí YouTube","subí el volumen"], r.startswith("Hechas las 2"), "Listo" in r]
+llamadas.clear(); h=_h(orden=orden_corta)
+r=h.correr("ejecutar_orden",{"ordenes":["mové la terminal","cerrá la ventana de Discord","mové el 3"]})
+ok+=[llamadas==["mové la terminal","cerrá la ventana de Discord"], "3) no hecha" in r, "2) NO hecha" in r]
+llamadas.clear(); r=_h(orden=orden_ok).correr("ejecutar_orden",{"orden":"abrí Kate"})
+ok+=[llamadas==["abrí Kate"], r.startswith("Hecho.")]
+llamadas.clear(); r=_h(orden=orden_corta).correr("ejecutar_orden",{"orden":"cerrá la ventana de Discord"})
+ok+=[r.startswith("Todavía no"), "Listo" not in r]
+ok+=[_h(orden=orden_ok).correr("ejecutar_orden",{"ordenes":["a"]*6}).startswith("No hice ninguna"), _h(orden=orden_ok).correr("ejecutar_orden",{}).startswith("No hice nada")]
+x=_h(orden=orden_ok); x.leyo=True; ok+=[x.correr("ejecutar_orden",{"ordenes":["a"]}).startswith("No:")]
+ej=[d for d in _h(orden=orden_ok).defs() if d["name"]=="ejecutar_orden"][0]["input_schema"]["properties"]
+ok+=["ordenes" in ej and ej["ordenes"]["maxItems"]==5]
+print("lote", ok, all(ok))
+# una sola orden que salió: termina ahí, sin otra consulta para decir "Listo" (2026-12-23)
+si=["subí el volumen","mové esta ventana al workspace 3","Ponerlo en el dos."]
+no=["subí el volumen y decime la hora","¿subiste el volumen?","abrí Kate, escribí hola","cuánta batería tengo","mové esto. Después cerrá Kate","contame un chiste",""]
+co=[all(map(V.solo_una_orden,si)), not any(map(V.solo_una_orden,no))]
+def corta(orden,datos,leyo=False):
+    x=_h(orden=orden,cortar=True); x.leyo=leyo; x.pide_accion=True
+    try: x.correr("ejecutar_orden",datos); return False
+    except V.Hecha: return True
+co+=[corta(orden_ok,{"orden":"a"}), not corta(orden_corta,{"orden":"cerrá la ventana"}), not corta(lambda f:False,{"orden":"a"}), not corta(orden_ok,{"ordenes":["a","b"]}), not corta(orden_ok,{"orden":"a"},True)]
+print("cortar", co, all(co))
+
+# verificar: captura falsa, con timeout y sin pantalla
+class _Ojos:
+    MSG_SOLO_HYPRLAND="solo hyprland"; MSG_PRIVADA="privada"; MSG_CHROME="chrome"
+    modo="ok"
+    def sin_hyprland(s): return s.modo=="sin"
+    def hypr_json(s,_): return []
+    def ventana_privada(s): return False
+    def visibles_chrome(s,_): return False
+    def capturar(s,_):
+        if s.modo=="lenta": _t.sleep(5)
+        return b"\xff\xd8jpg"
+oj=_Ojos(); V._ojos=lambda: oj
+v=_h(orden=orden_ok); t0=_t.monotonic(); r=v.correr("verificar",{"pregunta":"¿quedó la ventana en el 3?"}); dt=_t.monotonic()-t0
+ok=[isinstance(r,list) and r[1]["type"]=="image", v.leyo, dt < 1.0]
+v2=_h(orden=orden_ok); oj.modo="lenta"; t0=_t.monotonic(); r2=v2.correr("verificar",{"pregunta":"x"}); dt2=_t.monotonic()-t0
+ok+=[isinstance(r2,str) and "no sé si salió" in r2, not v2.leyo, dt2 < V.VERIFICAR_TIMEOUT + 1.0]
+oj.modo="sin"; ok+=["solo hyprland" in _h(orden=orden_ok).correr("verificar",{"pregunta":"x"})]
+oj.modo="ok"
+ok+=["verificar" in V._LECTURAS]
+print("verificar", ok[-4:], all(ok), round(dt,2), round(dt2,2))
+
+# tarea: lanzador falso que dura poco; avisa una oración al terminar; respeta una a la vez y parar
+V._TAREA.update(proc=None, pedido="", donde="", parada=False, fin="")
+lanzados=[]; avisos=[]
+class _Pr:
+    def __init__(s,rc,dura): s.rc, s.dura, s.t0 = rc, dura, _t.monotonic()
+    def poll(s): return None if _t.monotonic()-s.t0 < s.dura else s.rc
+    def wait(s):
+        while s.poll() is None: _t.sleep(0.02)
+        return s.rc
+def lanz(cmd): lanzados.append(cmd); return _Pr(0, 0.3)
+os.environ["VOZ_TAREA_AVISO"]="1"   # sin esto la charla no repite el cierre (los pilotos ya lo dicen)
+t=_h(orden=orden_ok, al_terminar=avisos.append, lanzador=lanz)
+r=t.correr("tarea",{"op":"empezar","pedido":"ordená mis descargas","donde":"escritorio"})
+ok=["En marcha" in r, lanzados[-1][-1]=="ordená mis descargas", lanzados[-1][-3]=="escritorio" or "voz-escritorio" in lanzados[-1][0]]
+ok+=[t.correr("tarea",{"op":"empezar","pedido":"otra"}).startswith("Ya estoy con")]
+ok+=["Sigue" in t.correr("tarea",{"op":"estado"})]
+_t.sleep(0.6)
+ok+=[avisos==["Listo, terminé de ordená mis descargas."], "Listo" in t.correr("tarea",{"op":"estado"})]
+lanz_fallo=lambda cmd: _Pr(1, 0.05)
+_TAREA_t=_h(orden=orden_ok, al_terminar=avisos.append, lanzador=lanz_fallo)
+_TAREA_t.correr("tarea",{"op":"empezar","pedido":"x","donde":"web"}); _t.sleep(0.4)
+ok+=[avisos[-1]=="No pude terminar x."]
+del os.environ["VOZ_TAREA_AVISO"]
+avisos_antes=len(avisos)
+_TAREA_c=_h(orden=orden_ok, al_terminar=avisos.append, lanzador=lambda cmd: _Pr(0, 0.05))
+_TAREA_c.correr("tarea",{"op":"empezar","pedido":"y","donde":"web"}); _t.sleep(0.4)
+ok+=[len(avisos)==avisos_antes]
+print("tarea", ok[-7:], all(ok))

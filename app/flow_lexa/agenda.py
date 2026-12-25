@@ -383,6 +383,19 @@ def conectado():
     return False
 
 
+def parece_link_calendario(texto):
+    """True si lo copiado tiene pinta de link de calendario (Google, Outlook, iCloud u otro .ics)."""
+    t = (texto or "").strip()
+    if not t or len(t) > 600 or any(c.isspace() for c in t):
+        return False
+    bajo = t.lower()
+    if bajo.startswith("webcal://"):
+        return True
+    if not bajo.startswith("https://"):
+        return False
+    return any(p in bajo for p in ("/ical/", ".ics", "/calendar/ical", "icloud.com/published", "/owa/calendar/"))
+
+
 def probar_url(url):
     """(ok, mensaje, n). No loguea la URL."""
     from flow_lexa import textos as tx
@@ -407,6 +420,28 @@ def probar_url(url):
     if n <= 0:
         return True, tx.CAL_PROBAR_VACIO, 0
     return True, tx.CAL_PROBAR_OK.format(n=n), n
+
+
+def probar_otro(url):
+    """Como probar_url, para un calendario de cualquier página: la persona pegó ese link a propósito, así que su
+    dirección se suma a las permitidas (y se saca si no era un calendario)."""
+    from flow_lexa import ajustes
+    try:
+        p = urlparse(normalizar_url(url))
+        host = (p.hostname or "").lower().rstrip(".") if p.scheme == "https" else ""
+    except ValueError:
+        host = ""
+    if not host or url_permitida(url):
+        return probar_url(url)
+    antes = (ajustes.leer("ics_hosts") or "").strip(" ,")
+    ajustes.guardar("ics_hosts", f"{antes}, {host}" if antes else host)
+    r = (False, "", 0)
+    try:
+        r = probar_url(url)
+        return r
+    finally:
+        if not r[0]:
+            ajustes.guardar("ics_hosts", antes)
 
 
 def eventos_hoy(ahora=None, refrescar=False):

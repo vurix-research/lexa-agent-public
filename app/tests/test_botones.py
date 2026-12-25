@@ -91,7 +91,7 @@ def test_botones_tienen_handler_y_no_explotan():
             win.set_default_size(1100, 800)
             win.present()
             # recorrer todas las secciones y overlays
-            for clave in ("inicio", "agenda", "grabaciones", "dictado", "lexa", "ajustes"):
+            for clave in ("inicio", "agenda", "grabaciones", "notas", "grabaciones", "dictado", "lexa", "ajustes"):
                 try:
                     win.mostrar(clave)
                 except Exception as e:
@@ -109,7 +109,7 @@ def test_botones_tienen_handler_y_no_explotan():
                 pass
 
             vistos = set()
-            for clave in ("inicio", "agenda", "grabaciones", "dictado", "lexa", "ajustes"):
+            for clave in ("inicio", "agenda", "grabaciones", "notas", "grabaciones", "dictado", "lexa", "ajustes"):
                 try:
                     win.mostrar(clave)
                 except Exception:
@@ -226,5 +226,5 @@ def test_boton_helper_marca_accion():
     src = (ROOT / "flow_lexa" / "ventana.py").read_text(encoding="utf-8")
     assert "_flow_accion" in src
     assert "_marcar_accion" in src
-    assert "_tarjeta_claves" in src
+    assert "_cuerpo_conectar" in src
     assert "Cargar clave" in src or "CARGAR_CLAVE" in src

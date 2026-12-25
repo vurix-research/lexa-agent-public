@@ -121,7 +121,7 @@ def test_probar_anthropic_groq_mock_red():
         claves.set_http(down)
         try:
             assert claves.probar_anthropic("k" * 20) == claves.SIN_RED
-            assert claves.mensaje_prueba(claves.SIN_RED) == "Sin conexión"
+            assert "internet" in claves.mensaje_prueba(claves.SIN_RED)
         finally:
             claves.set_http(None)
 
@@ -272,6 +272,30 @@ def test_probar_ia_headers_por_proveedor():
         assert claves.probar_ia("openai", "corta") == claves.INVALIDA
     finally:
         claves.set_http(None)
+
+
+def test_voz_natural_con_dos_servicios():
+    from flow_lexa import claves
+    with tempfile.TemporaryDirectory() as d:
+        env, cfg = Path(d) / "xai.env", Path(d) / "config.txt"
+        assert claves.motor_en_uso(cfg, env) == "" and claves.voz_natural_conectada(cfg, env) == ""
+        claves.guardar_eleven("sk_" + "a" * 40, env)
+        assert claves.motores_con_clave(env) == ["eleven"] and claves.voz_natural_conectada(cfg, env) == "ElevenLabs"
+        claves.guardar_xai("xai-" + "a" * 20, env)
+        assert claves.tiene_eleven(env), "guardar una no borra la otra"
+        claves.poner_voz_premium(True, cfg, motor="eleven")
+        assert "VOZ_TTS=eleven" in cfg.read_text() and claves.motor_en_uso(cfg, env) == "eleven"
+        claves.poner_voz_premium(True, cfg, motor="xai")
+        assert cfg.read_text().count("VOZ_TTS") == 1 and claves.voz_natural_conectada(cfg, env) == "xAI"
+        claves.quitar_xai(env, cfg)
+        assert claves.motores_con_clave(env) == [] and not claves.voz_premium_activa(cfg)
+        vistos = []
+        claves.set_http(lambda req, timeout: vistos.append(req) or _Resp(200))
+        try:
+            assert claves.probar_eleven("sk_" + "a" * 40) == claves.OK and claves.probar_eleven("corta") == claves.INVALIDA
+            assert len(vistos) == 1 and vistos[0].get_header("Xi-api-key") and "text-to-speech" not in vistos[0].full_url
+        finally:
+            claves.set_http(None)
 
 
 def test_voz_premium_xai():

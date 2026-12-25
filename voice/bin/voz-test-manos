@@ -257,7 +257,7 @@ prueba("planificar mix: voz-manos sigue primero (en orden)", True,
 print("--- match local ---")
 prueba("local: google docs nuevo", "voz-manos doc-nuevo google", frase("abri un google docs nuevo"))
 prueba("local: writer en blanco", "voz-manos doc-nuevo writer", frase("abri writer en blanco"))
-prueba("local: abrir documento", "voz-manos abrir-doc presupuesto", frase("abri el documento presupuesto"))
+prueba("local: abrir documento (ahora voz-archivos)", "setsid -f voz-archivos voz 'abri el documento presupuesto'", frase("abri el documento presupuesto"))
 prueba("local: negrita", "voz-manos tecla negrita", frase("negrita"))
 prueba("local: dictar", "voz-manos dictar", frase("empeza a dictar"))
 prueba("local: abrir google docs sigue chrome", True,

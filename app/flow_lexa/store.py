@@ -195,6 +195,12 @@ def _migrar(conn):
         conn.execute(
             "ALTER TABLE llamadas ADD COLUMN preguntas TEXT NOT NULL DEFAULT '[]'"
         )
+    if "marcas" not in cols_l:
+        conn.execute(
+            "ALTER TABLE llamadas ADD COLUMN marcas TEXT NOT NULL DEFAULT '[]'"
+        )
+    if "calidad" not in cols_l:
+        conn.execute("ALTER TABLE llamadas ADD COLUMN calidad TEXT NOT NULL DEFAULT ''")
     conn.execute(
         "CREATE TABLE IF NOT EXISTS ajustes ("
         "clave TEXT PRIMARY KEY, valor TEXT NOT NULL)"
@@ -456,7 +462,7 @@ def borrar_snippet(sid, path=None):
 def listar_estilos(path=None):
     with conectar(path) as conn:
         rows = conn.execute(
-            "SELECT id, patron, estilo, orden FROM estilos ORDER BY orden, id"
+            "SELECT id, patron, estilo, orden FROM estilos ORDER BY trim(patron) = '*', orden, id"
         ).fetchall()
         return [dict(r) for r in rows]
 
@@ -469,7 +475,8 @@ def agregar_estilo(patron, estilo, path=None):
     if estilo not in ESTILOS_VALIDOS:
         raise ValueError("estilo inválido")
     with conectar(path) as conn:
-        orden = conn.execute("SELECT COALESCE(MAX(orden), -1) AS o FROM estilos").fetchone()["o"] + 1
+        # Gana la primera que coincide: lo que agrega la persona va adelante de lo que viene de fábrica.
+        orden = conn.execute("SELECT COALESCE(MIN(orden), 1) AS o FROM estilos").fetchone()["o"] - 1
         conn.execute(
             "INSERT INTO estilos (patron, estilo, orden) VALUES (?, ?, ?)",
             (patron, estilo, orden),

@@ -1119,7 +1119,17 @@ dic = [{"dia": dia, "palabras": n, "app": "kitty", "fuente": fu} for dia, n, fu 
 e = es.calcular(dic, ["2026-01-10", "2026-01-02"], hoy=datetime.date(2026, 1, 10))
 prueba("estadísticas: hoy, semana, total (la edición no cuenta)", (150, 300, 600), (e["palabras_hoy"], e["palabras_semana"], e["palabras_total"]))
 prueba("estadísticas: racha de 3 días, órdenes de Lexa hoy y total", (3, 1, 2), (e["racha_dias"], e["ordenes_hoy"], e["ordenes_total"]))
-prueba("estadísticas: minutos ahorrados (40 vs 150 ppm)", 11, e["minutos_ahorrados"])
+prueba("estadísticas: sin duración medida no inventa minutos ahorrados", 0, e["minutos_ahorrados"])
+medido = es.calcular([{"dia": "2026-01-10", "palabras": 80, "app": "kitty", "fuente": "ia", "segundos": 30.0}], [], hoy=datetime.date(2026, 1, 10))
+prueba("estadísticas: minutos ahorrados con la duración real", 1, medido["minutos_ahorrados"])
+import time as _t
+os.environ["VOZ_DICTADO_DURACION"] = EST + ".dur"
+with open(EST + ".dur", "w") as f:
+    json.dump({"segundos": 4.2, "ts": _t.time()}, f)
+d.sumar_estadistica("siete ocho", path=EST, historial=HIST_EST)
+d.sumar_estadistica("nueve", path=EST, historial=HIST_EST)
+prueba("estadísticas: guarda cuánto duró el audio, una sola vez", [4.2, None],
+       [json.loads(l).get("segundos") for l in open(EST, encoding="utf-8")][-2:])
 prueba("estadísticas: % de dictados sin IA (sobre los que tienen fuente)", 33, e["sin_ia_pct"])
 prueba("estadísticas: racha cuenta hasta ayer si hoy todavía no", 3, es.racha({"2026-01-08", "2026-01-09", "2026-01-10"}, datetime.date(2026, 1, 11)))
 

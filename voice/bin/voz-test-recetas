@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+# Pruebas de las recetas (repetir una tarea del piloto sin IA): guardado, repetición web y de escritorio con compus de
+# mentira, frases de voz, voz-receta, y "voz-huella aprender --voz" sin micrófono. 0 USD, sin red, sin tocar la pantalla.
+# Con Playwright instalado suma una vuelta entera contra una página local (hecha con la IA de mentira y repetida sin IA).
+import contextlib
+import http.server
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+
+sys.dont_write_bytecode = True
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+TMP = tempfile.mkdtemp(prefix="voz-test-recetas.")
+os.environ.update(XDG_RUNTIME_DIR=TMP, VOZ_RECETAS_DIR=os.path.join(TMP, "recetas"), VOZ_PILOTO_DIR=os.path.join(TMP, "piloto"),
+                  VOZ_ESCRITORIO_DIR=os.path.join(TMP, "escritorio"), VOZ_RECETA_MUDO="1", VOZ_HUELLA_MUDO="1", VOZ_IA="0",
+                  VOZ_HUELLA_DIR=os.path.join(TMP, "huella"), VOZ_CONTEXTO=os.path.join(TMP, "ctx"),
+                  VOZ_AUTORIZACION_PENDIENTE=os.path.join(TMP, "aut"))
+for d in ("voz", "piloto", "escritorio"):
+    os.makedirs(os.path.join(TMP, d), exist_ok=True)
+import voz_clave  # noqa: E402
+import voz_escritorio as esc  # noqa: E402
+import voz_piloto as web  # noqa: E402
+import voz_recetas as rec  # noqa: E402
+
+ok = total = 0
+
+
+def prueba(nombre, esperado, obtenido):
+    global ok, total
+    total += 1
+    ok += esperado == obtenido
+    print(f"✅ {nombre}" if esperado == obtenido else f"❌ {nombre}\n     esperado:  {esperado!r}\n     obtenido:  {obtenido!r}")
+
+
+def escribir_tareas(tipo, *filas):
+    ruta = os.path.join(rec._carpeta(tipo), "tareas.jsonl")
+    os.makedirs(os.path.dirname(ruta), exist_ok=True)
+    with open(ruta, "w", encoding="utf-8") as f:
+        for fila in filas:
+            f.write(json.dumps(fila, ensure_ascii=False) + "\n")
+
+
+# ------------------------------------------------------------------ una tienda de mentira (cada visita con marcas distintas)
+class Tienda:
+    """Páginas: inicio (buscador y botón Enviar) → resultados (Precio: 35 dólares). Las marcas [ref=] cambian con `desfase`."""
+    B = {"tag": "button", "boton": True, "rol": "", "href": "", "campo": False, "form": "", "envia": False}
+    C = {"tag": "input", "tipo": "text", "campo": True, "form": "", "busqueda": False}
+
+    def __init__(self, desfase=0, sin_boton=False, no_cambia=False):
+        self.d, self.sin_boton, self.no_cambia = desfase, sin_boton, no_cambia
+        self.pagina, self.escrito, self.hechos, self.url = "inicio", "", [], "https://tienda.com/"
+
+    def r(self, n):
+        return f"e{n + self.d}"
+
+    def leer(self):
+        if self.pagina == "inicio":
+            lineas = [f'- textbox "Buscar productos" [ref={self.r(1)}]' + (f": {self.escrito}" if self.escrito else "")]
+            if not self.sin_boton:
+                lineas.append(f'- button "Ir" [ref={self.r(2)}] [cursor=pointer]')
+            lineas.append(f'- button "Enviar" [ref={self.r(3)}] [cursor=pointer]')
+            return {"url": self.url, "titulo": "Tienda", "texto": "\n".join(lineas)}
+        return {"url": self.url, "titulo": "Resultados", "texto": f'- heading "Mate imperial" [ref={self.r(4)}]\n- text: Precio: 35 dólares'}
+
+    def info(self, ref):
+        n = int(ref[1:]) - self.d
+        return {**self.C, "nombre": "Buscar productos", "busqueda": True} if n == 1 else {**self.B, "nombre": {2: "Ir", 3: "Enviar"}.get(n, "x")}
+
+    info_foco = lambda self: self.info(self.r(1))
+    novedades = lambda self: []
+    links = lambda self: set()
+    esperar = lambda self, s: None
+
+    def escribir(self, ref, texto):
+        self.escrito = texto
+        self.hechos.append(("escribir", texto))
+
+    def clic(self, ref):
+        n = int(ref[1:]) - self.d
+        self.hechos.append(("clic", {2: "Ir", 3: "Enviar"}.get(n, "x")))
+        if n == 2 and not self.no_cambia:
+            self.pagina = "resultados"
+
+    def tecla(self, t):
+        self.hechos.append(("tecla", t))
+        if t == "Enter":
+            self.pagina = "resultados"
+
+    def ir(self, url):
+        self.hechos.append(("ir", url))
+        self.url, self.pagina = url, "inicio"
+
+
+def hacer(pasos, **k):
+    """La tarea «normal» (con una IA de mentira que sabe qué hacer): devuelve el resultado, que trae los pasos para repetir."""
+    nav, it = Tienda(**k), iter(pasos)
+
+    def ia(m):
+        a = next(it)
+        for x in a:
+            if "marca" in x:
+                x["ref"] = next(l for l in m.splitlines() if x["marca"] in l and "[ref=" in l).split("[ref=")[1].split("]")[0]
+        return a, 0.001
+    return web.correr("buscá mate imperial", nav, ia, lambda *a: True, privados=True), nav
+
+
+ORIGINAL = [[{"tipo": "ir", "url": "https://tienda.com/"}],
+            [{"tipo": "escribir", "marca": "Buscar productos", "texto": "mate"}, {"tipo": "clic", "marca": 'button "Ir"'}],
+            [{"tipo": "listo", "texto": "Cuesta 35 dólares.", "evidencia": "Precio: 35 dólares"}]]
+r, nav = hacer(ORIGINAL)
+prueba("tarea original: sale bien y gasta algo", ("listo", True), (r["estado"], r["usd"] > 0))
+prueba("guarda cómo repetirla sin las marcas", True, all("ref" not in json.dumps(p) for p in r["pasos"]))
+prueba("guarda la prueba final", "Precio: 35 dólares", r.get("evidencia"))
+prueba("los pasos traen turno, elemento y texto", [("ir", None, None), ("escribir", "textbox buscar productos", "mate"), ("clic", "button ir", None)],
+       [(p["tipo"], p.get("linea"), p.get("texto")) for p in r["pasos"]])
+prueba("se pueden repetir", True, rec.se_puede_repetir("web", r["pasos"]))
+prueba("una tarea vieja (solo resumen) no se puede repetir", False,
+       rec.se_puede_repetir("web", [{"tipo": "clic", "sitio": "a.com", "que": "clic en «Ir»"}]))
+
+# ------------------------------------------------------------------ repetir en la web
+RECETA = {"tipo": "web", "nombre": "mate", "pedido": "buscá mate imperial", "pasos": r["pasos"], "evidencia": r["evidencia"], "inicio": r.get("inicio", "")}
+
+
+def repetir(receta=RECETA, si=True, **k):
+    nav, preguntas = Tienda(**k), []
+
+    def confirmar(p, d):
+        preguntas.append(p)
+        return si
+    res = web.correr(receta["pedido"], nav, web.repetidor(receta, "Listo, hice «mate»."), confirmar, privados=True)
+    return res, nav.hechos, preguntas
+
+
+res, hechos, _ = repetir(desfase=40)
+prueba("repetir con otras marcas: sale bien y hace lo mismo", ("listo", [h for h in nav.hechos]), (res["estado"], hechos))
+prueba("repetir cuesta 0 USD", 0.0, res["usd"])
+prueba("repetir dice lo de la receta", "Listo, hice «mate».", res["texto"])
+res, hechos, _ = repetir(sin_boton=True)
+prueba("si falta un botón: falla antes de tocar nada, para seguir con la IA", ("error", True, [("ir", "https://tienda.com/")]),
+       (res["estado"], res["texto"].startswith(web.ROTA), hechos))
+res, hechos, _ = repetir(no_cambia=True)
+prueba("si un clic no cambia nada: falla (no lo da por hecho)", ("error", True), (res["estado"], res["texto"].startswith(web.ROTA)))
+cambiada = {**RECETA, "evidencia": "Precio: 99 dólares"}
+res, hechos, _ = repetir(cambiada)
+prueba("si la prueba final no aparece: no dice que salió bien", ("error", True), (res["estado"], res["texto"].startswith(web.ROTA)))
+
+# Un paso peligroso vuelve a preguntar, aunque la tarea original lo haya hecho.
+ENVIAR = {"tipo": "web", "nombre": "e", "pedido": "mandá", "evidencia": "Tienda", "inicio": "",
+          "pasos": [{"tipo": "ir", "url": "https://tienda.com/", "t": 1}, {"tipo": "clic", "linea": 'button enviar', "n": 0, "t": 2}]}
+prueba("la receta con «Enviar» se puede repetir", True, rec.se_puede_repetir("web", ENVIAR["pasos"]))
+res, hechos, preguntas = repetir(ENVIAR, si=False)
+prueba("receta con «Enviar»: pregunta y sin tu Sí no toca", ("frenado", [("ir", "https://tienda.com/")], 1), (res["estado"], hechos, len(preguntas)))
+res, hechos, preguntas = repetir(ENVIAR, si=True)
+prueba("receta con «Enviar» y tu Sí: toca", True, ("clic", "Enviar") in hechos and len(preguntas) == 1)
+prueba("frenar con «pará» corta la receta", "frenado", web.correr("x", Tienda(), web.repetidor(RECETA), lambda *a: True, frenado=lambda: True, privados=True)["estado"])
+
+# Receta que arrancaba en la página donde ya estabas: vuelve a ir a esa página.
+SIN_IR = {**RECETA, "inicio": "https://tienda.com/", "pasos": [p for p in RECETA["pasos"] if p["tipo"] != "ir"]}
+res, hechos, _ = repetir(SIN_IR)
+prueba("sin «ir» al principio: va a la página de partida", ("listo", ("ir", "https://tienda.com/")), (res["estado"], hechos[0]))
+
+# ------------------------------------------------------------------ guardar, buscar y borrar
+escribir_tareas("web", {"fecha": "2026-12-18 10:00:00", "pedido": "buscá mate imperial", "estado": "listo", "texto": "x", "usd": 0.001,
+                        "pasos": r["pasos"], "evidencia": r["evidencia"], "inicio": r.get("inicio", ""), "en": "propio"})
+rc, msg = rec.desde_ultima("Mate Imperial")
+prueba("guardar la última tarea", (True, ""), (bool(rc), msg))
+prueba("se busca sin importar tildes ni mayúsculas", "Mate Imperial", (rec.buscar("mate  IMPERIAL") or {}).get("nombre"))
+prueba("el archivo es privado (0600)", "600", oct(os.stat(rec._archivo()).st_mode & 0o777)[2:])
+prueba("sirve el nombre", ["Mate Imperial"], rec.nombres())
+for nombre, bien in (("a", 0), ("eso", 0), ("mi voz", 0), ("uno dos tres cuatro cinco seis", 0), ("pedido de pizza", 1)):
+    prueba(f"nombre «{nombre}»: {'sirve' if bien else 'no sirve'}", bool(bien), not rec.nombre_valido(nombre))
+prueba("borrar", (True, None, False), (rec.borrar("mate imperial"), rec.buscar("mate imperial"), rec.borrar("mate imperial")))
+escribir_tareas("web", {"fecha": "2026-12-18 10:05:00", "pedido": "x", "estado": "tope", "pasos": r["pasos"]})
+prueba("la última tarea salió mal: no se guarda", (None, "La última tarea no salió bien, así que no la guardo."), rec.desde_ultima("algo"))
+escribir_tareas("web", {"fecha": "2026-12-18 10:05:00", "pedido": "x", "estado": "listo", "pasos": [{"tipo": "clic", "que": "viejo"}]})
+prueba("tarea vieja sin datos: lo dice", True, "no guardó sus pasos" in rec.desde_ultima("algo")[1])
+escribir_tareas("web")
+escribir_tareas("escritorio")
+prueba("sin tareas: lo dice", "Todavía no hice ninguna tarea para guardar.", rec.desde_ultima("algo")[1])
+escribir_tareas("web", {"fecha": "2026-12-18 09:00:00", "pedido": "web", "estado": "listo", "pasos": r["pasos"]})
+escribir_tareas("escritorio", {"fecha": "2026-12-18 11:00:00", "pedido": "pc", "estado": "listo",
+                               "pasos": [{"tipo": "abrir", "texto": "Kate", "t": 1}, {"tipo": "escribir", "texto": "hola", "t": 2}]})
+prueba("elige la tarea más nueva entre web y escritorio", "escritorio", rec.ultima_tarea()[0])
+
+# ------------------------------------------------------------------ escritorio, con una compu de mentira
+class Falsa:
+    def __init__(self, clase="org.kde.kate", ancho=1920, cambia=True):
+        self.hechos, self.cambia = [], cambia
+        self.vista = {"imagen": b"", "ancho": ancho, "alto": 1200, "clase": clase, "titulo": "Prueba", "mensajes": False, "ventanas": "- Kate"}
+
+    ver = lambda self: dict(self.vista)
+    persona = lambda self: ""
+    esperar = lambda self, s: None
+    en_ventana = lambda self, caja, vista: True
+    comprobar = lambda self, evidencia, vista: True
+
+    @contextlib.contextmanager
+    def pausa(self):
+        yield
+
+    def _h(self, *que):
+        self.hechos.append(que)
+        return ""
+
+    abrir = lambda self, n: self._h("abrir", n)
+    ventana = lambda self, n: self._h("ventana", n)
+    escribir = lambda self, t, vista: (self._h("escribir", t), self.cambia)
+    tecla = lambda self, t, vista: (self._h("tecla", t), self.cambia)
+
+    def clic(self, caja, vista, doble, preguntar):
+        if preguntar:
+            preguntar()
+        return self._h("clic", tuple(caja)), self.cambia
+
+
+def tarea_pc(pasos, pc=None):
+    pc, it = pc or Falsa(), iter(pasos)
+    return esc.correr("escribí hola en Kate y guardalo", pc, lambda m, i, f: (next(it, [{"tipo": "esperar"}]), 0.001), lambda *a: True), pc
+
+
+GUARDAR = {"tipo": "tecla", "tecla": "guardar"}
+PC_ORIG = [[{"tipo": "abrir", "texto": "Kate"}], [{"tipo": "clic", "caja": [100, 100, 200, 130], "etiqueta": "Editor"}, {"tipo": "escribir", "texto": "hola"}],
+           [GUARDAR], [{"tipo": "listo", "texto": "Listo.", "evidencia": "hola"}]]
+rp, pc0 = tarea_pc(PC_ORIG)
+prueba("escritorio: tarea original", "listo", rp["estado"])
+prueba("escritorio: guarda lo necesario y la prueba", (True, "hola"), (rec.se_puede_repetir("escritorio", rp["pasos"]), rp.get("evidencia")))
+RPC = {"tipo": "escritorio", "nombre": "hola kate", "pedido": "escribí hola en Kate y guardalo", "pasos": rp["pasos"], "evidencia": rp["evidencia"]}
+
+
+def repetir_pc(receta=RPC, pc=None):
+    pc = pc or Falsa()
+    r = esc.correr(receta["pedido"], pc, esc.repetidor(receta, "Listo, hice «hola kate»."), lambda *a: True)
+    return r, pc.hechos
+
+
+r_, h_ = repetir_pc()
+prueba("escritorio: repetir hace lo mismo sin IA", ("listo", pc0.hechos, 0.0), (r_["estado"], h_, r_["usd"]))
+r_, h_ = repetir_pc(pc=Falsa(clase="firefox"))
+prueba("escritorio: si la app en foco no es la de antes, no clickea", ("error", True, [("abrir", "Kate")]), (r_["estado"], r_["texto"].startswith(esc.ROTA), h_))
+r_, h_ = repetir_pc(pc=Falsa(ancho=1366))
+prueba("escritorio: si la pantalla cambió de tamaño, no clickea", ("error", True), (r_["estado"], r_["texto"].startswith(esc.ROTA)))
+r_, h_ = repetir_pc(pc=Falsa(cambia=False))
+prueba("escritorio: si un paso no cambia nada, para", ("error", True), (r_["estado"], r_["texto"].startswith(esc.ROTA)))
+SIN_PRUEBA = {**RPC, "evidencia": "lo que sea"}
+no_prueba = Falsa()
+no_prueba.comprobar = lambda e, v: False
+r_ = esc.correr("x", no_prueba, esc.repetidor(SIN_PRUEBA), lambda *a: True)
+prueba("escritorio: si la prueba no se ve, no dice que salió bien", ("error", True), (r_["estado"], r_["texto"].startswith(esc.ROTA)))
+peligro = {**RPC, "pasos": [{"tipo": "clic", "caja": [1, 1, 50, 30], "etiqueta": "Enviar", "pantalla": [1920, 1200], "app": "org.kde.kate", "t": 1}]}
+pregunto = []
+esc.correr("x", Falsa(), esc.repetidor(peligro), lambda p, d: pregunto.append(p) or False)
+prueba("escritorio: clic en «Enviar» vuelve a preguntar", ["¿Toco «Enviar»?"], pregunto)
+
+# ------------------------------------------------------------------ frases
+rec.guardar("pedido de pizza", RECETA)
+rec.guardar("Mis Mails", {**RPC})
+CO = os.path.join(BIN, "..", "config", "comandos.txt.ejemplo")
+if not os.path.exists(CO):
+    CO = os.path.expanduser("~/.config/voz/comandos.txt")
+
+
+def dicho(frase):
+    _, _, st, res, _ = voz_clave._procesar(frase, CO, os.devnull, usar_ia=False)
+    return res[0][1] if st == "MATCH" and res else ""
+
+
+def nombre_de(cmd):
+    return voz_clave.base64.urlsafe_b64decode(cmd.split("b64:")[1]).decode() if "b64:" in cmd else cmd
+
+
+for frase in ("Lexa, aprendé mi voz", "Lexa, aprendé mi voz.", "Lexa, aprendete mi voz", "Lexa, enseñarte mi voz", "Lexa, reconoceme",
+              "Lexa, quiero que aprendas mi voz", "Lexa, ¿podés aprender mi voz?", "Lexa, conocé mi voz", "Lexa, aprendé mi voz por favor",
+              "aprendé mi voz", "Lexa, learn my voice"):
+    prueba(f"«{frase}» lanza la huella sin terminal", "setsid -f voz-huella aprender --voz", dicho(frase))
+for frase in ("Lexa, guardá eso como pedido de pizza", "Lexa, aprendé esto como pedido de pizza", "Lexa, guardá esta tarea con el nombre pedido de pizza", "Lexa, aprendé eso como pedido de pizza."):
+    prueba(f"«{frase}» guarda la receta", ("guardar", "pedido de pizza"), (dicho(frase).split()[3], nombre_de(dicho(frase))))
+prueba("el nombre conserva las mayúsculas", "Mis Mails", nombre_de(dicho("Lexa, aprendé esto como Mis Mails")))
+for frase in ("Lexa, pedido de pizza", "Lexa, hacé pedido de pizza", "Lexa, hacé la receta pedido de pizza", "Lexa, hacé Pedido de Pizza.",
+              "Lexa, ejecutá pedido de pizza", "hacé pedido de pizza"):
+    prueba(f"«{frase}» repite la receta", ("hacer", "pedido de pizza"), (dicho(frase).split()[3], nombre_de(dicho(frase))))
+prueba("sin Lexa y sin verbo: el nombre solo no dispara nada", "", dicho("pedido de pizza"))
+for frase in ("Lexa, olvidá la receta pedido de pizza", "Lexa, borrá la receta pedido de pizza", "Lexa, olvidate de la receta pedido de pizza"):
+    prueba(f"«{frase}» la borra", ("olvidar", "pedido de pizza"), (dicho(frase).split()[3], nombre_de(dicho(frase))))
+for frase in ("Lexa, hacé la cena", "Lexa, pedido de pasta", "Lexa, abrí spotify", "Lexa, guardá el archivo", "Lexa, olvidá la frase hola"):
+    prueba(f"«{frase}» no es una receta", False, "voz-receta" in dicho(frase))
+os.remove(rec._archivo())
+prueba("sin recetas guardadas: «Lexa, pedido de pizza» no es una receta", False, "voz-receta" in dicho("Lexa, pedido de pizza"))
+prueba("«aprendé esto como X» se enruta aunque no haya recetas", True, "voz-receta guardar" in dicho("Lexa, aprendé esto como cualquiera"))
+
+# ------------------------------------------------------------------ voz-receta
+def cli(*a):
+    r = subprocess.run([sys.executable, os.path.join(BIN, "voz-receta"), *a], capture_output=True, text=True, env=os.environ, timeout=60)
+    return r.returncode, r.stdout.strip()
+
+
+escribir_tareas("web", {"fecha": "2026-12-18 12:00:00", "pedido": "buscá mate imperial", "estado": "listo", "texto": "x", "usd": 0.001,
+                        "pasos": r["pasos"], "evidencia": r["evidencia"], "en": "propio"})
+escribir_tareas("escritorio")
+prueba("voz-receta guardar: lo dice corto", (0, "Listo, guardé «Precio Chico». Decime «Lexa, Precio Chico» y la repito."), cli("guardar", "Precio Chico"))
+prueba("voz-receta guardar de nuevo: avisa que reemplaza", (0, "Listo, guardé «Precio Chico» y reemplacé la anterior."), cli("guardar", "Precio Chico"))
+prueba("voz-receta lista", (0, "Precio Chico"), cli("lista"))
+prueba("voz-receta guardar con nombre de una orden: no", True, cli("guardar", "pausa")[0] == 1)
+prueba("voz-receta guardar sin nombre servible: no", (1, "Ese nombre no sirve, elegí otro."), cli("guardar", "eso"))
+prueba("voz-receta olvidar", (0, "Listo, borré la receta «Precio Chico»."), cli("olvidar", "Precio Chico"))
+prueba("voz-receta olvidar una que no existe", (0, "No tengo ninguna receta «Precio Chico»."), cli("olvidar", "Precio Chico"))
+prueba("voz-receta hacer una que no existe", (1, "No tengo ninguna receta «Precio Chico»."), cli("hacer", "Precio Chico"))
+prueba("voz-receta acepta el nombre en b64", (0, "Listo, guardé «Precio Rico». Decime «Lexa, Precio Rico» y la repito."),
+       cli("guardar", "b64:" + voz_clave.codificar("Precio Rico")))
+
+# ------------------------------------------------------------------ voz-huella aprender --voz (sin micrófono ni modelo)
+def cargar(nombre):
+    c = SourceFileLoader(nombre.replace("-", "_"), os.path.join(BIN, nombre))
+    m = module_from_spec(spec_from_loader(c.name, c))
+    c.exec_module(m)
+    return m
+
+
+hu = cargar("voz-huella")
+import types  # noqa: E402
+for falso in ("numpy", "onnxruntime"):   # que main() no reabra el programa con el entorno de la burbuja (usaría el micrófono de verdad)
+    sys.modules.setdefault(falso, types.ModuleType(falso))
+llamadas = []
+hu.con_pausa = lambda f: (llamadas.append("pausa"), f())[1]
+hu.huella.modelo_ok = lambda: True
+hu.huella.segundos_de_voz = lambda c: 0.0
+hu.grabar = lambda: b""      # nadie habla: «te escuché muy poco» cinco veces
+sys.argv = ["voz-huella", "aprender", "--voz"]
+sal = io.StringIO()
+with contextlib.redirect_stdout(sal):
+    cod = hu.main()
+txt = sal.getvalue()
+prueba("«aprender --voz» corre con el micrófono suelto (pausa)", ["pausa"], llamadas)
+prueba("«aprender --voz» dice la primera frase", True, "Decí: Lexa, abrí Spotify y poné algo tranquilo." in txt)
+prueba("«aprender --voz» no usa el modo de terminal", False, "Leé cada frase" in txt)
+prueba("sin voz de nadie: termina sin guardar y lo dice", (1, True, False), (cod, "No guardé nada" in txt, os.path.exists(hu.huella.DUENO)))
+sys.argv = ["voz-huella", "aprender"]
+sal = io.StringIO()
+with contextlib.redirect_stdout(sal):
+    hu.main()
+prueba("«aprender» a secas sigue siendo el de terminal", True, "Leé cada frase" in sal.getvalue())
+sys.argv = ["voz-huella", "probar", "--voz"]
+with contextlib.redirect_stderr(io.StringIO()):
+    prueba("--voz solo vale con aprender", 2, hu.main())
+
+# ------------------------------------------------------------------ vuelta entera con un navegador oculto (si hay Playwright)
+PAGINA = """<!doctype html><title>Tienda de prueba</title>
+<form role=search action=/buscar><input name=q aria-label="Buscar productos"><button>Buscar</button></form>
+<form method=post action=/enviar><label>Mensaje <textarea name=m></textarea></label><button>Enviar</button></form>"""
+posts = []
+
+
+class Sitio(http.server.BaseHTTPRequestHandler):
+    def responder(self, html):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(html.encode())
+
+    def do_GET(self):
+        self.responder("<title>Resultados</title><h1>Mate imperial</h1><p>Precio: 35 dólares</p>" if self.path.startswith("/buscar") else PAGINA)
+
+    def do_POST(self):
+        posts.append(self.rfile.read(int(self.headers["Content-Length"])))
+        self.responder("<title>Ok</title><p>Mensaje enviado</p>")
+
+    log_message = lambda *a: None
+
+
+VENV = os.environ.get("VOZ_PILOTO_VENV") or os.path.expanduser("~/.local/share/lexa-piloto/venv")
+if not os.path.exists(os.path.join(VENV, "bin", "python")):
+    print("⚠️  sin Playwright: faltan las pruebas con navegador (voz-piloto instalar)")
+else:
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Sitio)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    URL = f"http://127.0.0.1:{srv.server_port}/"
+
+    def piloto(args, turnos, d, confirma="no"):
+        guion = os.path.join(d, "guion.json")
+        with open(guion, "w", encoding="utf-8") as f:
+            json.dump(turnos, f)
+        r = subprocess.run([sys.executable, os.path.join(BIN, "voz-piloto"), *args], capture_output=True, text=True, timeout=120,
+                           env={**os.environ, "VOZ_PILOTO_PRUEBA": "1", "VOZ_PILOTO_DIR": d, "XDG_RUNTIME_DIR": d, "VOZ_PILOTO_GUION": guion,
+                                "VOZ_PILOTO_CONFIRMA": confirma, "VOZ_PILOTO_VENV": VENV, "VOZ_RECETAS_DIR": os.path.join(d, "recetas")})
+        with open(os.path.join(d, "tareas.jsonl"), encoding="utf-8") as f:
+            return json.loads(f.readlines()[-1]), r.stdout + r.stderr
+
+    d = tempfile.mkdtemp(dir=TMP)
+    buscar = [[{"tipo": "ir", "url": URL}],
+              [{"tipo": "escribir", "marca": "Buscar productos", "texto": "mate", "enter": True}],
+              [{"tipo": "listo", "texto": "35 dólares.", "evidencia": "Precio: 35 dólares"}]]
+    t, _ = piloto(["web", "buscá mate"], buscar, d)
+    prueba("navegador: la tarea sale con IA de mentira", ("listo", True), (t["estado"], rec.se_puede_repetir("web", t["pasos"])))
+    # Esta vez la IA de mentira no tiene nada que decir: si la receta no alcanzara, no habría cómo seguir.
+    os.environ["VOZ_RECETAS_DIR"] = os.path.join(d, "recetas")
+    ok_, _ = rec.guardar("mate", {"tipo": "web", "pedido": t["pedido"], "pasos": t["pasos"], "evidencia": t.get("evidencia", ""),
+                                  "inicio": t.get("inicio", ""), "en": t.get("en", "")})
+    t2, salida = piloto(["receta", "mate"], [], d)
+    prueba("navegador: la receta repite la tarea sin IA (0 USD)", ("listo", 0.0, 2), (t2["estado"], t2["usd"], len(t2["pasos"])))
+    prueba("navegador: lo que dice incluye la prueba", True, "Precio: 35 dólares" in t2["texto"] and "mate" in t2["texto"])
+    # Si la página cambió y un paso no sale, sigue con la IA (acá, la de mentira lo termina).
+    rota = json.loads(json.dumps(t["pasos"]))
+    for p in rota:
+        if p["tipo"] == "escribir":
+            p["linea"] = "textbox otra cosa"
+    rec.guardar("rota", {"tipo": "web", "pedido": t["pedido"], "pasos": rota, "evidencia": t.get("evidencia", ""), "inicio": t.get("inicio", "")})
+    t3, salida = piloto(["receta", "rota"], buscar, d)
+    prueba("navegador: si un paso no sale, sigue con la IA", ("listo", True), (t3["estado"], t3.get("receta_rota")))
+    t4, _ = piloto(["receta", "nadie"], [], d)
+    prueba("navegador: receta que no existe: no hace nada", t3["fecha"], t4["fecha"])
+
+print(f"\nrecetas {ok}/{total} OK")
+sys.exit(0 if ok == total else 1)

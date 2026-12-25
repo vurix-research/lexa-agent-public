@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+# Pruebas de voz-semana (qué se resolvió con IA y qué se repite) y voz-palabras (vocabulario solo). Todo en una carpeta temporal.
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+from importlib.machinery import SourceFileLoader
+
+AQUI = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, AQUI)
+T = tempfile.mkdtemp(prefix="voz-test-semana.")
+R = lambda *p: os.path.join(T, *p)  # noqa: E731
+os.environ.update({"HOME": T, "VOZ_SEMANA_LOG": R("log.txt"), "VOZ_SEMANA_WEB": R("w"), "VOZ_SEMANA_ESCRITORIO": R("e"),
+                   "VOZ_SEMANA_NOTA": R("nota.md"), "VOZ_VOCABULARIO": R("vocabulario.txt"), "VOZ_PALABRAS_LOG": R("log.txt"),
+                   "VOZ_PALABRAS_DICTADOS": R("dictados.jsonl"), "VOZ_PALABRAS_ESTADO": R("estado.json"),
+                   "VOZ_PALABRAS_APPS": R("apps"), "VOZ_PALABRAS_NOTAS": R("notas"), "VOZ_PALABRAS_PROYECTOS": R("proyectos")})
+ok = total = 0
+
+
+def prueba(nombre, esperado, obtenido):
+    global ok, total
+    total += 1
+    ok += esperado == obtenido
+    print(f"✅ {nombre}" if esperado == obtenido else f"❌ {nombre}\n     esperado:  {esperado!r}\n     obtenido:  {obtenido!r}")
+
+
+def cargar(nombre):
+    c = SourceFileLoader(nombre.replace("-", "_"), os.path.join(AQUI, nombre))
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader(c.name, c))
+    c.exec_module(m)
+    return m
+
+
+def escribir(ruta, texto):
+    os.makedirs(os.path.dirname(ruta), exist_ok=True)
+    with open(ruta, "w", encoding="utf-8") as f:
+        f.write(texto)
+
+
+import datetime  # noqa: E402
+hoy = datetime.datetime.now()
+d = lambda dias: (hoy - datetime.timedelta(days=dias)).strftime("%Y-%m-%d")  # noqa: E731
+escribir(R("log.txt"), "\n".join([
+    f"{d(3)} 10:00:00 | mandame al workspace 2 | OK-CHARLA (ia): andá al workspace 2",
+    f"{d(2)} 10:00:00 | mandame al workspace 4 | OK-CHARLA (ia): andá al workspace 4",
+    f"{d(2)} 11:00:00 | poneme todo listo | OK-CHARLA (ia): abrir chrome",
+    f"{d(2)} 11:00:02 | poneme todo listo | OK-CHARLA (ia): abrir spotify",
+    f"{d(1)} 10:00:00 | abrí YouTube | OK-CHARLA: abrir youtube",
+    f"{d(1)} 12:00:00 | abrí YouTube | OK: abrir youtube",
+    f"{d(1)} 14:00:00 | abrí YouTube | OK: abrir youtube",
+    f"{d(1)} 15:00:00 | leeme el mail de Juan | OK-CHARLA (ia): leer mail"]) + "\n")
+s = cargar("voz-semana")
+r = s.analizar(hoy)
+prueba("la charla con IA cuenta como IA", {"ia": 3, "local": 3}, r["tipos"])
+prueba("agrupa el mismo pedido con otro número", [("mandame al workspace 4", 2)], [(x["frase"], x["veces"]) for x in r["por_ia"]])
+prueba("un pedido partido en órdenes es uno solo", "abrir chrome · abrir spotify",
+       next(o["detalle"] for o in s.ordenes("2000") if o["frase"] == "poneme todo listo"))
+prueba("lo que más pedís", [{"frase": "abri youtube", "veces": 3, "ia": 0}], r["pedidas"])
+prueba("los mails no salen", False, "Juan" in s.nota(r))
+
+escribir(R("vocabulario.txt"), "Vercel\n")
+escribir(R("apps", "x.desktop"), "[Desktop Entry]\nName=Inkscape\n")
+escribir(R("notas", "Zapatilla.md"), "")
+escribir(R("notas", "Memoria.md"), "")
+os.makedirs(R("proyectos", "paddock-nuevo", ".git"))
+frases = [(d(3), "Abrime el Inkscape y mirá la memoria"), (d(2), "Quiero Inkscape y Slexia"), (d(1), "Cerrá Inkscape, Slexia y la memoria"),
+          (d(1), "Dale, Slexia y la memoria"), (d(1), "Va a Zapatilla y Zapatilla y Zapatilla"),
+          (d(2), "Seguí con Padock Nuevo"), (d(1), "Abrí Paddock Nuevo"), (d(1), "Subí Paddock Nuevo")]
+escribir(R("dictados.jsonl"), "".join(json.dumps({"fecha": f"{a} 10:00:00", "texto": b}) + "\n" for a, b in frases))
+p = cargar("voz-palabras")
+n = [x[0] for x in p.nuevas()]
+prueba("aprende la app que decís seguido", True, "Inkscape" in n)
+prueba("no aprende un error de transcripción", False, "Slexia" in n)
+prueba("no aprende una palabra común", False, "Memoria" in n)
+prueba("un solo día no alcanza", False, "Zapatilla" in n)
+prueba("proyecto de dos palabras", True, "Paddock Nuevo" in n)
+p.guardar(n)
+with open(R("vocabulario.txt"), encoding="utf-8") as f:
+    t = f.read()
+prueba("guarda sin tocar lo que había", (True, True), (t.startswith("Vercel\n"), "\nInkscape\n" in t))
+p.voc._cache["mtime"] = None
+prueba("no repite", [], p.nuevas())
+escribir(R("vocabulario.txt"), "Vercel\n")
+p.voc._cache["mtime"] = None
+prueba("si la borrás, no vuelve", [], p.nuevas())
+print(f"\nsemana {ok}/{total} OK")
+sys.exit(ok != total)

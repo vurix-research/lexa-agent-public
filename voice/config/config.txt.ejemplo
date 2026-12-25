@@ -16,10 +16,10 @@ VOZ_ERRORES=0
 # Gasto de IA: precios en service/lexa_bot/precios.json; uso en
 # ~/.local/share/lexa-bot/uso.jsonl (LEXA_BOT_DATA). Proveedor y key: LEXA_IA_PROVEEDOR / LEXA_IA_KEY en ~/.config/voz/.env.
 
-# Modo charla (voz-charla): cuántos mensajes recuerda (6 = 3 idas y vueltas) y a los cuántos minutos sin hablar
+# Modo charla (voz-charla): cuántos mensajes recuerda (20 = 10 idas y vueltas) y a los cuántos minutos sin hablar
 # se olvida de la charla
-CHARLA_TURNOS=6
-CHARLA_MINUTOS=10
+CHARLA_TURNOS=20
+CHARLA_MINUTOS=30
 # Charla con búsqueda web Anthropic (web_search_20250305): 1 = sí (default), 0 = off
 CHARLA_INTERNET=1
 

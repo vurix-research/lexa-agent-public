@@ -106,7 +106,7 @@ def test_css_campos_y_sin_gtk_switch():
     assert "_caja_texto" in src
     from flow_lexa import textos as tx
     assert tx.GUARDAR_SEG == "Guardar"
-    assert "_ctrl_unidad" in src or "tx.GUARDAR_SEG" in src or "Guardar segundos" in src
+    assert "_segmento_num" in src or "tx.GUARDAR_SEG" in src or "Guardar segundos" in src
     assert "boton-principal" in src
     assert f"min-height: {css.px(40)}px" in css.CSS
     assert "drawingarea.interruptor" in css.CSS

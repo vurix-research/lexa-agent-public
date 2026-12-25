@@ -10,7 +10,7 @@ The window you open from your app menu (**Lexa Agent**). It is a Python package,
 |---|---|
 | Home | Today's briefing: agenda, tasks, a spending line, dictation streak and word counts |
 | Agenda | Tasks and calendar. A dated task can also be a calendar event |
-| Recordings | Record your mic and the system audio, read the transcript, summarize it, export it |
+| Conversations | Record your mic and the system audio, read the transcript, summarize it, export it |
 | Dictation | History, dictionary, text shortcuts and styles |
 | Lexa | Voice assistant status, talk mode, commands, AI spending, shortcut list |
 | Settings | System status, API keys, calendar, privacy, trash |

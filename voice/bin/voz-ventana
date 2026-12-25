@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+# Ventanas por voz en Hyprland, sin IA (0 USD). Q es el nombre dicho, en base64 (b64:...) o en texto; "-" es la ventana
+# en la que estás. Después de cada orden comprueba con Hyprland que pasó de verdad; si no pasó, lo dice y sale con 1,
+# así "andá a Kate y escribí hola" no escribe en otra ventana.
+#   voz-ventana enfocar Q              va a esa ventana
+#   voz-ventana mover Q N [quieto]     la manda al workspace N (1 a 10) y te lleva con ella; "quieto": vos te quedás
+#   voz-ventana lado Q izquierda|derecha|arriba|abajo
+#   voz-ventana traer Q                la trae al workspace donde estás
+#   voz-ventana completa|maximizar|normal|flotar|fijar Q    (normal sale de completa o maximizada; fijar deja de flotar)
+#   voz-ventana cerrar Q               le pide que se cierre (voz_clave.ACCIONES_SENSIBLES pregunta antes)
+#   voz-ventana cerrar-otras           cierra lo demás de este workspace (nunca terminales ni lo que tenga algo sin guardar)
+#   voz-ventana anterior               vuelve a la ventana que usabas antes (como Alt+Tab una vez)
+#   voz-ventana quien Q                imprime "nombre<TAB>sin-guardar|-" (para la pregunta antes de cerrar)
+#   voz-ventana lista
+# Pruebas: VOZ_VENTANA_PRUEBA=1 no habla ni muestra carteles.
+import base64
+import os
+import re
+import subprocess
+import sys
+import time
+from urllib.parse import unquote_plus
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+import voz_path  # noqa: F401,E402
+import voz_apps  # noqa: E402
+import voz_ventanas as vv  # noqa: E402
+
+LADOS = {"izquierda": "l", "derecha": "r", "arriba": "u", "abajo": "d"}
+ESPERA = 1.5
+PRUEBA = os.environ.get("VOZ_VENTANA_PRUEBA") == "1"
+
+
+def decir(msg):
+    print(msg)
+    if PRUEBA:
+        return
+    import voz_aviso
+    voz_aviso.aviso("Lexa", msg, id="lexa")
+    subprocess.Popen([os.path.join(BIN, "voz-hablar"), msg], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def despachar(orden, address, args=""):
+    """hl.dsp.<orden> sobre una ventana exacta. La dirección viene de Hyprland y se revisa igual: va adentro de código Lua."""
+    if not re.fullmatch(r"0x[0-9a-f]+", address):
+        return False
+    r = subprocess.run(["hyprctl", "dispatch", f'hl.dsp.{orden}({{ window = "address:{address}"{args} }})'],
+                       capture_output=True, text=True, timeout=3)
+    return r.returncode == 0
+
+
+def ventana(address):
+    return next((c for c in vv.clientes() if c["address"] == address), None)
+
+
+def comprobar(ok):
+    fin = time.monotonic() + ESPERA
+    while True:
+        if ok():
+            return True
+        if time.monotonic() > fin:
+            return False
+        time.sleep(0.04)
+
+
+def activa():
+    return (vv.hypr("activewindow") or {}).get("address")
+
+
+def ws(c):
+    return ((c or {}).get("workspace") or {}).get("id")
+
+
+def enfocar(c):
+    despachar("focus", c["address"])
+    return comprobar(lambda: activa() == c["address"])
+
+
+def sostener(c):
+    for _ in range(10):
+        time.sleep(0.05)
+        if activa() != c["address"]:
+            enfocar(c)
+
+
+def main(a):
+    if a == ["anterior"]:
+        apps = voz_apps.indice()
+        actual = activa()
+        otras = sorted((c for c in vv.clientes() if c["address"] != actual and not vv.es_lexa(c)),
+                       key=lambda c: c.get("focusHistoryID", 99))
+        if not otras:
+            decir("No hay otra ventana.")
+            return 1
+        if enfocar(otras[0]):
+            return 0
+        decir(f"No pude ir a {vv.nombre(otras[0], apps)}.")
+        return 1
+    if a == ["cerrar-otras"]:
+        return cerrar_otras()
+    if a == ["lista"]:
+        apps = voz_apps.indice()
+        for c in vv.clientes():
+            print(f"{c['workspace']['name']:>3}  {vv.nombre(c, apps)}")
+        return 0
+    cmd = a[0] if a else ""
+    if a[:1] == ["cerrar-todas"] and len(a) == 2:
+        return cerrar_todas(a[1])
+    if cmd not in ("enfocar", "mover", "lado", "traer", "completa", "maximizar", "normal", "flotar", "fijar", "cerrar", "quien") \
+            or len(a) != (3 if cmd in ("mover", "lado") else 2) and not (cmd == "mover" and a[3:] == ["quieto"]):
+        print("uso: voz-ventana enfocar Q | mover Q N [quieto] | lado Q izquierda|derecha|arriba|abajo | traer Q | "
+              "completa|maximizar|normal|flotar|fijar|cerrar Q | quien Q | anterior | lista", file=sys.stderr)
+        return 2
+    q = base64.urlsafe_b64decode(a[1][4:].encode("ascii")).decode("utf-8") if a[1].startswith("b64:") else unquote_plus(a[1])
+    if cmd in ("cerrar", "quien"):
+        q = vv.alias_cerrar(q)
+    if cmd == "lado" and a[2] not in LADOS or cmd == "mover" and not re.fullmatch(r"10|[1-9]", a[2]):
+        print("voz-ventana: ese lugar no existe", file=sys.stderr)
+        return 2
+    todas = vv.clientes()
+    if not todas:
+        decir("No veo ninguna ventana abierta.")
+        return 1
+    apps = voz_apps.indice()
+    actual = activa()
+    if q == "-":
+        # Si le hablaste desde la ventana de Lexa, "esta ventana" es la que usabas antes.
+        c = next((c for c in todas if c["address"] == actual and not vv.es_lexa(c)), None) \
+            or next((c for c in todas if not vv.es_lexa(c)), todas[0])
+    else:
+        try:
+            c = vv.elegir(q, todas, apps, activa=actual if cmd == "enfocar" else None,
+                          minimo=80 if cmd in ("cerrar", "quien") else vv.PARECIDO)
+        except vv.Dudoso as e:
+            if cmd == "quien":
+                return 1
+            decir(f"Hay más de una: {e}. Decime cuál.")
+            return 1
+        if not c:
+            if cmd != "quien":
+                decir(f"No veo una ventana de {q}.")
+            return 1
+    d, quien = c["address"], vv.nombre(c, apps)
+    if cmd == "quien":
+        print(f"{quien}\t{'sin-guardar' if vv.sin_guardar(c) else '-'}")
+        return 0
+    if cmd == "enfocar":
+        hecho = enfocar(c)
+        falla = f"No pude ir a {quien}."
+    elif cmd == "mover":
+        n = int(a[2])
+        hecho = ws(c) == n or despachar("window.move", d, f", workspace = {n}, follow = false") and comprobar(lambda: ws(ventana(d)) == n)
+        # La persona va con la ventana: "mandá Chrome al 2" y después "entrá a Netflix" tiene que pasar en el 2
+        # (caso real 2026-12-20: se quedaba en el 1 y Netflix abría otro Chrome ahí). LEXA_MOVER_QUEDARSE=1 lo apaga.
+        if hecho and a[3:] != ["quieto"] and os.environ.get("LEXA_MOVER_QUEDARSE") != "1":
+            enfocar(ventana(d) or c)
+        falla = f"No pude mover {quien} al workspace {n}."
+    elif cmd == "traer":
+        aca = ws({"workspace": vv.hypr("activeworkspace") or {}})
+        hecho = isinstance(aca, int) and (ws(c) == aca or despachar("window.move", d, f", workspace = {aca}, follow = false")
+                                          and comprobar(lambda: ws(ventana(d)) == aca)) and enfocar(c)
+        falla = f"No pude traer {quien}."
+    elif cmd == "lado":
+        lugar = lambda: [(ventana(d) or {}).get(k) for k in ("at", "workspace", "monitor")]
+        antes = lugar()
+        hecho = despachar("window.move", d, f', direction = "{LADOS[a[2]]}"') and comprobar(lambda: lugar() != antes)
+        falla = f"{quien} ya está de ese lado o no hay lugar."
+    elif cmd == "cerrar":
+        hecho = despachar("window.close", d) and comprobar(lambda: ventana(d) is None)
+        falla = f"{quien} no se cerró: fijate si te pregunta algo."
+    elif cmd in ("completa", "maximizar", "normal"):
+        quiere = {"completa": 2, "maximizar": 1, "normal": 0}[cmd]
+        modo = "maximized" if quiere == 1 or not quiere and c.get("fullscreen") == 1 else "fullscreen"
+        hecho = c.get("fullscreen", 0) == quiere or (
+            despachar("window.fullscreen", d, f', mode = "{modo}", action = "{"set" if quiere else "unset"}"')
+            and comprobar(lambda: (ventana(d) or {}).get("fullscreen") == quiere))
+        falla = f"No pude cambiar el tamaño de {quien}."
+    else:
+        flota = cmd == "flotar"
+        hecho = c.get("floating") is flota or (despachar("window.float", d, f', action = "{"set" if flota else "unset"}"')
+                                               and comprobar(lambda: (ventana(d) or {}).get("floating") is flota))
+        falla = f"No pude cambiar {quien}."
+    if not hecho:
+        decir(falla)
+        return 1
+    if cmd in ("completa", "maximizar", "normal", "flotar", "fijar"):
+        # Un momento después del cambio, Hyprland le da el foco a lo que esté abajo del mouse (o a nada). Queda en la
+        # ventana que agrandaste; con el resto, en la que estabas.
+        otra = None if cmd in ("completa", "maximizar") else next((x for x in todas if x["address"] == actual), None)
+        sostener(otra or c)
+    return 0
+
+
+def cerrar_otras():
+    """Cierra lo demás que hay en este workspace. Nunca terminales, Lexa ni ventanas con algo sin guardar."""
+    aca = ventana(activa() or "")
+    if not aca:
+        decir("No sé qué ventana es esta.")
+        return 1
+    otras = [c for c in vv.clientes() if c["address"] != aca["address"] and ws(c) == ws(aca) and not vv.es_lexa(c)]
+    quedan = [c for c in otras if vv.sin_guardar(c) or vv.es_terminal(c)]
+    van = [c for c in otras if c not in quedan]
+    for c in van:
+        despachar("window.close", c["address"])
+    cerradas = sum(bool(comprobar(lambda c=c: ventana(c["address"]) is None)) for c in van)
+    if not otras:
+        decir("No hay otras ventanas acá.")
+    elif quedan:
+        decir(f"Cerré {cerradas}; dejé {len(quedan)} que son terminales o tienen algo sin guardar.")
+    return 0
+
+
+def cerrar_todas(arg):
+    """Todas las ventanas de esa app ("las dos bibliotecas"). Saltea terminales y lo que tenga algo sin guardar."""
+    q = base64.urlsafe_b64decode(arg[4:].encode("ascii")).decode("utf-8") if arg.startswith("b64:") else unquote_plus(arg)
+    q = vv.alias_cerrar(re.sub(r"(?<=\w)s$", "", q) if vv.alias_cerrar(q) == q else q)
+    todas = [c for c in vv.clientes() if not vv.es_lexa(c)]
+    apps = voz_apps.indice()
+    try:
+        una = vv.elegir(q, todas, apps, minimo=80)
+    except vv.Dudoso as e:
+        decir(f"Hay más de una: {e}. Decime cuál.")
+        return 1
+    if not una:
+        decir(f"No veo ventanas de {q}.")
+        return 1
+    clase = str(una.get("class") or "")
+    mismas = [c for c in todas if str(c.get("class") or "") == clase]
+    quedan = [c for c in mismas if vv.sin_guardar(c) or vv.es_terminal(c)]
+    for c in mismas:
+        if c not in quedan:
+            despachar("window.close", c["address"])
+    cerradas = [c for c in mismas if c not in quedan and comprobar(lambda c=c: ventana(c["address"]) is None)]
+    quien = vv.nombre(una, apps)
+    if quedan:
+        decir(f"Cerré {len(cerradas)} de {quien}; dejé {len(quedan)} con algo sin guardar.")
+    elif len(cerradas) < len(mismas):
+        decir(f"Alguna de {quien} no se cerró: fijate si te pregunta algo.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

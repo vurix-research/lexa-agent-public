@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+# Pruebas de "voz-aprender todo" (y de la frase "Lexa, aprendé"): aplica de una vez las propuestas que pasan los frenos,
+# sin preguntar, con backup. En una carpeta temporal, sin audio, sin IA, sin tocar el diccionario real.
+import os
+import subprocess
+import sys
+import tempfile
+
+BIN = os.environ.get("VOZ_BIN") or os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+import voz_clave as v
+
+ok = total = 0
+
+
+def prueba(nombre, esperado, obtenido):
+    global ok, total
+    total += 1
+    if esperado == obtenido:
+        ok += 1
+        print(f"✅ {nombre}")
+    else:
+        print(f"❌ {nombre}\n     esperado: {esperado!r}\n     obtenido: {obtenido!r}")
+
+
+def leer(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    comandos, correcciones, log, rech, contactos, pruebas = (
+        os.path.join(tmp, n + ".txt") for n in ("comandos", "correcciones", "log", "rechazadas", "contactos", "pruebas"))
+    with open(comandos, "w", encoding="utf-8") as f:
+        f.write("abri inventado=setsid -f inventado\nabri zzcosa=setsid -f zzcosa\ndale play|play|pone play=voz-media play\n")
+    CORR = "inventao=inventado\n"
+    with open(correcciones, "w", encoding="utf-8") as f:
+        f.write(CORR)
+    for p in (contactos,):
+        open(p, "w").close()
+    with open(pruebas, "w", encoding="utf-8") as f:
+        f.write("abri zzcosa=>setsid -f zzcosa\nabri inventado=>setsid -f inventado\n")
+    env = dict(os.environ, VOZ_APRENDER_LOG=os.path.join(tmp, "aprender.log"), VOZ_CORRECCIONES=correcciones,
+               VOZ_COMANDOS=comandos, VOZ_LOG=log, VOZ_RECHAZADAS=rech, VOZ_CONTACTOS=contactos, VOZ_PRUEBAS=pruebas,
+               VOZ_APRENDER_MUDO="1", VOZ_TARJETA_PRUEBA="1")
+
+    def aprender(*args, entrada=""):
+        r = subprocess.run([os.path.join(BIN, "voz-aprender"), *args], env=env, input=entrada, capture_output=True, text=True)
+        return r.stdout + r.stderr
+
+    hora = [0]
+
+    def caso(dictada, repetida, veces=2, ejecutado="abri inventado"):
+        with open(log, "a", encoding="utf-8") as f:
+            for _ in range(veces):
+                hora[0] += 1
+                d, h = divmod(hora[0], 24)
+                f.write(f"2026-10-{d + 1:02d} {h:02d}:00:00 | {dictada} | NOMATCH\n"
+                        f"2026-10-{d + 1:02d} {h:02d}:00:20 | {repetida} | OK: {ejecutado}\n")
+
+    # Sin nada que aprender: lo dice y no toca nada.
+    salida = aprender("todo")
+    prueba("sin propuestas: lo dice", True, "No tengo nada nuevo para aprender." in salida)
+    prueba("sin propuestas: no escribe ni hace backup", (CORR, False), (leer(correcciones), os.path.exists(correcciones + ".bak1")))
+
+    caso("Abrí imbentado.", "Abrí inventado.")
+    caso("Abrí embentao.", "Abrí inventado.")
+    caso("Poné playa.", "Poné play.", ejecutado="pone play")     # dudosa: "pone playa" es una frase real
+    caso("Abrí zzcosa.", "Abrí inventado.")                      # rompe una prueba de voz-test
+    caso("Abrí invintado.", "Abrí inventado.", veces=1)          # una sola vez: no alcanza
+    antes = aprender()
+    prueba("antes de aplicar hay 2 propuestas que pasan", True, '"imbentado" → "inventado"' in antes and '"pone playa"' in antes)
+
+    salida = aprender("todo")
+    lineas = leer(correcciones)
+    prueba("todo: suma la buena de una", True, "imbentado" in lineas and "embentao" in lineas)
+    prueba("todo: no suma la dudosa", False, "pone playa" in lineas)
+    prueba("todo: no suma la que rompe una prueba", False, "zzcosa" in lineas)
+    prueba("todo: no suma la que se dijo una sola vez", False, "invintado" in lineas)
+    prueba("todo: dice cuántas aprendió y deja una para revisar, en dos oraciones",
+           "Listo, aprendí 2 correcciones. Dejé 1 para que las mires vos.", salida.strip().splitlines()[-1])
+    prueba("todo: hace un backup con lo de antes", CORR, leer(correcciones + ".bak1"))
+    prueba("todo: no quedan más backups que ese", False, os.path.exists(correcciones + ".bak2"))
+    _, _, status, res, _ = v.procesar("abrí imbentado, lexa", comandos, correcciones, usar_ia=False)
+    prueba("lo aprendido funciona en el match local", ("MATCH", "setsid -f inventado"), (status, res[0][1] if res else ""))
+    salida = aprender("todo")
+    prueba("una segunda vez: no hay nada nuevo (y avisa de la dudosa)", True, "No tengo nada nuevo para aprender." in salida and "Dejé 1" in salida)
+    prueba("una segunda vez: no escribe", False, os.path.exists(correcciones + ".bak2"))
+    prueba("todo --voz sin voz real (mudo): imprime lo mismo", True, "No tengo nada nuevo" in aprender("todo", "--voz"))
+    prueba("«voz-aprender todo» no se confunde con una corrección manual", False, "¿Sumar" in aprender("todo", entrada="s\n"))
+
+# ------------------------------------------------------------------ la frase
+COMANDOS_FRASES = os.path.join(BIN, "..", "config", "comandos.txt.ejemplo")
+if not os.path.exists(COMANDOS_FRASES):
+    COMANDOS_FRASES = os.path.expanduser("~/.config/voz/comandos.txt")
+for frase in ("Lexa, aprendé.", "Lexa, aprendé de tus errores.", "Lexa, aprende de tus errores", "Lexa, aprendé de lo que te corregí",
+              "Lexa, mejorá tu diccionario", "Lexa, aprendé las correcciones", "Lexa, learn from your mistakes"):
+    _, _, st, res, _ = v._procesar(frase, COMANDOS_FRASES, os.devnull, usar_ia=False)
+    prueba(f"«{frase}» corre voz-aprender todo --voz", ("MATCH", "setsid -f voz-aprender todo --voz"), (st, res[0][1] if res else ""))
+_, _, st, res, _ = v._procesar("aprendé", COMANDOS_FRASES, os.devnull, usar_ia=False)
+prueba("«aprendé» a secas, sin decir Lexa: no hace nada", False, bool(res) and "voz-aprender" in res[0][1])
+_, _, st, res, _ = v._procesar("Lexa, aprendé mi voz", COMANDOS_FRASES, os.devnull, usar_ia=False)
+prueba("«aprendé mi voz» no es «aprendé»", "setsid -f voz-huella aprender --voz", res[0][1] if res else "")
+
+print(f"\naprender-todo {ok}/{total} OK")
+sys.exit(0 if ok == total else 1)

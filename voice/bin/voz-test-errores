@@ -105,7 +105,8 @@ for f in "Ari Mail, Lexa" "ari meil lexa" "Aris mail, Lexa" "aris meil lexa" "ab
     prueba "$f → Proton" "https://mail.proton.me" "$(frase "$f")"
 done
 prueba "abre el correo → Proton" "https://mail.proton.me" "$(frase "abre el correo")"
-prueba "abrí gmail → Gmail" "https://mail.google.com" "$(frase "abrí gmail")"
+prueba "abrí gmail → pregunta cuál (trabajo o personal)" "preguntar" "$(frase "abrí gmail")"
+prueba "abrí el gmail de trabajo → Gmail" "trabajo" "$(frase "abrí el gmail de trabajo")"
 for f in "ari tiene frío" "ariel come pan" "el mar está lindo" "el mail de pepe llegó tarde" "ari llegó tarde"; do
     prueba "no abre nada: $f" "NADA" "$(frase "$f")"
 done

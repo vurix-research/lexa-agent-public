@@ -203,6 +203,12 @@ indice_de() {  # índice del reproductor con esa clave, o nada
 OBJ=()
 if [ -n "$DESTINO" ]; then
     i=$(indice_de "$DESTINO")
+    if [ -z "$i" ] && [ "$DESTINO" = youtube ]; then
+        # "dale play al video" con Netflix (u otro video del navegador) y sin YouTube: ese video, nunca Spotify.
+        for j in "${!S[@]}"; do
+            if [ "${S[$j]}" != spotify ] && [[ "${U[$j]}" == http* ]]; then i=$j; break; fi
+        done
+    fi
     if [ -z "$i" ]; then
         case "$DESTINO" in
             youtube) aviso "YouTube no tiene nada cargado" ;;
@@ -231,7 +237,7 @@ else
     fi
 fi
 
-# Dirección de la ventana de LibreWolf que tiene YouTube a la vista (por el título), o vacío.
+# Dirección de la ventana de LibreWolf o Chrome que tiene YouTube a la vista (por el título), o vacío.
 ventana_youtube() {
     if [ "$PRUEBA" = 1 ]; then
         echo "${VOZ_MEDIA_VENTANA:-}"
@@ -242,7 +248,7 @@ ventana_youtube() {
 import json, sys
 try:
     for c in json.load(sys.stdin):
-        if c.get("class", "").lower() == "librewolf" and " - YouTube" in c.get("title", ""):
+        if c.get("class", "").lower() in ("librewolf", "google-chrome", "google-chrome-stable") and " - YouTube" in c.get("title", ""):
             print(c["address"])
             break
 except Exception:

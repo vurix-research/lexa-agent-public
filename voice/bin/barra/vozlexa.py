@@ -27,6 +27,7 @@ ESCENAS_CTL = PANEL + SIN_PANEL + ("ninguna",)
 DE_PILDORA = ("respuesta", "orden", "agenda", "reuniones", "buscar", "charla")      # `escena` que puede publicar pildora.json con su `datos`
 SEG_FORZADA = 8.0
 SEG_INTERACTIVA = 30.0                                           # ruta, juego, resumen: quedan abiertas mientras las tocás
+SEG_PANEL = 600.0                                                # una pestaña abierta a mano: hasta Esc, clic afuera o 10 min
 CADA_CHARLA = 1.0                                                # s entre lecturas de modo-charla.pid (/proc)
 
 _ISLA = []
@@ -93,6 +94,37 @@ def _refrescar_semana():
     threading.Thread(target=trabajo, daemon=True, name="semana-refresco").start()
 
 
+def _fin_de(e, inicio):
+    import datetime as _d
+    try:
+        return _d.datetime.fromisoformat(e["fin"]).replace(tzinfo=None)
+    except Exception:
+        return inicio + _d.timedelta(hours=1)
+
+
+MAX_TAREAS_DIA = 4
+
+
+def _extras_hoy(ahora):
+    """Clima y pendientes de hoy, de la caché que la barra ya refresca sola (sin esperar a nada)."""
+    from .fuentes import menus as F
+    from .menus import hoy as H
+    out = {}
+    try:
+        c = F.Cache("hoy").leer(ignorar_ttl=True) or {}
+        cl = (c.get("clima") or {}).get("datos") or {}
+        if cl.get("temp") is not None:
+            lluvia = int(cl.get("lluvia") or 0)
+            out["clima"] = " · ".join(x for x in (f"{cl['temp']}°", str(cl.get("cond") or ""), f"lluvia {lluvia} %" if lluvia >= 50 else "") if x)
+        tar, rec = H.partir_tareas(c)
+        pend = [t for t in tar if not t.get("hecha")] + rec
+        out["tareas"] = [{"texto": _sin_emoji(t["texto"]), "cuando": H.cuando_corto(t.get("cuando", ""), ahora)} for t in pend[:MAX_TAREAS_DIA]]
+        out["tareas_mas"] = max(0, len(pend) - MAX_TAREAS_DIA)
+    except Exception:
+        pass
+    return out
+
+
 def _datos_agenda():
     import datetime as _d
     from .fuentes import menus as F
@@ -111,26 +143,36 @@ def _datos_agenda():
             continue
         todo = len(str(e["inicio"])) <= 10
         por_dia.setdefault(i.date(), []).append({"hora": "" if todo else i.strftime("%H:%M"), "titulo": _sin_emoji(e.get("titulo")),
-                                                 "donde": str(e.get("lugar") or ""), "_i": i})
+                                                 "donde": str(e.get("lugar") or ""), "link": str(e.get("link") or ""),
+                                                 "_i": i, "_f": _fin_de(e, i), "_todo": todo})
     filas = sorted(por_dia.get(sel, []), key=lambda f: f["_i"])
+    falta = ""
     if sel == hoy:
-        sig = next((f for f in filas if f["_i"] > ahora), None)
+        sig = next((f for f in filas if f["_i"] > ahora and not f["_todo"]), None)
+        curso = next((f for f in filas if not f["_todo"] and f["_i"] <= ahora < f["_f"]), None)
+        if curso:                                   # lo que está pasando ahora no va en gris como lo terminado
+            curso["estado"], curso["donde"] = "prox", "ahora"
         if sig:
-            m = int((sig["_i"] - ahora).total_seconds() // 60)
-            sig["estado"] = "prox"
-            sig["donde"] = f"en {m} min" if m < 60 else f"en {m // 60} h"
+            falta = _min_a_texto((sig["_i"] - ahora).total_seconds() // 60)
+            sig["estado"], sig["donde"] = "prox", falta
+        for f in filas:
+            if f["_todo"]:
+                f["estado"] = "fut"
     else:
         for f in filas:
             f["estado"] = "pas" if sel < hoy else "fut"
     for f in filas:
-        f.pop("_i", None)
+        for k in ("_i", "_f", "_todo"):
+            f.pop(k, None)
     dias = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"]
     nombres = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
     d = {"titulo": f"{nombres[sel.weekday()].capitalize()} {sel.day}", "ahora": ahora.strftime("%H:%M") if sel == hoy else "",
          "semana": [{"d": dias[k], "n": x.day, "iso": x.isoformat(), "hoy": x == hoy, "sel": x == sel,
                      "pts": min(3, len(por_dia.get(x, [])))} for k, x in enumerate(semana)],
          "eventos": filas,
-         "resumen": (f"{len(filas)} cosas" if len(filas) != 1 else "1 cosa") if filas else ""}
+         "resumen": ((f"{len(filas)} cosas" if len(filas) != 1 else "1 cosa") + (f", la próxima {falta}" if falta else "")) if filas else ""}
+    if sel == hoy:
+        d.update(_extras_hoy(ahora))
     d["vacio"] = "Cargando tu agenda…" if cache is None else ("Nada en la agenda de hoy" if sel == hoy else "Nada agendado ese día")
     return d
 
@@ -364,6 +406,11 @@ def decidir(ef, charla, aviso=None, forzada=None, ahora=None, isla_mod=None, fij
             datos = _datos_de(ef)
         if escena is None and charla == "on" and fija:      # modo charla encendido: el panel Charla queda fijo para saber que hablás con Lexa
             escena, datos = "charla", {k: v for k, v in _datos_de(ef).items() if k != "nivel_mic"}
+        if chat and charla != "pausa" and ef.get("modo") != "f12":      # con la charla andando la tira no se va: ni al callarse Lexa ni mientras piensa
+            if escena is None:
+                escena, datos = "charla", {k: v for k, v in _datos_de(ef).items() if k != "nivel_mic"}
+            elif escena == "pensando":
+                escena, datos = "charla", dict(datos, pensando=True)
     if escena == "hablando":             # tampoco tiene panel propio: lo que dice Lexa va en el panel Charla, con karaoke
         sub = datos.get("subtitulo") or {}
         datos = {"dijo": str(sub.get("texto") or datos.get("texto") or "").strip(), "palabra": sub.get("palabra"),
@@ -438,6 +485,10 @@ def para_barra(dec):
     """Las claves del estado de dibujo de la barra que salen de la decisión (Nudo, botón Charla, ticker fijo, nivel)."""
     d = {k: dec[k] for k in ("estado_lexa", "charla", "ticker_fijo", "nivel_mic", "oido")}
     d["oido_desde"] = dec.get("oido_desde")
+    if dec.get("chat") and d["charla"] == "off":
+        # Modo charla abierto = Lexa te está escuchando: el botón Oído se ve prendido (uso real, 2026-12-21: "el botón no se
+        # prende y eso genera confusión"). Solo el dibujo: el clic sigue mirando el oído de verdad.
+        d["charla"] = "on"
     return d
 
 
@@ -579,8 +630,10 @@ class Voz:
 
     def _seguir_oido(self, dec, ahora):
         """Tiempo del oído (corre mientras la charla no esté apagada; en pausa sigue) y turnos del modo charla."""
+        if dec["charla"] == "off" and not dec.get("chat"):          # la charla anda también con el Oído apagado: sus turnos quedan
+            self._turnos = []
         if dec["charla"] == "off":
-            self._oido_desde, self._turnos = None, []
+            self._oido_desde = None
         elif self._oido_desde is None:
             self._oido_desde = ahora
         dec["oido_desde"] = self._oido_desde
@@ -589,12 +642,12 @@ class Voz:
             d["oido_desde"] = self._oido_desde or ahora
         elif dec["escena"] == "charla":
             d["oido_desde"] = self._oido_desde or ahora
+            for quien, t in (("vos", d.get("vos")), ("lexa", d.get("dijo"))):      # aunque venga historial: después deja de venir
+                t = str(t or "").strip()
+                if t and not any(x["quien"] == quien and x["texto"] == t for x in self._turnos[-4:]):
+                    self._turnos.append({"quien": quien, "texto": t})
+            self._turnos = self._turnos[-8:]
             if "historial" not in d:
-                for quien, t in (("vos", d.get("vos")), ("lexa", d.get("dijo"))):
-                    t = str(t or "").strip()
-                    if t and not any(x["quien"] == quien and x["texto"] == t for x in self._turnos[-4:]):
-                        self._turnos.append({"quien": quien, "texto": t})
-                self._turnos = self._turnos[-8:]
                 d["turnos"] = [dict(x) for x in self._turnos]
 
     def oculta(self):

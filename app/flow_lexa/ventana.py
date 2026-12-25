@@ -14,7 +14,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gtk, Pango
+from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk, Pango
 
 from flow_lexa import (
     borrar_datos,
@@ -33,6 +33,7 @@ from flow_lexa import (
     dictado,
     estadisticas,
     arreglar,
+    instalar,
     estado_sistema,
     exportar,
     gasto,
@@ -42,12 +43,15 @@ from flow_lexa import (
     historial,
     hoy,
     memoria,
+    oido,
+    palabras,
     lexa,
     llamadas,
     modo_audio,
     motion,
     nav,
     papelera,
+    periodos,
     paths,
     preguntas,
     recordatorios,
@@ -55,13 +59,15 @@ from flow_lexa import (
     store,
     tareas,
 )
-from flow_lexa import barra_lexa, perf, presupuesto, tecla_lexa, teclas
+from flow_lexa import barra_lexa, grab_estados, perf, presupuesto, tecla_lexa, teclas
 from flow_lexa import reproductor
 from flow_lexa import textos as tx
+
+LIMITE_TRANS_ABIERTA = 8   # con más intervenciones, la transcripción arranca plegada
 from flow_lexa.css import CONTENIDO_MAX, MARGEN_LATERAL, SEPARACION_PAGINA, px
 from flow_lexa import dibujo as _dib
 from flow_lexa.dibujo import (
-    anillo_progreso, anillo_tareas, barra_apilada, barra_pedido, linea_tendencia, onda_escucha, check_exito, mapa_calor, minigrafico, tira_horas, esfera, esfera_viva, grafico_7dias, grafico_barras,
+    anillo_progreso, barra_apilada, barra_pedido, linea_tendencia, onda_escucha, check_exito, mapa_calor, minigrafico, tira_horas, esfera, esfera_viva, grafico_7dias, grafico_barras,
 )
 from flow_lexa.interruptor import Interruptor, conectar_fila
 from flow_lexa import teclado
@@ -102,7 +108,13 @@ _RE_FECHA = re.compile(r"^\d{4}-\d{2}-\d{2}")
 
 PAGINAS_NAV = tx.NAV
 PAGINAS_PIE = tx.NAV_PIE
-PAGINAS = tuple((c, t) for c, t, _i in PAGINAS_NAV + PAGINAS_PIE)
+PAGINAS = (tuple((c, t) for c, t, _i in PAGINAS_NAV + PAGINAS_PIE)
+           + (("notas", tx.TITULO_PAGINA["notas"]),))       # sin fila en el menú: se llega por Ctrl+K
+BUSCAR_DESDE = 6                # desde cuántas grabaciones aparece el buscador
+GRAB_ANCHO_LADOS = 1240         # resumen a la izquierda y lo que se dijo a la derecha
+GRAB_ANGOSTO = 770              # con menos ancho que esto se ve un lado por vez
+GRAB_ANCHO = 860                # ancho cómodo para leer: lista y reunión van en una columna al medio
+GRAB_PAGINAS = ("grabaciones", "notas")      # la misma pantalla: llamadas, y notas de voz
 
 
 perf.instalar()  # no-op sin FLOW_LEXA_PERF=1
@@ -238,6 +250,41 @@ class TextoWrap(Gtk.Widget):
         snapshot.pop()
 
 
+class Desplazable(Gtk.ScrolledWindow):
+    """Página que se desplaza: lo que sube se desvanece antes del borde de la ventana, en vez de quedar cortado
+    contra él. Es una máscara y no un color encima, así funciona igual sobre un fondo transparente."""
+    __gtype_name__ = "LexaDesplazable"
+    FRANJA = px(34)
+
+    def do_snapshot(self, snapshot):
+        pintar = Gtk.ScrolledWindow.do_snapshot
+        w, h, f = self.get_width(), self.get_height(), self.FRANJA
+        subido = min(1.0, max(0.0, self.get_vadjustment().get_value() / f))
+        if subido <= 0 or h <= f or not hasattr(snapshot, "push_mask"):
+            pintar(self, snapshot)
+            return
+
+        def zona(y, alto):
+            return Graphene.Rect().init(0, y, w, alto)
+
+        def tapa(offset, alfa):
+            c = Gsk.ColorStop()
+            c.offset, c.color = offset, Gdk.RGBA(0, 0, 0, alfa)
+            return c
+        arriba = zona(0, f)
+        snapshot.push_mask(Gsk.MaskMode.ALPHA)
+        snapshot.append_linear_gradient(arriba, Graphene.Point().init(0, 0), Graphene.Point().init(0, f),
+                                        [tapa(0.0, 1.0 - subido), tapa(1.0, 1.0)])
+        snapshot.pop()
+        snapshot.push_clip(arriba)
+        pintar(self, snapshot)
+        snapshot.pop()
+        snapshot.pop()
+        snapshot.push_clip(zona(f, h - f))
+        pintar(self, snapshot)
+        snapshot.pop()
+
+
 def _lab(texto, clase, wrap=False, chars=None, lineas=None):
     if wrap:
         lab = TextoWrap(texto or "", max_lineas=lineas)
@@ -281,6 +328,22 @@ def _flujo(hijos, max_cols, sep=18, homogeneo=True):
     return fb
 
 
+MIN_PORCENTAJE = 10     # órdenes; con menos se muestra «3 de 3»
+
+
+def _de_a_dos(tarjetas, sep):
+    """Cuatro tarjetas en una fila; si no entran, dos y dos (nunca tres y una sola abajo)."""
+    pares = []
+    for i in range(0, len(tarjetas), 2):
+        par = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=sep)
+        par.set_homogeneous(True)
+        par.set_hexpand(True)
+        for t in tarjetas[i:i + 2]:
+            par.append(t)
+        pares.append(par)
+    return _flujo(pares, 2, sep)
+
+
 def _boton(texto, clases, al_clic, accion=True):
     """Crea un botón con handler. accion=False solo para stubs deliberados (deshabilitados)."""
     b = Gtk.Button(label=texto)
@@ -296,6 +359,44 @@ def _boton(texto, clases, al_clic, accion=True):
     b._flow_al_clic = al_clic
     b.connect("clicked", lambda *_: al_clic())
     return b
+
+
+# Bloques parejos de Inicio y Lexa: mismo alto mínimo y mismas filas en todos.
+FILAS_BLOQUE = 3
+FILAS_INICIO = 4      # con 5, Inicio no entraba entero en una ventana de 1100 px de alto
+ALTO_BLOQUE = 157
+ALTO_INICIO = 246
+SEPARACION_BLOQUES = 14
+PRECARGA_ESPERA_MS = 1400       # desde que se ve la ventana hasta armar la primera página de fondo
+PRECARGA_PAUSA_MS = 120         # entre una página y la siguiente
+PRECARGA_VALE_S = 120           # después de esto, una página precargada se rearma al abrirla
+
+
+def _centrar_vacio(bloque):
+    """En un bloque de alto fijo, el «todavía no hay nada» va al medio y no arriba con un hueco debajo."""
+    h = bloque.get_first_child()
+    while h is not None:
+        if h.has_css_class("vacio"):
+            h.set_vexpand(True)
+            h.set_valign(Gtk.Align.CENTER)
+            h.set_halign(Gtk.Align.CENTER)
+        h = h.get_next_sibling()
+
+
+def _mismo_alto(raiz):
+    """Une los «bloque-parejo» de una página para que todos pidan el alto del más grande."""
+    grupo = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.VERTICAL)
+
+    def rec(w):
+        while w is not None:
+            if w.has_css_class("bloque-parejo"):
+                grupo.add_widget(w)
+                _centrar_vacio(w)
+            else:
+                rec(w.get_first_child())
+            w = w.get_next_sibling()
+    rec(raiz.get_first_child())
+    return grupo
 
 
 def _marcar_accion(btn, al_clic=None):
@@ -473,6 +574,11 @@ def disposicion_botones(sistema):
     return "close,minimize,maximize:" if izquierda else ":minimize,maximize,close"
 
 
+def fondo_solido(env=None):
+    """True donde el escritorio no desenfoca lo de atrás (todos menos Hyprland)."""
+    return not (os.environ if env is None else env).get("HYPRLAND_INSTANCE_SIGNATURE")
+
+
 class Ventana(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title=tx.VENTANA)
@@ -483,6 +589,8 @@ class Ventana(Adw.ApplicationWindow):
         else:
             self.set_default_size(*self._tamano_guardado())
         self.add_css_class("flow-lexa")
+        if fondo_solido():
+            self.add_css_class("fondo-solido")
         try:
             self.set_overflow(Gtk.Overflow.HIDDEN)
         except AttributeError:
@@ -499,7 +607,7 @@ class Ventana(Adw.ApplicationWindow):
         self._stacks_pestana = {}  # seccion → Gtk.Stack interno
         self._hist_q = ""
         self._llamada_q = ""
-        self._grab_filtro = "todas"
+        self._grab_dueno = None        # cuál de GRAB_PAGINAS está armada (comparten lista y detalle)
         self._llamada_sel = None
         # Escuchar la grabación: el reproductor vive en la ventana y sobrevive a que se rearme la página.
         self._esc = None
@@ -515,11 +623,13 @@ class Ventana(Adw.ApplicationWindow):
         self._busca_bar = None
         self._trans_busca = None
         self._trans_partes = []
-        self._det_sw = None
-        self._grab_chips = []
+        self._det_sw = self._trans_sw = self._trans_doc = None
+        self._grab_angosto = False
         self._visibles_override = None
         self._modo_lista = "grabaciones"
         self._mis_notas_tid = 0
+        self._preg_abierta = None         # conversación con el cuadro de preguntar a la vista
+        self._resumiendo = set()          # conversaciones que se están resumiendo ahora
         self._mis_notas_lid = None
         self._titulo_tid = 0
         self._mis_notas_buf = None
@@ -571,7 +681,9 @@ class Ventana(Adw.ApplicationWindow):
         self._gasto_detalle_abierto = False
         self._lab_grab_tiempo = None
         self._barra_nivel = None
-        self._nivel_fila = None
+        self._acciones_libres = None
+        self._franja_grabando = None
+        self._btn_nota = None
         self._t0_grab = None
         self._atajo_captura = None
         self._cal_preview = None
@@ -630,6 +742,7 @@ class Ventana(Adw.ApplicationWindow):
         overlay.add_overlay(self._armar_pila_avisos())
         # Controles de Lexa (Oído, Hablar, campo, Charlar): viven en la página Lexa.
         self._barra = barra_lexa.crear_barra(self)
+        self._barra_inicio = barra_lexa.crear_barra(self)   # la misma barra, colgada en Inicio
         self._b_charla = self._barra._b_charla
         self._cuerpo_ov = overlay
         split.append(overlay)
@@ -851,6 +964,7 @@ class Ventana(Adw.ApplicationWindow):
         except Exception as err:
             self.aviso(error_humano(err))
             return
+        self._rearmar_luego("privacidad")
         if not sw.get_active():
             self._banner_act.set_revealed(False)
 
@@ -1180,12 +1294,18 @@ class Ventana(Adw.ApplicationWindow):
                 self._ir("lexa")
             GLib.idle_add(lambda: self._barra.enfocar_campo() or False)
             return True
-        if keyval == Gdk.KEY_Escape and self._barra.panel_abierto() and not self._buscar_abierto:
-            self._barra.cerrar_panel()
-            return True
+        if keyval == Gdk.KEY_Escape and not self._buscar_abierto:
+            for barra in (self._barra, self._barra_inicio):
+                if barra.panel_abierto():
+                    barra.cerrar_panel()
+                    return True
         if ctrl and keyval in (Gdk.KEY_f, Gdk.KEY_F):
-            if self._pagina == "grabaciones" and self._abrir_busca_trans():
-                return True
+            if self._pagina in GRAB_PAGINAS:
+                if self._grab_abierta() and self._abrir_busca_trans():
+                    return True
+                if not self._grab_abierta() and self._busca_lista.get_visible():
+                    self._busca_lista.grab_focus()
+                    return True
             # Ctrl+F en Dictado = buscar dictados (no la paleta Ctrl+K)
             if self._pagina == "dictado":
                 hist = getattr(self, "_hist_busca", None)
@@ -1194,7 +1314,7 @@ class Ventana(Adw.ApplicationWindow):
                     hist.grab_focus()
                     return True
         if keyval in (Gdk.KEY_F3,) or (ctrl and keyval in (Gdk.KEY_g, Gdk.KEY_G)):
-            if self._pagina == "grabaciones" and getattr(self, "_trans_hits", None):
+            if self._pagina in GRAB_PAGINAS and getattr(self, "_trans_hits", None):
                 atrás = bool(state & Gdk.ModifierType.SHIFT_MASK)
                 self._trans_siguiente(-1 if atrás else 1)
                 return True
@@ -1278,6 +1398,10 @@ class Ventana(Adw.ApplicationWindow):
         return motion.gtk_animaciones_activas()
 
     def _debe_animar(self):
+        """Entradas, gráficos y números que cuentan. En «suaves» no corren; el paso entre páginas sí (_debe_pasar)."""
+        return self._debe_pasar() and ajustes.animaciones() == "todas"
+
+    def _debe_pasar(self):
         if not self._quiere_animar():
             return False
         try:
@@ -1298,7 +1422,8 @@ class Ventana(Adw.ApplicationWindow):
             self._stack.set_transition_type(Gtk.StackTransitionType.NONE)
             self._stack.set_transition_duration(0)
         else:
-            self.remove_css_class("reducir-movimiento")
+            # «Suaves»: sin animaciones en botones y tarjetas; el paso entre páginas sigue.
+            (self.add_css_class if ajustes.animaciones() == "suaves" else self.remove_css_class)("reducir-movimiento")
             self._stack.set_transition_duration(PAGINA_MS)
 
     def _al_map_win(self, *_a):
@@ -1312,6 +1437,8 @@ class Ventana(Adw.ApplicationWindow):
         if not self._inicio_animado:
             GLib.idle_add(self._lanzar_anims_inicio)
         GLib.idle_add(lambda: self._mover_indicador(animar=False) or False)
+        # Después de las animaciones de entrada (~1 s), para no cortarlas.
+        GLib.timeout_add(PRECARGA_ESPERA_MS, self._precargar_paginas, priority=GLib.PRIORITY_LOW)
         return False
 
     def _al_unmap_win(self, *_a):
@@ -1651,6 +1778,11 @@ class Ventana(Adw.ApplicationWindow):
 
     def _fin_ordenar_nota(self, r):
         if not r.get("ok"):
+            if r.get("motivo") == "key":
+                # Sin clave de IA: qué falta y el botón que lo arregla (no un «No pude ordenar» mudo).
+                self.aviso(tx.NOTA_SIN_KEY, acciones=[
+                    (tx.PREG_ABRIR_CLAVES, lambda: self._abrir_conectar("ia"))])
+                return False
             av = getattr(self, "_nota_aviso", None)
             if av is not None:
                 av.set_text(r.get("aviso") or tx.NO_PUDE_ORDENAR)
@@ -2191,7 +2323,6 @@ class Ventana(Adw.ApplicationWindow):
         if (pagina in ("grabaciones", "llamadas", "notas")
                 and hit.get("id") is not None and tipo == "llamada"):
             self._llamada_sel = hit["id"]
-            self._grab_filtro = "todas"
         if tipo == "dictado" and hit.get("titulo"):
             self._hist_q = (hit.get("titulo") or "")[:40]
             pestana = pestana or "historial"
@@ -2199,10 +2330,14 @@ class Ventana(Adw.ApplicationWindow):
             self._tareas_sel = hit["id"]
             pestana = pestana or "tareas"
         self.mostrar(pagina, pestana=pestana)
-        if (nav.seccion_de(pagina) == "grabaciones"
+        if (nav.seccion_de(pagina) in GRAB_PAGINAS
                 and getattr(self, "_lista_llamadas", None) is not None):
+            if hit.get("id") is not None and tipo == "llamada":
+                self._llamada_sel = hit["id"]
+                self._grab_en_detalle = True
             self._llenar_lista_llamadas()
             self._llenar_detalle_llamada()
+            self._grab_ver()
         if (pagina in ("historial", "dictado") or pestana == "historial") and getattr(self, "_hist_card", None) is not None:
             self._llenar_hist()
 
@@ -2487,7 +2622,7 @@ class Ventana(Adw.ApplicationWindow):
         for clave, titulo, icono in PAGINAS_NAV:
             self._lista.append(_fila_nav(clave, titulo, icono))
         self._lista.connect("row-selected", self._al_lado)
-        self._lista.connect("row-activated", lambda *_a: self._alternar_lado(False))
+        self._lista.connect("row-activated", lambda _l, fila: self._al_tocar_menu(fila))
         col.append(self._lista)
 
         hueco = Gtk.Box()
@@ -2560,10 +2695,10 @@ class Ventana(Adw.ApplicationWindow):
                 fila._sin_root = 0
             fila._visto = fila.get_root() is not None or getattr(fila, "_visto", False)
             try:
-                usd = float(gasto.leer_gasto_mes().get("usd_mes") or 0)
+                usd = gasto.unificado()["mes_p"]["total"]
             except Exception:
                 usd = 0.0
-            val.set_text(f"{formatear_usd(usd, 2 if abs(usd) < 0.01 else 4)} USD")
+            val.set_text(f"{formatear_usd(usd, 2)} USD")
             return True
 
         refrescar()
@@ -2682,17 +2817,23 @@ class Ventana(Adw.ApplicationWindow):
             self._pestana[seccion] = nav.PESTANAS[seccion][0][0]
         prev = self._pagina
         self._pagina = seccion
-        if seccion != "grabaciones":
+        if prev in GRAB_PAGINAS and seccion != prev:
+            self._grab_ver(detalle=False)       # al volver a entrar se empieza por la lista
+        if seccion not in GRAB_PAGINAS or seccion != prev:
             self._esc_pausar()      # sin los controles a la vista no sigue sonando
         if seccion != prev:
             self._tareas_modo_sel = False
             self._tareas_elegidas = set()
         if self._stack.get_child_by_name(seccion) is None:
             return
+        if seccion in GRAB_PAGINAS and self._grab_dueno != seccion:
+            self._paginas_pend = set(getattr(self, "_paginas_pend", None) or ()) | {seccion}
         self._asegurar_pagina(seccion)
         rapido = getattr(self, "_nav_teclado", False)
         kind, dur = transicion_stack(prev, seccion,
-                                     reducir=rapido or not self._debe_animar())
+                                     reducir=rapido or not self._debe_pasar())
+        if kind.startswith("slide") and ajustes.animaciones() == "suaves":
+            kind = "crossfade"
         if kind == "slide-left":
             self._stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT)
         elif kind == "slide-right":
@@ -2721,13 +2862,10 @@ class Ventana(Adw.ApplicationWindow):
         if st is None:
             return
         pest = self._pestana.get(seccion)
-        if seccion == "ajustes" and pest in ("notas", "grabaciones"):
-            pest = "dictado"
-            self._pestana[seccion] = pest
-        if seccion == "ajustes" and pest == "atajos":
-            pest = "lexa_voz"
-            self._pestana[seccion] = pest
         if not pest:
+            return
+        if seccion == "ajustes":
+            self._ajustes_ir("grabaciones" if pest == "notas" else pest)
             return
         if st.get_child_by_name(pest) is not None:
             cambio = st.get_visible_child_name() != pest
@@ -2745,15 +2883,6 @@ class Ventana(Adw.ApplicationWindow):
                     btn.remove_css_class("activo")
         if seccion == "agenda" and getattr(self, "_acc_cal", None) is not None:
             self._acc_cal.set_visible(pest == "calendario")
-        if seccion == "ajustes":
-            lista = getattr(self, "_ajustes_lista", None)
-            if lista is not None:
-                child = lista.get_first_child()
-                while child is not None:
-                    if getattr(child, "clave", None) == pest:
-                        lista.select_row(child)
-                        break
-                    child = child.get_next_sibling()
 
     def _mover_indicador(self, animar=True):
         ind = getattr(self, "_indicador", None)
@@ -2785,22 +2914,14 @@ class Ventana(Adw.ApplicationWindow):
                      easing=Adw.Easing.EASE_OUT_CUBIC)
         return False
 
-    def mostrar(self, clave, pestana=None, filtro=None):
-        """Cambia de sección (y pestaña). Acepta claves viejas (tareas, historial…).
-
-        llamadas/notas → Grabaciones con el filtro que corresponda.
-        """
-        f = filtro if filtro is not None else nav.filtro_grabaciones(clave)
-        if f:
-            self._grab_filtro = f
+    def mostrar(self, clave, pestana=None):
+        """Cambia de sección (y pestaña). Acepta claves viejas (tareas, historial, llamadas…)."""
         seccion, pest = nav.resolver(clave)
         if pestana:
             pest = pestana
         if seccion == "ajustes" and pest == "notas":
             pest = "grabaciones"
         self._ir(clave if not pestana else seccion, pestana=pest)
-        if seccion == "grabaciones" and f:
-            self._sync_filtro_grab_ui()
         for lista in (self._lista, self._lista_pie):
             i = 0
             while True:
@@ -2818,12 +2939,16 @@ class Ventana(Adw.ApplicationWindow):
         return {
             "inicio": self._pag_inicio, "lexa": self._pag_lexa,
             "agenda": self._pag_agenda, "grabaciones": self._pag_grabaciones,
+            "notas": lambda: self._pag_grabaciones("notas"),
             "dictado": self._pag_dictado, "ajustes": self._pag_ajustes,
         }[clave]()
 
     def _asegurar_pagina(self, clave):
         """Construye una página pendiente (perezosa) justo antes de mostrarla."""
         pend = getattr(self, "_paginas_pend", None)
+        armada = getattr(self, "_precargadas", {}).pop(clave, None)
+        if armada is not None and pend is not None and time.monotonic() - armada > PRECARGA_VALE_S:
+            pend.add(clave)         # se armó hace rato: de nuevo, con los datos de ahora
         if not pend or clave not in pend:
             return
         pend.discard(clave)
@@ -2834,7 +2959,23 @@ class Ventana(Adw.ApplicationWindow):
             nueva = self._construir_pagina(clave)
         self._stack.add_named(nueva, clave)
 
+    def _precargar_paginas(self):
+        """Arma las páginas de a una, con la ventana quieta, para que la primera visita sea inmediata.
+
+        Conversaciones y Notas comparten sus piezas: con una de ellas a la vista no se toca la otra."""
+        if not self.get_mapped() or self._pagina in GRAB_PAGINAS:
+            return False
+        pend = getattr(self, "_paginas_pend", None) or ()
+        clave = next((c for c in ("lexa", "agenda", "grabaciones", "dictado", "ajustes") if c in pend), None)
+        if clave is None:
+            return False
+        self._asegurar_pagina(clave)
+        self._precargadas[clave] = time.monotonic()
+        GLib.timeout_add(PRECARGA_PAUSA_MS, self._precargar_paginas, priority=GLib.PRIORITY_LOW)
+        return False
+
     def _recargar(self):
+        self._precargadas = {}
         foco = self.get_focus()
         en_contenido = foco is not None and foco.is_ancestor(self._stack)
         self._stack.set_transition_type(Gtk.StackTransitionType.NONE)
@@ -2863,7 +3004,8 @@ class Ventana(Adw.ApplicationWindow):
                 self._stack.add_named(Gtk.Box(), clave)
                 self._paginas_pend.add(clave)
         self._pestana.update(pest)
-        self.mostrar(visible)
+        # Sin la pestaña, tildar una tarea en Agenda › Tareas te devolvía a Calendario.
+        self.mostrar(visible, pestana=pest.get(visible))
         if en_contenido:
             self._foco_a_contenido()
         if scroll_val > 0:
@@ -2895,7 +3037,7 @@ class Ventana(Adw.ApplicationWindow):
         return None
 
     def _scroll(self, hijo):
-        sw = Gtk.ScrolledWindow()
+        sw = Desplazable()
         sw.add_css_class("pagina")
         # AUTOMATIC también a lo ancho: si la ventana queda más angosta que la página (Sway en mosaico, pantallas
         # chicas) se desplaza en vez de cortarse a la derecha (y con ella el botón «Actualizar» del aviso).
@@ -2990,11 +3132,12 @@ class Ventana(Adw.ApplicationWindow):
 
     def _pagina_con_pestanas(self, seccion, sub, builders, franja=None):
         """builders: [(clave, titulo_ui, callable→widget), …]."""
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_PAGINA)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_BLOQUES)
         root.add_css_class("pagina")
+        root.add_css_class("pagina-justa")
         root.append(self._cabecera_pagina(seccion, sub))
-        if franja is not None:
-            root.append(franja)
+        for parte in franja or ():
+            root.append(parte)
         pestanas = [(c, t) for c, t, _b in builders]
         stack = Gtk.Stack()
         stack.set_hexpand(True)
@@ -3003,7 +3146,7 @@ class Ventana(Adw.ApplicationWindow):
         stack.set_hhomogeneous(False)
         stack.set_vhomogeneous(False)
         stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
-        stack.set_transition_duration(140 if self._debe_animar() else 0)
+        stack.set_transition_duration(140 if self._debe_pasar() else 0)
         self._acc_cal = None
         for clave, _t, builder in builders:
             w = builder()
@@ -3011,15 +3154,11 @@ class Ventana(Adw.ApplicationWindow):
         sw = self._switcher_vidrio(seccion, pestanas)
         acc_w = self._acc_cal if seccion == "agenda" else None
         if acc_w is not None:
-            # Dos filas: pestañas arriba, acciones abajo (cada una acomoda sola).
-            fila_sw = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            # Pestañas a la izquierda y acciones a la derecha; si no entran, una debajo de la otra.
             sw.set_hexpand(True)
-            sw.set_halign(Gtk.Align.START)
-            fila_sw.append(sw)
-            acc_w.set_halign(Gtk.Align.START)
+            acc_w.set_halign(Gtk.Align.END)
             acc_w.set_hexpand(True)
-            fila_sw.append(acc_w)
-            root.append(fila_sw)
+            root.append(self._par(sw, acc_w, homogeneo=False, sep=10))
         else:
             root.append(sw)
         self._stacks_pestana[seccion] = stack
@@ -3045,7 +3184,7 @@ class Ventana(Adw.ApplicationWindow):
         return self._scroll(pag)
 
     def _franja_agenda(self):
-        """Hoy de un vistazo: eventos del día a la izquierda, tres métricas a la derecha."""
+        """Hoy de un vistazo: el día en una frase, lo próximo y cuatro números."""
         try:
             evs = sorted(agenda.eventos_hoy(), key=lambda e: e["start"])
         except Exception:
@@ -3058,7 +3197,6 @@ class Ventana(Adw.ApplicationWindow):
         ahora = datetime.datetime.now().astimezone()
         venc = len(tareas.vencidas_de(pend))
         total = len(pend) + hechas
-        reducir = lambda: not self._debe_animar()
         hoy_d = ahora.date()
         sem = [0] * 7
         try:
@@ -3070,83 +3208,147 @@ class Ventana(Adw.ApplicationWindow):
         except Exception:
             sem = [0] * 7
 
-        izq = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        izq.set_hexpand(True)
-        izq.set_valign(Gtk.Align.CENTER)
-        izq.set_margin_end(px(24))
-        izq.add_css_class("hoy-lista")
-        izq.append(_lab(tx.FILTRO_HOY, "etiqueta"))
-        proximo_visto = False
-        if not evs:
-            izq.append(_lab(tx.HOY_NADA_AGENDADO, "vacio"))
-        for e in evs[:4]:
-            fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-            fila.add_css_class("hoy-fila")
-            fin = e.get("end")
-            paso = bool(fin and fin <= ahora)
-            if paso:
-                fila.add_css_class("pasado")
-            st = e.get("start")
-            h = tx.CAL_TODO_EL_DIA if e.get("todo_el_dia") else formatear_hora(
-                st.isoformat() if hasattr(st, "isoformat") else str(st or ""))
-            hl = _lab(h, "meta")
-            hl.add_css_class("hoy-hora")
-            hl.set_size_request(px(64), -1)
-            hl.set_ellipsize(Pango.EllipsizeMode.END)
-            hl.set_max_width_chars(12)
-            hl.set_halign(Gtk.Align.START)
-            fila.append(hl)
-            tl = _lab(hoy.sin_emoji(e.get("titulo")) or tx.EVENTO, "cuerpo", wrap=True, lineas=1)
-            tl.set_hexpand(True)
-            fila.append(tl)
-            if not paso:
-                cuando = agenda.en_cuanto(st, ahora, fin)
-                bd = _lab(cuando, "meta")
-                if not proximo_visto:
-                    bd.add_css_class("hoy-badge")
-                    proximo_visto = True
-                fila.append(bd)
-            else:
-                fila.append(_lab(tx.PASO, "meta"))
-            izq.append(fila)
-        if len(evs) > 4:
-            izq.append(_lab(tx.MAS_N.format(n=len(evs) - 4), "meta"))
+        # Los de todo el día no terminan a una hora: cuentan como que faltan.
+        pasaron = sum(1 for e in evs if not e.get("todo_el_dia") and e.get("end") and e["end"] <= ahora)
+        quedan = len(evs) - pasaron
+        prox = next((e for e in evs if not e.get("todo_el_dia") and e["start"] > ahora), None)
+        detalle = (tx.FRASE_LO_PROXIMO.format(
+            titulo=truncar(hoy.sin_emoji(prox.get("titulo")) or tx.EVENTO, 60),
+            hora=formatear_hora(prox["start"].isoformat())) if prox is not None
+            else tx.HOY_NADA_MAS if evs else tx.HOY_NADA_AGENDADO)
+        heroe = self._heroe(tx.frase_dia(len(evs), len(pend)), detalle, ejemplos=tx.EJEMPLOS_AGENDA)
+        numeros = self._tarjetas_numero((
+            (tx.KPI_EVENTOS_HOY, len(evs), str, tx.quedan_n(quedan) if evs else tx.HOY_NADA_AGENDADO,
+             self._barrita(pasaron, len(evs)), ""),
+            (tx.KPI_TAREAS_HOY, len(pend), str, tx.vencidas_n(venc) if venc else tx.AL_DIA,
+             self._mini(self._tareas_por_dia(hoy_d)), "delta-baja" if venc else ""),
+            (tx.KPI_HECHAS_HOY, hechas, str, tx.DE_TOTAL_DIA.format(total=total) if total else tx.SIN_TAREAS_AUN,
+             self._barrita(hechas, total), ""),
+            (tx.PROXIMOS_7, sum(sem), str, tx.EVENTOS_POR_DIA, self._mini(sem), ""),
+        ))
+        return heroe, _de_a_dos(numeros, SEPARACION_BLOQUES)
 
-        tiles = []
-        for tit_s, num, sub in (
-            (tx.KPI_TAREAS_HOY, len(pend), tx.VENCIDAS_N.format(n=venc) if venc else tx.AL_DIA),
-            (tx.KPI_HECHAS_HOY, hechas, tx.DE_TOTAL_DIA.format(total=total) if total else tx.SIN_TAREAS_AUN),
-            (tx.PROXIMOS_7, sum(sem), tx.POR_DIA),
-        ):
-            t_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            t_box.add_css_class("stat-lexa")
-            t_box.set_valign(Gtk.Align.CENTER)
-            t_box.append(_lab(tit_s, "etiqueta"))
-            lab_n = _lab(str(num), "numero")
-            t_box.append(lab_n)
-            meta_s = _lab(sub, "meta", wrap=True, lineas=1)
-            if tit_s == tx.KPI_TAREAS_HOY and venc:
-                meta_s.add_css_class("delta-baja")
-            t_box.append(meta_s)
-            if tit_s == tx.KPI_HECHAS_HOY and total:
-                barra = barra_pedido(
-                    Gtk, hechas / total, retraso_ms=200, reducir_fn=reducir,
-                    color=_dib._verde if hechas == total else _dib._acento)
-                barra.set_margin_top(px(6))
-                t_box.append(barra)
-            if tit_s == tx.PROXIMOS_7 and sum(sem) > 1:
-                mini = minigrafico(Gtk, sem, alto=px(28), reducir_fn=reducir)
-                t_box.append(mini)
-            if num:
-                self._contar_al_mapear(lab_n, num, "")
-            tiles.append(t_box)
-        stats = _flujo(tiles, 3, 0)
-        heroe = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        heroe.add_css_class("heroe-lexa")
-        heroe.set_hexpand(True)
-        heroe.append(self._par(izq, stats, umbral=1180, homogeneo=False, sep=8))
-        izq.set_valign(Gtk.Align.CENTER)
-        return heroe
+    @staticmethod
+    def _tareas_por_dia(desde):
+        """Cuántas tareas vencen cada uno de los próximos 7 días."""
+        por = [0] * 7
+        try:
+            for t in tareas.listar(filtro="pendientes"):
+                try:
+                    k = (datetime.date.fromisoformat(str(t.get("vencimiento") or "")[:10]) - desde).days
+                except ValueError:
+                    continue
+                if 0 <= k < 7:
+                    por[k] += 1
+        except Exception:
+            return []
+        return por
+
+    def _periodo(self):
+        p = ajustes.leer("periodo_numeros")
+        return p if p in periodos.PERIODOS else "semana"
+
+    def _bloque_numeros(self, armar, firma=None):
+        """Cuatro números con su selector Hoy · Semana · Mes. Se rehacen solos cuando entran datos o cambia la hora."""
+        caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(8))
+        cab = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        tit = _lab(tx.TUS_NUMEROS, "titulo-seccion")
+        tit.set_hexpand(True)
+        tit.set_valign(Gtk.Align.CENTER)
+        cab.append(tit)
+        cuerpo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        caja.append(cab)
+        caja.append(cuerpo)
+        st = {"p": None, "firma": None, "seg": None}
+
+        def ver():
+            ahora = periodos.ahora()
+            return ((ahora.date(), ahora.hour, firma() if firma else None))
+
+        def pintar():
+            p = self._periodo()
+            st["firma"] = ver()
+            while cuerpo.get_first_child() is not None:
+                cuerpo.remove(cuerpo.get_first_child())
+            cuerpo.append(_de_a_dos(self._tarjetas_numero(armar(p)), SEPARACION_BLOQUES))
+            st["p"] = p
+
+        def elegir(p):
+            ajustes.guardar("periodo_numeros", p)
+            pintar()
+
+        def selector():
+            if st["seg"] is not None:
+                cab.remove(st["seg"])
+            st["seg"] = self._segmento(tuple((p, tx.PERIODO[p]) for p in periodos.PERIODOS), self._periodo(), elegir)
+            st["seg"].set_valign(Gtk.Align.CENTER)
+            cab.append(st["seg"])
+
+        def al_mostrarse(*_a):
+            if self._periodo() != st["p"]:      # se eligió otro en otra página
+                selector()
+                pintar()
+            elif ver() != st["firma"]:
+                pintar()
+
+        def cada_tanto():
+            if caja.get_root() is None:
+                return False
+            if caja.get_mapped() and ver() != st["firma"]:
+                pintar()
+            return True
+
+        selector()
+        pintar()
+        caja._pintar = pintar
+        caja.connect("map", al_mostrarse)
+        GLib.timeout_add_seconds(20, cada_tanto)
+        return caja
+
+    @staticmethod
+    def _contra_antes(p, n, antes, si_no):
+        """(«+20 % vs semana pasada», su color). Sin nada con qué comparar, va la aclaración de siempre."""
+        if not antes or n == antes:
+            return si_no, ""
+        d = int(round(100.0 * (n - antes) / antes))
+        cifra = miles(abs(n - antes)) if abs(d) > 300 or not d else f"{abs(d)} %"
+        return (tx.VS_PERIODO[p].format(signo="+" if n > antes else "−", cifra=cifra),
+                "delta-sube" if n > antes else "delta-baja")
+
+    def _firma_numeros(self):
+        return (_firma_archivo(paths.estadisticas_path()), _firma_archivo(paths.voz_log()))
+
+    def _tarjeta_ahorro(self, d):
+        """Tiempo ahorrado: la duración real de cada audio; lo que no se midió va al ritmo real de la persona (≈)."""
+        m = d["minutos_ahorrados"]
+        if m is None:
+            sub = tx.AHORRO_SIN_MEDIR if d["dictados"] else tx.SIN_DICTADOS
+            return (tx.KPI_TIEMPO_CORTO, None, str, sub, None, "")
+        aprox = d["medidos"] < d["dictados"] and d["ritmo"]
+        sub = (tx.AHORRO_RITMO.format(n=int(round(d["ritmo"]))) if aprox
+               else tx.AHORRO_DET.format(n=estadisticas.ESCRIBIR_PPM))
+        return (tx.KPI_TIEMPO_CORTO, int(m),
+                lambda v: ("≈ " if aprox else "") + (" ".join(tiempo_ahorrado(v)) if m >= 1 else "< 1 min"),
+                sub, self._mini(d["serie_ahorro"]), "")
+
+    def _franja_dictado(self):
+        """Con qué tecla se dicta y cuatro números de lo dictado."""
+        def armar(p):
+            d = estadisticas.del_periodo(p)
+            sub, color = self._contra_antes(p, d["palabras"], d["palabras_antes"], tx.PERIODO_LARGO[p])
+            app, n_app = d["app"] or ("", 0)
+            return (
+                (tx.KPI_PALABRAS_DICT, d["palabras"], miles, sub, self._mini(d["serie"]), color),
+                (tx.KPI_DICTADOS, d["dictados"], miles,
+                 tx.PALABRAS_CADA_UNO.format(n=miles(round(d["palabras"] / d["dictados"]))) if d["dictados"] else tx.SIN_DICTADOS,
+                 self._mini(d["serie_dictados"]), ""),
+                self._tarjeta_ahorro(d),
+                (tx.KPI_APP, (app[:1].upper() + app[1:]) or None, str,
+                 tx.PALABRAS_N.format(n=miles(n_app)) if app else tx.SIN_DICTADOS,
+                 self._barrita(n_app, d["palabras"]), ""),
+            )
+        heroe = self._heroe(tx.DICTAR_TECLA.format(tecla=arranque.teclas_dictado()[0]), tx.TECLAS_DICTAR_SUB)
+        return heroe, self._bloque_numeros(armar, self._firma_numeros)
 
     def _pag_dictado(self):
         if "dictado" not in self._pestana:
@@ -3164,6 +3366,7 @@ class Ventana(Adw.ApplicationWindow):
                 ("estilos", tx.TITULO_PAGINA["estilos"],
                  lambda: self._pag_estilos(embebido=True)),
             ),
+            franja=self._franja_dictado(),
         )
         return self._scroll(pag)
     def _scroll_al_fondo(self, w):
@@ -3264,13 +3467,12 @@ class Ventana(Adw.ApplicationWindow):
         if grabando is None:
             grabando = bool(self._grabando)
         if grabando:
-            return tx.BTN_DETENER
+            return tx.GRAB_TERMINAR
         return tx.BTN_GRABAR
 
     def _boton_grabar(self):
         b = Gtk.Button()
         b.add_css_class("boton-principal")
-        b.add_css_class("boton-grabar")
         b.set_halign(Gtk.Align.END)
         b.set_valign(Gtk.Align.CENTER)
         b.set_hexpand(False)
@@ -3431,6 +3633,15 @@ class Ventana(Adw.ApplicationWindow):
             return
         if libre < grabador.AVISO_LIBRE:
             self.aviso(tx.POCO_DISCO)
+        reintentar = (tx.GRAB_REINTENTAR, self._al_grabar)
+        ok_mic, aviso_mic = modo_audio.puede_tomar(modo_audio.MODO_LLAMADA)
+        if not ok_mic:
+            self.aviso(aviso_mic or tx.GRAB_MIC_OCUPADO, acciones=[reintentar])
+            return
+        if estado_sistema.chequear_microfono()["estado"] == estado_sistema.MAL:
+            self.aviso(tx.GRAB_MIC_NO, acciones=[
+                (tx.GRAB_REVISAR_MIC, lambda: self.mostrar("ajustes", pestana="sistema")), reintentar])
+            return
         self._esc_pausar()          # que la grabación nueva no se lleve el audio de la vieja
         binario = self._bin_flow()
         env = os.environ.copy()
@@ -3479,6 +3690,9 @@ class Ventana(Adw.ApplicationWindow):
                 extras[0].set_text((est.get("mic_txt") or "").capitalize())
             except Exception:
                 pass
+        arr = getattr(self, "_btn_arreglar_lexa", None)
+        if arr is not None:
+            arr.set_visible(est["clave"] == "inactivo" or not est.get("microfono"))
         orbe = getattr(self, "_orbe_lexa", None)
         if orbe is not None:
             orbe.set_estado(est["clave"])
@@ -3499,42 +3713,33 @@ class Ventana(Adw.ApplicationWindow):
                 self._punto_grabar.add_css_class("pulso")
             else:
                 self._punto_grabar.remove_css_class("pulso")
+        libres = getattr(self, "_acciones_libres", None)
+        franja = getattr(self, "_franja_grabando", None)
+        if libres is not None:
+            libres.set_visible(not ahora)
+        if franja is not None:
+            franja.set_visible(bool(ahora))
+        if not ahora:
+            self._t0_grab = None
+            return
+        if self._t0_grab is None:
+            self._t0_grab = time.monotonic()
         lab_t = getattr(self, "_lab_grab_tiempo", None)
-        lab_sub = getattr(self, "_lab_grab_sub", None)
-        nivel_fila = getattr(self, "_nivel_fila", None)
-        barra = getattr(self, "_barra_nivel", None)
         if lab_t is not None:
-            if ahora:
-                if self._t0_grab is None:
-                    self._t0_grab = time.monotonic()
-                elapsed = max(0, int(time.monotonic() - self._t0_grab))
-                try:
-                    lab_t.set_text(tx.LLAMADAS_ESTADO_ON.format(
-                        tiempo=formatear_duracion(elapsed)))
-                except Exception:
-                    pass
-            else:
-                self._t0_grab = None
-                try:
-                    lab_t.set_text(tx.GRABAR_TIT)
-                except Exception:
-                    pass
-        if lab_sub is not None:
+            # El reloj sale de la sesión (el mismo que usa Marcar); si no se puede leer, desde que se vio grabar.
             try:
-                lab_sub.set_visible(not ahora)
+                from flow_lexa import marcas
+                seg = marcas.segundos_desde_inicio(grabador.leer_sesion())
             except Exception:
-                pass
-        if nivel_fila is not None:
-            nivel_fila.set_visible(bool(ahora))
+                seg = None
+            if seg is None:
+                seg = time.monotonic() - self._t0_grab
+            seg = max(0, int(seg))
+            lab_t.set_text(tx.GRABANDO_MARCA.format(marca=reproductor.reloj(seg)))
+        barra = getattr(self, "_barra_nivel", None)
         if barra is not None:
-            if ahora:
-                nivel = grabador.nivel_mic_vivo()
-                if nivel is None:
-                    nivel = 0.0
-                w = max(8, int(8 + float(nivel) * 160))
-                barra.set_size_request(w, -1)
-            else:
-                barra.set_size_request(0, -1)
+            nivel = min(1.0, max(0.0, float(grabador.nivel_mic_vivo() or 0.0)))
+            barra.set_size_request(int(px(8) + nivel * px(112)), -1)
 
     def _refresco_vivo(self):
         """Dictado y Grabaciones muestran lo nuevo al instante, solo si están a la vista."""
@@ -3549,7 +3754,7 @@ class Ventana(Adw.ApplicationWindow):
             if firma != getattr(self, "_firma_hist", None):
                 self._firma_hist = firma
                 self._llenar_hist()
-        elif self._pagina == "grabaciones" and getattr(self, "_lista_llamadas", None) is not None:
+        elif self._pagina in GRAB_PAGINAS and getattr(self, "_lista_llamadas", None) is not None:
             firma = llamadas.firma_lista()
             previa = getattr(self, "_firma_llamadas", None)
             self._firma_llamadas = firma
@@ -3567,6 +3772,7 @@ class Ventana(Adw.ApplicationWindow):
         self._refrescar_estado_lexa()
         try:
             self._barra.refrescar()
+            self._barra_inicio.refrescar()
         except Exception:
             pass
         self._refresco_vivo()
@@ -3628,21 +3834,17 @@ class Ventana(Adw.ApplicationWindow):
         return True
 
     def _seleccionar_grabacion(self, lid):
-        """Marca la grabación en la lista; ajusta el filtro si hace falta."""
+        """Marca la grabación en la lista, si es de la página que está armada (llamadas o notas)."""
         if not lid:
             return
-        self._llamada_sel = lid
-        c = None
         try:
-            c = llamadas.obtener(lid)
+            c = llamadas.obtener(lid) or {}
         except Exception:
-            c = None
-        tipo = (c or {}).get("tipo") or ""
-        f = getattr(self, "_grab_filtro", None) or "todas"
-        if f == "clases" and tipo != "clase":
-            self._grab_filtro = "todas"
-        elif f in ("llamadas", "llamada") and tipo == "clase":
-            self._grab_filtro = "todas"
+            c = {}
+        if ((c.get("tipo") or "") == "nota") != (self._grab_dueno == "notas"):
+            return
+        self._llamada_sel = lid
+        self._grab_ver(detalle=True)
 
     def _kpi(self, titulo, valor, unidad="", formato="miles", serie=None):
         card = _tarjeta("tarjeta-kpi")
@@ -3676,8 +3878,8 @@ class Ventana(Adw.ApplicationWindow):
         fila.append(lab)
         if unidad:
             u = _lab(unidad, "unidad")
-            u.set_valign(Gtk.Align.END)
-            u.set_margin_bottom(6)
+            lab.set_valign(Gtk.Align.BASELINE_FILL)
+            u.set_valign(Gtk.Align.BASELINE_FILL)
             fila.append(u)
         card.append(fila)
         if serie and len(serie) >= 2:
@@ -3736,96 +3938,348 @@ class Ventana(Adw.ApplicationWindow):
         return False
 
     def _pag_inicio(self):
+        """El mismo orden que Lexa: qué pasa ahora, cuatro números y cuatro bloques del mismo alto."""
         st, ultimos = _stats_inicio_cacheado()
         briefing = hoy.armar()
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_PAGINA)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_BLOQUES)
         root.add_css_class("pagina")
+        root.add_css_class("pagina-justa")
 
         cabeza_saludo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        cabeza_saludo.set_hexpand(True)
         txt_saludo = (briefing.get("saludo") or "").strip() or saludo()
         cabeza_saludo.append(_lab(txt_saludo, "titulo-grande", wrap=True))
-        cabeza_saludo.append(_lab_corta(briefing.get("fecha") or fecha_larga(paths.hoy()), "fecha-saludo", 40))
-        root.append(cabeza_saludo)
+        fecha_txt = briefing.get("fecha") or fecha_larga(paths.hoy())
+        frase = f"{fecha_txt}. {self._frase_del_dia(briefing)}"
+        ahorro = self._frase_ahorro()
+        if ahorro:
+            frase += " " + ahorro
+        cabeza_saludo.append(_lab(frase, "fecha-saludo", wrap=True, lineas=2))
+        cabeza = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(10))
+        cabeza.append(cabeza_saludo)
+        cabeza.append(self._salud_inicio())
+        b_buscar = _boton(tx.INICIO_BUSCAR, "boton-vidrio boton-chico", self._abrir_buscar)
+        b_buscar.set_tooltip_text(tx.INICIO_BUSCAR_TIP)
+        b_buscar.set_valign(Gtk.Align.START)
+        cabeza.append(b_buscar)
+        root.append(cabeza)
+        root.append(self._heroe_inicio(briefing))
+        pasos = self._primeros_pasos(ultimos)
+        if pasos is not None:
+            root.append(pasos)
 
-        # Grilla 2 columnas: agenda hoy | tareas
-        grilla = self._par(self._bloque_agenda_inicio(briefing),
-                           self._bloque_tareas_inicio(briefing))
-        root.append(grilla)
-
-        # Métricas grandes
         self._kpi_labs = []
-        n_lexa = lexa.ordenes_hoy()
-        try:
-            g_hoy = gasto.leer_gasto_mes().get("usd") or 0
-        except Exception:
-            g_hoy = 0
-        kpis = (
-            self._kpi(tx.KPI_DICTADO_HOY, st["palabras_hoy"], tx.UNIDAD_PALABRAS,
-                      serie=[x[1] for x in (st.get("por_dia") or [])]),
-            self._kpi(tx.KPI_ORDENES_HOY, n_lexa, tx.UNIDAD_ORDENES,
-                      serie=[x[1] for x in lexa.ordenes_por_dia(n=7)]),
-            self._kpi(tx.KPI_TIEMPO, st["minutos_ahorrados"], formato="tiempo",
-                      serie=[estadisticas.minutos_de(x[1]) for x in (st.get("por_dia") or [])]),
-        )
-        for card in kpis:
-            card.set_hexpand(True)
-        root.append(_flujo(kpis, 3, 14))
-
-        # Semana compacta + últimos dictados
-        gcard = _tarjeta()
-        gcard.set_hexpand(True)
-        gcab = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        gtit = _lab(tx.SEMANA, "titulo-seccion")
-        gtit.set_hexpand(True)
-        gcab.append(gtit)
-        gcab.append(_lab(tx.PALABRAS_N.format(n=miles(st['palabras_semana'])), "meta"))
-        gcard.append(gcab)
-        graf = grafico_barras(Gtk, st["por_dia"], alto=px(100))
-        graf.set_vexpand(True)
-        graf.set_valign(Gtk.Align.FILL)
-        nbar = len(st["por_dia"] or [])
-        if (not self._inicio_animado) and self._quiere_animar():
-            graf._progresos = [0.0] * nbar
-        self._graf_semana = graf
-        gcard.append(graf)
-
-        lcard = _tarjeta()
-        lcard.set_hexpand(True)
-        lcard.append(_lab(tx.ULTIMOS_DICTADOS, "titulo-seccion"))
-        if not ultimos:
-            lcard.append(_lab(tx.VACIO_DICTADOS, "vacio", wrap=True))
-        else:
-            for i, e in enumerate(ultimos):
-                if i:
-                    lcard.append(_sep())
-                fila = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-                fila.set_margin_top(8)
-                fila.set_margin_bottom(8)
-                meta = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-                chip = Gtk.Box()
-                chip.add_css_class("chip-meta")
-                chip.append(_lab(e.get("app") or "—", "meta"))
-                meta.append(chip)
-                hora_l = _lab(formatear_hora(e.get("fecha")), "meta")
-                hora_l.set_hexpand(True)
-                hora_l.set_xalign(1)
-                meta.append(hora_l)
-                fila.append(meta)
-                fila.append(_lab(e.get("texto") or "", "cuerpo-dictado", wrap=True, lineas=3))
-                lcard.append(fila)
-        root.append(self._par(gcard, lcard))
-
-        # Resumen de uso / gasto (abre el detalle)
-        try:
-            root.append(self._tarjeta_resumen_gasto())
-        except Exception:
-            pass
+        root.append(self._numeros_inicio(briefing))
+        for par in (
+            (self._bloque_agenda_inicio(briefing), self._bloque_tareas_inicio(briefing)),
+            (self._bloque_semana_inicio(st), self._bloque_dictados_inicio(ultimos)),
+        ):
+            fila = self._par(*par, sep=SEPARACION_BLOQUES)
+            fila.set_vexpand(True)
+            root.append(fila)
+        self._parejos_inicio = _mismo_alto(root)
 
         if (not self._inicio_animado) and self._debe_animar():
             self._entrada_bloques(root)
         if (not self._inicio_animado) and self.get_mapped() and self._quiere_animar():
             GLib.idle_add(self._lanzar_anims_inicio)
         return self._scroll(root)
+
+    def _heroe_inicio(self, d):
+        """Lo que pasa ahora o lo próximo, con el tiempo que falta (se actualiza solo)."""
+        eventos = list(d.get("eventos") or [])
+        barra = self._barra_inicio
+        heroe = self._heroe()
+        b_grabar = _boton(tx.INICIO_GRABAR, "boton-vidrio", self._al_grabar)
+        b_grabar.set_tooltip_text(tx.INICIO_GRABAR_TIP)
+        b_grabar.set_visible(False)
+        heroe._fila.append(b_grabar)
+        controles, cuerpo = barra.montar()
+        # Sin título («Trabajo · En curso…»): El usuario lo pidió afuera (2026-12-24). El lugar lo toma el
+        # campo para escribirle a Lexa, y el bloque queda en un solo renglón.
+        heroe._fila.remove(heroe._tit.get_parent())
+        cuerpo.set_hexpand(True)
+        cuerpo.set_valign(Gtk.Align.CENTER)
+        heroe._fila.insert_child_after(cuerpo, heroe._fila.get_first_child())
+        controles.set_hexpand(False)      # el ancho que sobra es para el campo, no para un hueco en el medio
+        heroe._fila.append(controles)
+        # La respuesta se abre debajo del renglón entero: adentro de `cuerpo` corría para abajo el nudo y «Hablar».
+        barra.panel.get_parent().remove(barra.panel)
+        heroe.append(barra.panel)
+        heroe.set_spacing(0)              # el aire del panel lo trae él: cerrado no ocupa nada
+        # Sin «Lo más urgente» ni «Probá decirle»: la tarea ya está en Tareas y los ejemplos viven en la
+        # página Lexa. El usuario los pidió afuera (2026-12-24) para que Inicio entre entero en la ventana.
+
+        def pintar():
+            v = hoy.evento_vivo(eventos)
+            # Grabar aparece cuando una reunión está por empezar o recién empezó, no durante todo un bloque largo.
+            cerca = v is not None and (
+                (v["estado"] != "en_curso" and v["restante_s"] <= 600)
+                or (v["estado"] == "en_curso" and v.get("pasado_s", 10 ** 6) <= 600))
+            b_grabar.set_visible(bool(cerca) and not grabador.esta_grabando())
+            if v is None:
+                heroe._tit.set_texto(tx.HOY_NADA_MAS if eventos else tx.HOY_NADA_AGENDADO)
+                n = len(d.get("tareas") or [])
+                heroe._det.set_texto(tx.pendientes_hoy(n) if n else tx.TAREAS_AL_DIA)
+                return
+            en_curso = v["estado"] == "en_curso"
+            heroe._tit.set_texto(hoy.sin_emoji(v["titulo"]))
+            cuanto = (tx.EVENTO_QUEDAN if en_curso else tx.EVENTO_FALTAN).format(t=hoy.texto_restante(v["restante_s"]))
+            heroe._det.set_texto(f"{tx.EVENTO_EN_CURSO} · {cuanto}" if en_curso else cuanto)
+
+        def actualizar():
+            if heroe.get_root() is None:
+                return False
+            pintar()
+            return True
+
+        pintar()
+        if eventos:
+            GLib.timeout_add_seconds(15, actualizar)
+        elif not agenda.conectado():
+            heroe._fila.append(_boton(tx.HOY_CONECTAR_CAL, "boton-vidrio", lambda: self.mostrar("calendario")))
+        return heroe
+
+    def _frase_ahorro(self):
+        """«Esta semana te ahorraste 2 horas escribiendo», si hay algo medido."""
+        try:
+            m = estadisticas.del_periodo("semana").get("minutos_ahorrados")
+        except Exception:
+            return ""
+        if not m or m < 1:
+            return ""
+        return tx.INICIO_AHORRO_SEMANA.format(t=" ".join(tiempo_ahorrado(int(m))))
+
+    def _salud_inicio(self):
+        """Una línea: todo anda, o qué falla y un botón que lleva a arreglarlo. Se mira en un hilo aparte."""
+        caja = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+        caja.add_css_class("salud-inicio")
+        caja.set_valign(Gtk.Align.START)
+        punto = Gtk.Box()
+        punto.add_css_class("punto-estado")
+        punto.set_valign(Gtk.Align.CENTER)
+        lab = _lab("", "meta")
+        lab.set_valign(Gtk.Align.CENTER)
+        boton = _boton(tx.INICIO_ARREGLAR, "boton-vidrio boton-chico", lambda: caja._ir())
+        boton.set_visible(False)
+        caja._ir = lambda: None
+        for w in (punto, lab, boton):
+            caja.append(w)
+        caja.set_visible(False)
+
+        def poner(clave, texto, rotulo=None, ir=None):
+            if caja.get_root() is None and caja.get_parent() is None:
+                return False
+            for c in ("activo", "inactivo", "aviso"):
+                punto.remove_css_class(c)
+            punto.add_css_class(clave)
+            lab.set_text(texto)
+            boton.set_visible(ir is not None)
+            if ir is not None:
+                boton.set_label(rotulo)
+                caja._ir = ir
+            caja.set_visible(True)
+            return False
+
+        def trabajo():
+            try:
+                est = lexa.estado()
+            except Exception:
+                est = {}
+            try:
+                faltan = self._faltan_conexiones()
+            except Exception:
+                faltan = []
+            a_sistema = lambda: self.mostrar("ajustes", pestana="sistema")
+            if est.get("clave") == "inactivo":
+                args = ("inactivo", est.get("texto") or tx.LEXA_NO_INSTALADA, tx.INICIO_ARREGLAR, a_sistema)
+            elif est and not est.get("microfono"):
+                args = ("inactivo", tx.INICIO_SIN_MIC, tx.INICIO_ARREGLAR, a_sistema)
+            elif faltan:
+                args = ("aviso", tx.INICIO_FALTA_CONECTAR, tx.INICIO_CONECTAR,
+                        lambda: self.mostrar("ajustes", pestana="claves"))
+            else:
+                args = ("activo", tx.INICIO_TODO_ANDA)
+            GLib.idle_add(poner, *args)
+
+        if paths.es_test():
+            trabajo_sync = trabajo
+            GLib.idle_add(lambda: trabajo_sync() and False)
+        else:
+            threading.Thread(target=trabajo, daemon=True).start()
+        return caja
+
+    def _urgente_inicio(self, d):
+        """La tarea que más apura, con lo que se puede hacer ya: marcarla hecha o pasarla a mañana."""
+        pend = list(d.get("tareas") or [])
+        if not pend:
+            return None
+        t = pend[0]
+        uid = str(t.get("uid") or "")
+        fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(10))
+        fila.add_css_class("urgente-inicio")
+        rot = _lab(tx.INICIO_URGENTE, "meta")
+        rot.set_valign(Gtk.Align.CENTER)
+        fila.append(rot)
+        tit = _lab(hoy.sin_emoji(t.get("texto")), "cuerpo", wrap=True, lineas=1)
+        tit.set_hexpand(True)
+        tit.set_valign(Gtk.Align.CENTER)
+        fila.append(tit)
+        if t.get("vencimiento"):
+            v = _lab(t["vencimiento"], "meta")
+            v.set_valign(Gtk.Align.CENTER)
+            fila.append(v)
+        b_h = _boton(tx.INICIO_HECHA, "boton-vidrio boton-chico", lambda: self._toggle_tarea(uid, True))
+        fila.append(b_h)
+        if uid.startswith("t:"):
+            b_m = _boton(tx.INICIO_MANANA, "boton-ghost boton-mini", lambda: self._tarea_a_manana(uid))
+            b_m.set_tooltip_text(tx.INICIO_MANANA_TIP)
+            fila.append(b_m)
+        return fila
+
+    def _tarea_a_manana(self, uid):
+        manana = paths.hoy() + datetime.timedelta(days=1)
+        try:
+            ok = bool(tareas.posponer(uid, hasta=manana))
+        except Exception:
+            ok = False
+        self.aviso(tx.INICIO_PASADA_MANANA if ok else tx.NO_PUDE, check=ok)
+        if ok and self._pagina in ("inicio", "agenda"):
+            self._recargar()
+
+    def _tarea_rapida(self, entrada):
+        texto = entrada.get_text().strip()
+        if not texto:
+            return
+        try:
+            tareas.crear(texto, vencimiento=paths.hoy().isoformat())
+        except Exception as err:
+            self.aviso(error_humano(err))
+            return
+        entrada.set_text("")
+        self.aviso(tx.INICIO_TAREA_CREADA, check=True)
+        self._recargar()
+
+    def _evento_rapido(self):
+        """Agendar se le pide a Lexa: deja «Agendá » escrito en la barra de Inicio."""
+        self._barra_inicio.escribir(tx.INICIO_AGENDA_PREFIJO)
+
+    def _primeros_pasos(self, ultimos):
+        """Para quien recién llega: tres pasos que se van tildando. Desaparece al completarlos u ocultarlo."""
+        try:
+            if str(ajustes.leer("pasos_ocultos") or "") == "1":
+                return None
+            conectado = not self._faltan_conexiones()
+            dicto = bool(ultimos)
+            ordeno = bool(lexa.leer_ordenes(n=1))
+        except Exception:
+            return None
+        if conectado and dicto and ordeno:
+            return None
+        card = self._bloque_lexa(
+            tx.PASOS_TIT, _boton(tx.PASOS_OCULTAR, "boton-ghost", self._ocultar_pasos), alto=0)
+        card.add_css_class("primeros-pasos")
+        pasos = (
+            (conectado, tx.PASO_CONECTAR, tx.INICIO_CONECTAR, self._empezar_gratis),
+            (dicto, tx.PASO_DICTAR.format(tecla=arranque.teclas_dictado()[0]), None, None),
+            (ordeno, tx.PASO_ORDEN, tx.PASO_ORDEN_BTN, self._barra_inicio.enfocar_campo),
+        )
+        filas = []
+        for hecho, texto, rotulo, fn in pasos:
+            fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(12))
+            fila.add_css_class("fila-bloque")
+            marca = Gtk.Box()
+            marca.add_css_class("check")
+            marca.set_valign(Gtk.Align.CENTER)
+            if hecho:
+                marca.add_css_class("hecho")
+                ok = Gtk.Image.new_from_icon_name("object-select-symbolic")
+                ok.set_pixel_size(px(11))
+                ok.add_css_class("check-ok")
+                ok.set_halign(Gtk.Align.CENTER)
+                ok.set_hexpand(True)
+                marca.append(ok)
+            fila.append(marca)
+            lab = _lab(texto, "cuerpo", wrap=True, lineas=1)
+            lab.set_hexpand(True)
+            lab.set_valign(Gtk.Align.CENTER)
+            if hecho:
+                lab.set_opacity(0.78)
+            fila.append(lab)
+            if fn is not None and not hecho:
+                fila.append(_boton(rotulo, "boton-vidrio boton-chico", fn))
+            filas.append(fila)
+        self._poner_filas(card, filas)
+        return card
+
+    def _ocultar_pasos(self):
+        try:
+            ajustes.guardar("pasos_ocultos", "1")
+        except Exception as err:
+            self.aviso(error_humano(err))
+            return
+        self._recargar()
+
+    def _numeros_inicio(self, briefing):
+        hechas = int(briefing.get("tareas_hechas") or 0)
+        total = hechas + len(briefing.get("tareas") or [])
+
+        def armar(p):
+            d, o = estadisticas.del_periodo(p), lexa.del_periodo(p)
+            sub_d, col_d = self._contra_antes(p, d["palabras"], d["palabras_antes"], tx.PERIODO_LARGO[p])
+            sub_o, col_o = self._contra_antes(p, o["hechas"], o["hechas_antes"], tx.PERIODO_LARGO[p])
+            return (
+                (tx.KPI_PALABRAS_DICT, d["palabras"], miles, sub_d, self._mini(d["serie"]), col_d),
+                (tx.KPI_ORDENES, o["hechas"], miles, sub_o, self._mini(o["serie"]), col_o),
+                self._tarjeta_ahorro(d),
+                (tx.KPI_HECHAS_HOY, hechas, str, tx.DE_TOTAL_DIA.format(total=total) if total else tx.SIN_TAREAS_AUN,
+                 self._barrita(hechas, total), ""),
+            )
+        return self._bloque_numeros(armar, self._firma_numeros)
+
+    def _bloque_semana_inicio(self, st):
+        card = self._bloque_lexa(tx.ULTIMOS_7, alto=ALTO_INICIO)
+        card.append(_lab(tx.PALABRAS_N.format(n=miles(st["palabras_semana"])), "meta"))
+        graf = grafico_barras(Gtk, st["por_dia"], alto=px(64))
+        graf.set_vexpand(True)
+        graf.set_valign(Gtk.Align.FILL)
+        if (not self._inicio_animado) and self._quiere_animar():
+            graf._progresos = [0.0] * len(st["por_dia"] or [])
+        self._graf_semana = graf
+        card.append(graf)
+        return card
+
+    def _bloque_dictados_inicio(self, ultimos):
+        b = _boton(tx.VER_TODOS, "boton-ghost", lambda: self.mostrar("historial")) if ultimos else None
+        card = self._bloque_lexa(tx.ULTIMOS_DICTADOS, b, alto=ALTO_INICIO)
+        if not ultimos:
+            card.append(_lab(tx.VACIO_DICTADOS.format(dictar=arranque.teclas_dictado()[0]), "vacio", wrap=True))
+            return card
+        filas = []
+        for e in ultimos:
+            fila = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            fila.add_css_class("fila-bloque")
+            fila.set_valign(Gtk.Align.CENTER)
+            meta = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            meta.append(_lab(e.get("app") or "—", "meta"))
+            hora_l = _lab(formatear_hora(e.get("fecha")), "meta")
+            hora_l.set_hexpand(True)
+            hora_l.set_xalign(1)
+            meta.append(hora_l)
+            b_cop = _boton(tx.BTN_COPIAR, "boton-ghost boton-mini al-pasar", lambda t=e.get("texto") or "": self._copiar(t))
+            b_cop.set_tooltip_text(tx.INICIO_COPIAR_TIP)
+            meta.append(b_cop)
+            fila.add_css_class("con-al-pasar")
+            fila.append(meta)
+            fila.append(_lab(e.get("texto") or "", "cuerpo-dictado", wrap=True, lineas=1))
+            filas.append(fila)
+        self._poner_filas(card, filas)
+        return card
+
+    @staticmethod
+    def _frase_del_dia(d):
+        """El día en una frase: cuántos eventos y tareas."""
+        return tx.frase_dia(len(d.get("eventos") or []), len(d.get("tareas") or []))
 
     def _entrada_bloques(self, root):
         """Entrada escalonada: cada bloque sube 14 px, 250 ms, 40 ms entre bloques."""
@@ -3835,11 +4289,11 @@ class Ventana(Adw.ApplicationWindow):
             hijo.add_css_class(f"entra-d{min(i, 6)}")
             hijo, i = hijo.get_next_sibling(), i + 1
 
-    def _contar_al_mapear(self, lab, destino, sufijo=""):
+    def _contar_al_mapear(self, lab, destino, escribir=str):
         """Cuenta 0 → destino una vez, 800 ms, al mostrarse la etiqueta."""
         if not self._debe_animar():
             return
-        lab.set_text(f"0{sufijo}")
+        lab.set_text(escribir(0))
         hecho = {"v": False}
 
         def al_mapear(*_a):
@@ -3847,7 +4301,7 @@ class Ventana(Adw.ApplicationWindow):
                 return
             hecho["v"] = True
             self._animar(lab, 0, float(destino), 800,
-                         lambda v: lab.set_text(f"{int(round(v))}{sufijo}"))
+                         lambda v: lab.set_text(escribir(int(round(v)))))
 
         lab.connect("map", al_mapear)
 
@@ -3915,7 +4369,8 @@ class Ventana(Adw.ApplicationWindow):
         cab.append(_lab(tx.VER_DETALLE, "meta"))
         card.append(cab)
         try:
-            g = gasto.leer_gasto_mes()
+            u = gasto.unificado()
+            g = {"usd": u["hoy"]["total"], "usd_mes": u["mes_p"]["total"]}
         except Exception:
             g = {"usd": 0, "usd_mes": 0}
         try:
@@ -3963,136 +4418,94 @@ class Ventana(Adw.ApplicationWindow):
         return card
 
     def _bloque_agenda_inicio(self, d):
-        card = _tarjeta()
-        card.add_css_class("tarjeta-hoy")
-        card.add_css_class("tarjeta-inicio-agenda")
-        card.set_hexpand(True)
-        card.append(self._titulo_bloque_hoy("x-office-calendar-symbolic", tx.HOY_AGENDA))
         eventos = list(d.get("eventos") or [])
-        vivo_tit = None
-        if eventos:
-            vivo = self._cuenta_regresiva(eventos)
-            if vivo is not None:
-                card.append(vivo)
-                v = hoy.evento_vivo(eventos)
-                vivo_tit = v["titulo"] if v else None
+        b = _boton(tx.VER_TODA, "boton-ghost", lambda: self.mostrar("calendario")) if eventos else None
+        card = self._bloque_lexa(tx.HOY_AGENDA, b, alto=ALTO_INICIO)
+
+        def pie():
+            """Con lugar libre, el bloque ofrece agregar en vez de quedar vacío."""
+            hueco = Gtk.Box()
+            hueco.set_vexpand(True)
+            card.append(hueco)
+            b_ag = _boton(tx.INICIO_AGREGAR_EVENTO, "boton-ghost boton-mini", self._evento_rapido)
+            b_ag.set_tooltip_text(tx.INICIO_AGREGAR_EVENTO_TIP)
+            b_ag.set_margin_bottom(px(5))   # queda a la misma distancia del borde que «Ver agenda» arriba
+            card.append(b_ag)
+
         if not eventos:
             card.append(_lab(tx.HOY_VACIO_AGENDA, "vacio", wrap=True))
-            if not agenda.conectado():
-                card.append(_boton(tx.HOY_CONECTAR_CAL, "boton-vidrio",
-                                   lambda: self.mostrar("calendario")))
+            pie()
             return card
-        # El evento destacado ya está arriba: la lista muestra el resto, en una línea cada uno.
-        resto = list(eventos)
-        if vivo_tit is not None:
-            for i, e in enumerate(resto):
-                if (e.get("titulo") or "") == vivo_tit:
-                    del resto[i]
-                    break
-        tope = 3
-        for e in resto[:tope]:
-            fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-            fila.set_margin_top(2)
+        # Con más de los que entran quedan los que faltan, no los que ya pasaron.
+        ahora = datetime.datetime.now().astimezone()
+        faltan = [e for e in eventos if not (hasattr(e.get("end"), "tzinfo") and e["end"].astimezone() <= ahora)]
+        ver = eventos if len(eventos) <= FILAS_INICIO else (faltan or eventos)
+        filas = []
+        for e in ver[:FILAS_INICIO]:
+            fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(12))
+            fila.add_css_class("fila-bloque")
             hora = _lab(e.get("hora") or "", "meta")
-            hora.set_size_request(px(56), -1)
+            hora.set_size_request(px(64), -1)
             fila.append(hora)
             tit = _lab(hoy.sin_emoji(e.get("titulo")), "cuerpo", wrap=True, lineas=1)
             tit.set_hexpand(True)
+            tit.set_valign(Gtk.Align.CENTER)
             if e.get("lugar"):
                 tit.set_tooltip_text(e["lugar"])
             fila.append(tit)
             if e.get("cuando"):
-                fila.append(_lab(e["cuando"], "en-min"))
-            card.append(fila)
-        if len(resto) > tope:
-            mas = _lab(tx.MAS_HOY_N.format(n=len(resto) - tope), "meta")
-            mas.set_margin_top(2)
-            card.append(mas)
+                fila.append(_lab(e["cuando"], "meta"))
+            filas.append(fila)
+        self._poner_filas(card, filas, FILAS_INICIO)
+        if len(filas) < FILAS_INICIO:
+            pie()
         return card
 
-    def _cuenta_regresiva(self, eventos):
-        """Evento en curso o próximo con tiempo restante que se actualiza solo."""
-        v = hoy.evento_vivo(eventos)
-        if v is None:
-            return None
-        caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        caja.add_css_class("cuenta-regresiva")
-        lab_estado = _lab("", "etiqueta")
-        lab_tiempo = _lab("", "cuenta-regresiva-num")
-        lab_tit = _lab(hoy.sin_emoji(v["titulo"]), "cuerpo", wrap=True, lineas=1)
-        barra = Gtk.ProgressBar()
-        barra.add_css_class("barra-evento")
-        caja.append(lab_estado)
-        caja.append(lab_tiempo)
-        caja.append(lab_tit)
-        caja.append(barra)
 
-        def pintar(v):
-            en_curso = v["estado"] == "en_curso"
-            lab_estado.set_text(tx.EVENTO_EN_CURSO if en_curso else tx.EVENTO_PROXIMO)
-            lab_tiempo.set_text(
-                (tx.EVENTO_QUEDAN if en_curso else tx.EVENTO_FALTAN).format(t=hoy.texto_restante(v["restante_s"]))
-            )
-            lab_tit.set_texto(hoy.sin_emoji(v["titulo"]))
-            barra.set_visible(en_curso)
-            barra.set_fraction(v["frac"])
-            if v["restante_s"] <= 600:
-                caja.add_css_class("urgente")
-            else:
-                caja.remove_css_class("urgente")
-
-        pintar(v)
-
-        def actualizar():
-            if caja.get_root() is None:
-                return False
-            nuevo = hoy.evento_vivo(eventos)
-            if nuevo is not None:
-                pintar(nuevo)
-            return True
-
-        GLib.timeout_add_seconds(15, actualizar)
-        return caja
 
     def _bloque_tareas_inicio(self, d):
-        card = _tarjeta()
-        card.add_css_class("tarjeta-hoy")
-        card.add_css_class("tarjeta-inicio-tareas")
-        card.set_hexpand(True)
-        card.append(self._titulo_bloque_hoy("view-list-symbolic", tx.HOY_TAREAS))
-        n_t = len(d.get("tareas") or [])
+        pend = list(d.get("tareas") or [])
         n_h = int(d.get("tareas_hechas") or 0)
-        if not n_t and not n_h:
-            card.append(_lab(tx.HOY_VACIO_TAREAS, "vacio", wrap=True))
-        else:
-            cab = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
-            cab.append(anillo_tareas(Gtk, n_h, n_h + n_t,
-                                     reducir_fn=lambda: not self._debe_animar()))
-            col_c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            col_c.set_valign(Gtk.Align.CENTER)
-            col_c.append(_lab(
-                tx.pendientes_hoy(n_t) if n_t else tx.TAREAS_AL_DIA,
-                "cuenta-regresiva-num"))
-            col_c.append(_lab(tx.hechas_hoy(n_h), "meta"))
-            cab.append(col_c)
-            card.append(cab)
-            tope = 4
-            for t in d["tareas"][:tope]:
-                fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-                fila.set_margin_top(2)
-                fila.append(self._check_tarea(False, t.get("uid")))
-                tit = _lab(hoy.sin_emoji(t.get("texto")), "cuerpo", wrap=True, lineas=1)
-                tit.set_hexpand(True)
-                fila.append(tit)
-                if t.get("vencimiento"):
-                    fila.append(_lab(t["vencimiento"], "meta"))
-                if t.get("responsable"):
-                    fila.append(self._badge_responsable(t["responsable"]))
-                card.append(fila)
-            if n_t > tope:
-                mas = _lab(tx.MAS_N.format(n=n_t - tope), "meta")
-                mas.set_margin_top(2)
-                card.append(mas)
+        b = _boton(tx.VER_TODAS, "boton-ghost", lambda: self.mostrar("tareas")) if pend or n_h else None
+        card = self._bloque_lexa(tx.HOY_TAREAS, b, alto=ALTO_INICIO)
+
+        def pie():
+            hueco = Gtk.Box()
+            hueco.set_vexpand(True)
+            card.append(hueco)
+            entrada = Gtk.Entry()
+            entrada.add_css_class("tarea-rapida")
+            entrada.set_placeholder_text(tx.INICIO_NUEVA_TAREA)
+            entrada.connect("activate", self._tarea_rapida)
+            card.append(entrada)
+
+        if not pend:
+            card.append(_lab(tx.TAREAS_AL_DIA if n_h else tx.HOY_VACIO_TAREAS, "vacio", wrap=True))
+            pie()
+            return card
+        filas = []
+        for t in pend[:FILAS_INICIO]:
+            fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(12))
+            fila.add_css_class("fila-bloque")
+            fila.append(self._check_tarea(False, t.get("uid")))
+            tit = _lab(hoy.sin_emoji(t.get("texto")), "cuerpo", wrap=True, lineas=1)
+            tit.set_hexpand(True)
+            tit.set_valign(Gtk.Align.CENTER)
+            fila.append(tit)
+            if t.get("vencimiento"):
+                fila.append(_lab(t["vencimiento"], "meta"))
+            if t.get("responsable"):
+                fila.append(self._badge_responsable(t["responsable"]))
+            if str(t.get("uid") or "").startswith("t:"):
+                b_m = _boton(tx.INICIO_MANANA, "boton-ghost boton-mini al-pasar",
+                             lambda u=t.get("uid"): self._tarea_a_manana(u))
+                b_m.set_tooltip_text(tx.INICIO_MANANA_TIP)
+                fila.add_css_class("con-al-pasar")
+                fila.append(b_m)
+            filas.append(fila)
+        self._poner_filas(card, filas, FILAS_INICIO)
+        if len(filas) < FILAS_INICIO:
+            pie()
         return card
 
     def _titulo_bloque_hoy(self, icono, titulo):
@@ -4102,7 +4515,7 @@ class Ventana(Adw.ApplicationWindow):
         img.set_pixel_size(px(16))
         img.add_css_class("ico-bloque")
         fila.append(img)
-        fila.append(_lab(titulo, "etiqueta"))
+        fila.append(_lab(titulo, "titulo-seccion"))
         return fila
 
     def _tarjeta_hoy(self, d=None):
@@ -4120,8 +4533,8 @@ class Ventana(Adw.ApplicationWindow):
         acc.add_css_class("fila-hoy-acc")
         acc.set_valign(Gtk.Align.CENTER)
         acc.set_halign(Gtk.Align.END)
-        b1 = _boton(tx.HOY_RESUMEN, "boton-vidrio boton-hoy", self._abrir_diario)
-        b2 = _boton(tx.HOY_LEER, "boton-vidrio boton-hoy", self._al_leer_hoy)
+        b1 = _boton(tx.HOY_RESUMEN, "boton-vidrio", self._abrir_diario)
+        b2 = _boton(tx.HOY_LEER, "boton-vidrio", self._al_leer_hoy)
         acc.append(b1)
         acc.append(b2)
         # Los botones bajan debajo del título si no entran.
@@ -4245,23 +4658,76 @@ class Ventana(Adw.ApplicationWindow):
         return outer
 
     def _pag_lexa(self):
+        """Una sola pantalla: estado y ejemplos, cuatro números y cinco bloques del mismo alto."""
         est = lexa.estado()
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_PAGINA)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_BLOQUES)
         root.add_css_class("pagina")
+        root.add_css_class("pagina-justa")
         root.append(self._cabecera_pagina("lexa", tx.LEXA_SUB))
+        self._parejos = None
+        root.append(self._heroe_lexa(est))
+        root.append(self._numeros_lexa())
+        filas = (
+            self._par(self._bloque_ordenes_lexa(), self._bloque_pedidos_lexa(), sep=SEPARACION_BLOQUES),
+            self._par(self._bloque_no_entendio(), self._bloque_mejora(), sep=SEPARACION_BLOQUES),
+            self._bloque_semanas_lexa(),
+        )
+        for w in filas:
+            w.set_vexpand(True)   # lo que sobre de pantalla se reparte igual entre las tres filas
+            root.append(w)
+        self._parejos = _mismo_alto(root)
+        if self._debe_animar() and not getattr(self, "_lexa_animada", False):
+            self._lexa_animada = True
+            self._entrada_bloques(root)
+        self._graf_gasto = None
+        self._graf_ordenes = None
+        return self._scroll(root)
 
-        heroe = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+    def _bloque_lexa(self, titulo, accion=None, alto=ALTO_BLOQUE):
+        """Tarjeta de alto parejo: título y, a la derecha, a lo sumo una acción suave. alto=0: el de su contenido."""
+        card = _tarjeta()
+        card.add_css_class("bloque-parejo" if alto else "bloque-libre")
+        card.set_hexpand(True)
+        if alto:
+            card.set_size_request(-1, px(alto))
+        cab = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        cab.add_css_class("cab-bloque")
+        tit = _lab(titulo, "titulo-seccion")
+        tit.set_hexpand(True)
+        tit.set_ellipsize(Pango.EllipsizeMode.END)
+        cab.append(tit)
+        if accion is not None:
+            accion.add_css_class("boton-mini")
+            accion.set_valign(Gtk.Align.CENTER)
+            cab.append(accion)
+        card.append(cab)
+        return card
+
+    @staticmethod
+    def _repartir(filas, lleno=FILAS_BLOQUE):
+        """Con el bloque lleno, las filas ocupan todo el alto en partes iguales."""
+        if len(filas) >= lleno:
+            for f in filas:
+                f.set_vexpand(True)
+
+    def _poner_filas(self, card, filas, lleno=FILAS_BLOQUE):
+        """Filas de un bloque, pegadas y con una línea fina entre ellas."""
+        caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        for i, fila in enumerate(filas):
+            if i:
+                caja.append(_sep())
+            caja.append(fila)
+        self._repartir(filas, lleno)
+        card.append(caja)
+
+    def _heroe_lexa(self, est):
+        heroe = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(8))
         heroe.add_css_class("heroe-lexa")
         heroe.set_hexpand(True)
         orbe = esfera_viva(
-            Gtk, px(68), reducir_fn=lambda: not self._debe_animar(),
-            estado=est["clave"],
-        )
+            Gtk, px(36), reducir_fn=lambda: not self._debe_animar(), estado=est["clave"])
         orbe.set_valign(Gtk.Align.CENTER)
         self._orbe_lexa = orbe
-        fila_e = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        fila_e.add_css_class("estado-lexa")
-        fila_e.set_valign(Gtk.Align.CENTER)
         punto = Gtk.Box()
         punto.add_css_class("punto-estado")
         punto.add_css_class(est["clave"])
@@ -4274,221 +4740,163 @@ class Ventana(Adw.ApplicationWindow):
         col_e = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         col_e.append(lab_e)
         col_e.append(lab_d)
-        fila_e.append(punto)
-        fila_e.append(col_e)
         self._onda_lexa = None
-        izq = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(14))
+        izq = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(12))
         izq.add_css_class("centro-lexa")
         izq.set_valign(Gtk.Align.CENTER)
-        izq.append(orbe)
-        izq.append(fila_e)
-
-        k = lexa.kpis()
-        por_dia = [x[1] for x in lexa.ordenes_por_dia(n=7)]
-        horas = lexa.por_hora_mes()
-        pico = horas.index(max(horas)) if any(horas) else None
-        reducir = lambda: not self._debe_animar()
-        tiles = []
-        ayer_n = por_dia[-2] if len(por_dia) >= 2 else 0
-        dif = int(k["hoy"]) - int(ayer_n)
-        sub_hoy = (tx.VS_AYER.format(signo="+" if dif >= 0 else "−", cifra=abs(dif)) if ayer_n or k["hoy"] else tx.SIN_ORDENES_AUN)
-        for tit_s, num, sufijo, sub, serie in (
-            (tx.ORDENES_HOY, int(k["hoy"]), tx.GRABACIONES_SUB, sub_hoy, por_dia),
-            (tx.ENTENDIO, int(k["resueltas_mes"]), " %", tx.ORDENES_DE_MES.format(n=k['mes']), None),
-            (tx.HORA_PICO, pico, " h", (tx.ORDENES_A_HORA.format(n=horas[pico]) if pico is not None else tx.SIN_DATOS), None),
-            (tx.SIN_GASTAR_IA, int(k["local_mes"]), " %", tx.SE_RESUELVEN_LOCAL, None),
-        ):
-            t_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            t_box.add_css_class("stat-lexa")
-            t_box.set_valign(Gtk.Align.CENTER)
-            t_box.append(_lab(tit_s, "etiqueta"))
-            lab_n = _lab(f"{num}{sufijo}" if num is not None else "—", "numero")
-            t_box.append(lab_n)
-            meta_s = _lab(sub, "meta")
-            if tit_s == tx.ORDENES_HOY and dif:
-                meta_s.add_css_class("delta-sube" if dif >= 0 else "delta-baja")
-            t_box.append(meta_s)
-            if serie and len(serie) >= 2:
-                mini = minigrafico(Gtk, serie, alto=px(34), reducir_fn=reducir)
-                mini.set_margin_top(2)
-                t_box.append(mini)
-            elif sufijo == " %":
-                barra = barra_pedido(
-                    Gtk, (num or 0) / 100.0, retraso_ms=200, reducir_fn=reducir,
-                    color=_dib._verde if (tit_s == tx.ENTENDIO and (num or 0) >= 80) else _dib._acento)
-                barra.set_margin_top(px(14))
-                t_box.append(barra)
-            elif pico is not None:
-                tira = tira_horas(Gtk, horas, alto=px(34), reducir_fn=reducir)
-                tira.set_margin_top(2)
-                t_box.append(tira)
-            if num:
-                self._contar_al_mapear(lab_n, num, sufijo)
-            tiles.append(t_box)
-        stats = _flujo(tiles, 4, 0)
-        izq.set_hexpand(False)
-        heroe.set_spacing(px(14))
-        izq.set_valign(Gtk.Align.START)
+        for w in (orbe, punto, col_e):
+            izq.append(w)
+        # Solo aparece si algo falla: lleva a donde se arregla con un botón.
+        b_arr = _boton(tx.LEXA_ARREGLAR, "boton-vidrio",
+                       lambda: self.mostrar("ajustes", pestana="sistema"))
+        b_arr.set_valign(Gtk.Align.CENTER)
+        b_arr.set_visible(est["clave"] == "inactivo" or not est.get("microfono"))
+        self._btn_arreglar_lexa = b_arr
+        izq.append(b_arr)
         controles, cuerpo = self._barra.montar()
         cab = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(14))
         cab.append(izq)
         cab.append(controles)
         heroe.append(cab)
         heroe.append(cuerpo)
-        sep_h = _sep()
-        heroe.append(sep_h)
-        heroe.append(stats)
 
-        tops_box = _tarjeta()
-        tops_box.set_hexpand(True)
-        tops_box.append(_lab(tx.LO_QUE_MAS, "titulo-seccion"))
-        tops = lexa.top_pedidos(n=5)
-        if not tops:
-            tops_box.append(_lab(tx.SIN_REPETIDOS, "vacio", wrap=True))
-        else:
-            max_n = max(int(t.get("n") or 1) for t in tops) or 1
-            filas_top = []
-            for t in tops:
-                n = int(t.get("n") or 0)
-                fila = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-                fila.add_css_class("top-pedido")
-                fila.set_margin_top(6)
-                fila.set_margin_bottom(4)
-                cab = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-                flab = _lab(t.get("frase") or "", "cuerpo", wrap=True, lineas=1)
-                flab.set_hexpand(True)
-                cab.append(flab)
-                cab.append(_lab(str(n), "meta"))
-                fila.append(cab)
-                cuenta = cab.get_last_child()
-                if self._debe_animar():
-                    cuenta.set_text("0")
+        heroe.append(self._ejemplos(tx.LEXA_EJEMPLOS, self._barra.mandar, tip=tx.LEXA_EJEMPLO_TIP_MANDA))
+        return heroe
 
-                def al_valor(k, lab=cuenta, n=n):
-                    lab.set_text(str(int(round(n * k))))
+    @staticmethod
+    def _ejemplos(frases, al_tocar, tip=None):
+        """«Probá decirle» y tres frases que cambian cada día. Tocar una la manda (o la deja escrita, según al_tocar)."""
+        fila = [_lab(tx.LEXA_PROBA, "meta")]
+        fila[0].set_valign(Gtk.Align.CENTER)
+        n = len(frases)
+        base = paths.hoy().toordinal() * 3
+        for i in range(min(3, n)):
+            frase = frases[(base + i) % n]
+            b = _boton(f"“{frase}”", "boton-ghost", lambda f=frase: al_tocar(f))
+            b.add_css_class("boton-mini")
+            b.add_css_class("ejemplo")
+            b.set_tooltip_text(tip or tx.LEXA_EJEMPLO_TIP)
+            fila.append(b)
+        fb = _flujo(fila, 4, sep=8, homogeneo=False)
+        fb.set_halign(Gtk.Align.START)      # juntos a la izquierda, no repartidos por todo el ancho
+        return fb
 
-                barra = barra_pedido(
-                    Gtk, n / max_n, retraso_ms=140 + 70 * len(filas_top),
-                    al_valor=al_valor, reducir_fn=lambda: not self._debe_animar(),
-                    color=_dib._acento,
-                )
-                filas_top.append(barra)
-                fila.append(barra)
-                tops_box.append(fila)
-        mcard = _tarjeta()
-        mcard.set_hexpand(True)
-        mcard.append(_lab(tx.LEXA_MAPA_CALOR, "titulo-seccion"))
-        grid = lexa.mapa_calor()
-        if not any(any(f) for f in grid):
-            mcard.append(_lab(tx.SIN_ORDENES_4S, "vacio", wrap=True))
-        else:
-            mcard.append(mapa_calor(Gtk, grid, reducir_fn=reducir))
-            if any(horas):
-                mcard.append(_lab(tx.TOTAL_POR_HORA.format(pico=pico, n=horas[pico]), "meta"))
-                graf_h = tira_horas(Gtk, horas, alto=px(70), reducir_fn=reducir)
-                mcard.append(graf_h)
+    def _ejemplo_en_lexa(self, frase):
+        """Un ejemplo tocado en otra pantalla: abre Lexa y se lo pide."""
+        self.mostrar("lexa")
+        self._barra.mandar(frase)
 
-        semanas = lexa.acierto_por_semana()
-        res = lexa.resolucion_mes()
-        jcard = _tarjeta()
-        jcard.set_hexpand(True)
-        jcab = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        jtit = _lab(tx.LEXA_MEJORA, "titulo-seccion")
-        jtit.set_hexpand(True)
-        jcab.append(jtit)
-        if len(semanas) >= 2:
-            d_s = semanas[-1]["pct"] - semanas[-2]["pct"]
-            jdel = _lab(tx.PTS_VS_SEMANA.format(signo="+" if d_s >= 0 else "−", n=abs(d_s)), "meta")
-            jdel.add_css_class("delta-sube" if d_s >= 0 else "delta-baja")
-            jcab.append(jdel)
-        jcard.append(jcab)
-        if len(semanas) < 2:
-            jcard.append(_lab(tx.MEJORA_FALTAN, "vacio", wrap=True))
-        else:
-            jcard.append(_lab(tx.MEJORA_PORCENTAJE, "meta"))
-            etiq = []
-            for w_ in semanas:
-                d_ = w_["lunes"]
-                etiq.append(f"{int(d_[8:10])} " + tx.MESES_CORTO[int(d_[5:7]) - 1])
-            jcard.append(linea_tendencia(Gtk, [w_["pct"] for w_ in semanas], etiq,
-                                         alto=px(110), reducir_fn=reducir))
-        if sum(res.values()):
-            jcard.append(_lab(tx.COMO_SE_RESOLVIO, "meta"))
-            jcard.append(barra_apilada(Gtk, [
-                ("Local", res["local"], "acento"), (tx.IA, res["ia"], "claro"),
-                (tx.CHARLA, res["charla"], "gris"), (tx.NO_ENTENDIO, res["fallo"], "grafito"),
-            ], reducir_fn=reducir))
+    def _heroe(self, titulo="", detalle="", contenido=None, ejemplos=()):
+        """La cabecera de Lexa para las otras pantallas: el nudo, qué pasa ahora y qué se le puede pedir."""
+        heroe = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(8))
+        heroe.add_css_class("heroe-lexa")
+        heroe.set_hexpand(True)
+        nudo = esfera_viva(Gtk, px(36), reducir_fn=lambda: not self._debe_animar())
+        nudo.set_valign(Gtk.Align.CENTER)
+        fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(12))
+        fila.append(nudo)
+        if contenido is None:
+            contenido = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            heroe._tit = _lab(titulo, "titulo-seccion", wrap=True, lineas=1)
+            heroe._det = _lab(detalle, "meta", wrap=True, lineas=1)
+            contenido.append(heroe._tit)
+            contenido.append(heroe._det)
+            contenido.set_valign(Gtk.Align.CENTER)
+        contenido.set_hexpand(True)
+        fila.append(contenido)
+        heroe._fila = fila
+        heroe.append(fila)
+        if ejemplos:
+            heroe.append(self._ejemplos(ejemplos, self._ejemplo_en_lexa, tip=tx.LEXA_EJEMPLO_TIP_MANDA))
+        return heroe
 
-        ncard = _tarjeta()
-        ncard.set_hexpand(True)
-        ncard.append(_lab(tx.LEXA_NO_ENTENDI, "titulo-seccion"))
-        ncard.append(_lab(tx.LEXA_NO_ENTENDI_DET, "meta", wrap=True))
-        perdidas = lexa.no_entendidas(n=3)
-        if not perdidas:
-            ncard.append(_lab(tx.SIN_NO_ENTENDIDAS, "vacio", wrap=True))
-        for i, pe in enumerate(perdidas):
-            if i:
-                ncard.append(_sep())
-            fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-            fila.set_margin_top(8)
-            fila.set_margin_bottom(8)
-            if self._debe_animar():
-                fila.set_opacity(0.0)
-                GLib.timeout_add(
-                    300 + 60 * i,
-                    lambda f=fila: (f.add_css_class("item-entra"), f.set_opacity(1.0), False)[-1],
-                )
-            flab = _lab(f"“{pe['frase']}”", "cuerpo", wrap=True, lineas=1)
-            flab.set_hexpand(True)
-            fila.append(flab)
-            fila.append(_lab(f"{pe['n']}×", "meta"))
-            ref = {}
-            b_ens = _boton(
-                tx.LEXA_ENSENAR, "boton-vidrio",
-                lambda f=pe["frase"], r=ref, fl=fila: self._dialogo_ensenar(f, r.get("b"), fl),
+    def _numeros_lexa(self):
+        """Cuatro tarjetas iguales: rótulo, número con su dibujo al lado y una aclaración."""
+        reducir = lambda: not self._debe_animar()
+
+        def barra(pct, color):
+            return barra_pedido(Gtk, (pct or 0) / 100.0, retraso_ms=200, reducir_fn=reducir, color=color)
+
+        def parte(bien, n):
+            """Con pocas órdenes un porcentaje engaña: se dice «3 de 3»."""
+            if not n:
+                return None, str
+            if n < MIN_PORCENTAJE:
+                return bien, lambda v: tx.N_DE_M.format(n=v, m=n)
+            return int(round(100.0 * bien / n)), lambda v: f"{v} %"
+
+        def armar(p):
+            o, d = lexa.del_periodo(p), estadisticas.del_periodo(p)
+            sub, color = self._contra_antes(p, o["hechas"], o["hechas_antes"], tx.PERIODO_LARGO[p])
+            n = o["medibles"]
+            horas = [a + b for a, b in zip(o["horas"], d["horas"])]      # todo lo que se usa Lexa: dictar y pedir
+            usos = max(horas)
+            pico = horas.index(usos) if usos else None
+            v_ent, f_ent = parte(o["bien"], n)
+            v_loc, f_loc = parte(o["locales"], n)
+            nada = tx.SOLO_CHARLA if o["charla"] else tx.SIN_ORDENES_AUN
+            return (
+                (tx.KPI_ORDENES, o["hechas"], miles, sub, self._mini(o["serie"]), color),
+                (tx.ENTENDIO, v_ent, f_ent, (tx.de_ordenes(n) if n >= MIN_PORCENTAJE else tx.ORDENES_SUELTAS) if n else nada,
+                 barra(100.0 * o["bien"] / n, _dib._verde if o["bien"] >= .8 * n else _dib._acento) if n else None, ""),
+                (tx.HORA_PICO, pico, lambda v: tx.HORA_RANGO.format(a=v, b=(v + 1) % 24),
+                 tx.usos_a_hora(usos) if usos else tx.SIN_USO,
+                 tira_horas(Gtk, horas, alto=px(32), reducir_fn=reducir) if usos else None, ""),
+                (tx.SIN_GASTAR_IA, v_loc, f_loc, tx.SE_RESUELVEN_LOCAL if n else nada,
+                 barra(100.0 * o["locales"] / n, _dib._acento) if n else None, ""),
             )
-            ref["b"] = b_ens
-            fila.append(b_ens)
-            ncard.append(fila)
+        return self._bloque_numeros(armar, self._firma_numeros)
 
-        ncard.append(_sep())
-        ncard.append(_lab(tx.LEXA_REPASO, "titulo-seccion"))
-        ncard.append(_lab(tx.LEXA_REPASO_DET, "meta", wrap=True))
-        cambios = lexa.repaso_cambios()
-        if not cambios:
-            ncard.append(_lab(tx.LEXA_REPASO_VACIO, "vacio", wrap=True))
-        for ca in cambios:
-            fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-            if ca.get("tipo") == "correccion":
-                txt = tx.AHORA_ES.format(mala=ca.get('mala'), buena=ca.get('buena'))
-            else:
-                txt = tx.OLVIDO_FRASE.format(frase=ca.get('frase'))
-            flab = _lab(txt, "cuerpo", wrap=True)
-            flab.set_hexpand(True)
-            flab.set_valign(Gtk.Align.CENTER)
-            fila.append(flab)
-            fila.append(_boton(tx.LEXA_REPASO_DESHACER, "boton-vidrio",
-                               lambda i=ca.get("id"): self._deshacer_aprendido(i)))
-            ncard.append(fila)
+    def _tarjetas_numero(self, datos):
+        """Tarjetas iguales: (rótulo, número o texto, cómo se escribe, aclaración, dibujo, color de la aclaración)."""
+        tarjetas = []
+        for tit, num, escribir, sub, dibujo, clase in datos:
+            card = _tarjeta("tarjeta-kpi")
+            card.add_css_class("numero-lexa")
+            card.set_hexpand(True)
+            card.append(_lab(tit, "etiqueta"))
+            fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(16))
+            fila.set_size_request(-1, px(36))
+            es_texto = isinstance(num, str)
+            lab_n = _lab(num if es_texto else escribir(num) if num is not None else "—", "numero")
+            lab_n.set_valign(Gtk.Align.CENTER)
+            if es_texto:
+                lab_n.set_ellipsize(Pango.EllipsizeMode.END)
+            fila.append(lab_n)
+            if dibujo is not None:
+                dibujo.set_valign(Gtk.Align.CENTER)
+                fila.append(dibujo)
+            card.append(fila)
+            meta = _lab(sub, "meta")
+            meta.set_ellipsize(Pango.EllipsizeMode.END)
+            if clase:
+                meta.add_css_class(clase)
+            card.append(meta)
+            if num and not es_texto:
+                self._contar_al_mapear(lab_n, num, escribir)
+            tarjetas.append(card)
+        return tarjetas
 
-        ocard = _tarjeta()
-        ocab = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        otit = _lab(tx.ULTIMAS_ORDENES, "titulo-seccion")
-        otit.set_hexpand(True)
-        ocab.append(otit)
-        b_mas = Gtk.Button(label=tx.VER_MAS if not getattr(self, "_lexa_ver_mas", False) else tx.VER_MENOS)
-        b_mas.add_css_class("boton-vidrio")
-        b_mas.set_valign(Gtk.Align.CENTER)
+    def _mini(self, serie):
+        """La semana en una línea, al lado del número."""
+        if len(serie) < 2 or not any(serie):
+            return None
+        return minigrafico(Gtk, serie, alto=px(32), reducir_fn=lambda: not self._debe_animar())
 
-        def alternar(*_a):
-            self._lexa_ver_mas = not getattr(self, "_lexa_ver_mas", False)
-            b_mas.set_label(tx.VER_MENOS if self._lexa_ver_mas else tx.VER_MAS)
-            self._llenar_ordenes_lexa()
+    def _barrita(self, parte, total):
+        """Cuánto va de un total, al lado del número. Verde cuando está completo."""
+        if not total:
+            return None
+        return barra_pedido(Gtk, min(1.0, parte / float(total)), retraso_ms=200,
+                            reducir_fn=lambda: not self._debe_animar(),
+                            color=_dib._verde if parte >= total else _dib._acento)
 
-        b_mas.connect("clicked", alternar)
-        _marcar_accion(b_mas, alternar)
-        ocab.append(b_mas)
-        ocard.append(ocab)
+    def _bloque_ordenes_lexa(self):
+        """Últimas 3 órdenes. «Ver todas» abre la lista larga con sus filtros."""
+        b_mas = Gtk.Button(label=tx.VER_TODAS)
+        b_mas.add_css_class("boton-ghost")
+        b_mas.set_visible(bool(lexa.kpis()["mes"]))
+        card = self._bloque_lexa(tx.ULTIMAS_ORDENES, b_mas)
         chips = Gtk.FlowBox()
         chips.set_selection_mode(Gtk.SelectionMode.NONE)
         chips.set_homogeneous(False)
@@ -4510,19 +4918,180 @@ class Ventana(Adw.ApplicationWindow):
             _marcar_accion(b, lambda c=clave: self._al_filtro_lexa(c))
             chips.append(b)
             self._lexa_chips.append((clave, b))
-        ocard.append(chips)
+        card.append(chips)
+
+        def pintar():
+            abierto = bool(getattr(self, "_lexa_ver_mas", False))
+            b_mas.set_label(tx.VER_MENOS if abierto else tx.VER_TODAS)
+            chips.set_visible(abierto)
+            grupo = getattr(self, "_parejos", None)
+            if grupo is not None:
+                (grupo.remove_widget if abierto else grupo.add_widget)(card)
+
+        def alternar(*_a):
+            self._lexa_ver_mas = not getattr(self, "_lexa_ver_mas", False)
+            pintar()
+            if not self._lexa_ver_mas:
+                self._al_filtro_lexa("todas")   # cerrada no se ven los filtros: vuelve a mostrar todo
+            else:
+                self._llenar_ordenes_lexa()
+
+        b_mas.connect("clicked", alternar)
+        _marcar_accion(b_mas, alternar)
+        pintar()
         self._lexa_ordenes_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        ocard.append(self._lexa_ordenes_box)
+        self._lexa_ordenes_box.set_vexpand(True)
+        card.append(self._lexa_ordenes_box)
         self._llenar_ordenes_lexa()
-        ocard.set_hexpand(True)
-        for w in (heroe, self._par(ocard, tops_box), self._par(ncard, jcard), mcard):
-            root.append(w)
-        if self._debe_animar() and not getattr(self, "_lexa_animada", False):
-            self._lexa_animada = True
-            self._entrada_bloques(root)
-        self._graf_gasto = None
-        self._graf_ordenes = None
-        return self._scroll(root)
+        return card
+
+    def _bloque_pedidos_lexa(self):
+        card = self._bloque_lexa(tx.LO_QUE_MAS)
+        tops = lexa.top_pedidos(n=FILAS_BLOQUE)
+        if not tops:
+            card.append(_lab(tx.SIN_REPETIDOS, "vacio", wrap=True))
+            return card
+        max_n = max(int(t.get("n") or 1) for t in tops) or 1
+        filas = []
+        for i, t in enumerate(tops):
+            n = int(t.get("n") or 0)
+            fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(12))
+            fila.add_css_class("fila-bloque")
+            fila.set_homogeneous(False)
+            flab = _lab_corta(t.get("frase") or "", "cuerpo", 26)
+            flab.set_size_request(px(170), -1)
+            flab.set_tooltip_text(t.get("frase") or "")
+            fila.append(flab)
+            cuenta = _lab("0" if self._debe_animar() else str(n), "meta")
+
+            def al_valor(k, lab=cuenta, n=n):
+                lab.set_text(str(int(round(n * k))))
+
+            barra = barra_pedido(
+                Gtk, n / max_n, retraso_ms=140 + 70 * i, al_valor=al_valor,
+                reducir_fn=lambda: not self._debe_animar(), color=_dib._acento)
+            barra.set_valign(Gtk.Align.CENTER)
+            fila.append(barra)
+            cuenta.set_size_request(px(34), -1)
+            cuenta.set_xalign(1)
+            fila.append(cuenta)
+            filas.append(fila)
+        self._poner_filas(card, filas)
+        return card
+
+    def _bloque_no_entendio(self):
+        cambios = lexa.repaso_cambios()
+        b_apr = _boton(tx.LEXA_VER_APRENDIDO, "boton-ghost",
+                       lambda: self._dialogo_aprendido(cambios)) if cambios else None
+        card = self._bloque_lexa(tx.LEXA_NO_ENTENDI, b_apr)
+        card.set_tooltip_text(tx.LEXA_NO_ENTENDI_DET)
+        perdidas = lexa.no_entendidas(n=FILAS_BLOQUE)
+        if not perdidas:
+            card.append(_lab(tx.SIN_NO_ENTENDIDAS, "vacio", wrap=True))
+        filas = []
+        for i, pe in enumerate(perdidas):
+            fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(12))
+            fila.add_css_class("fila-bloque")
+            if self._debe_animar():
+                fila.set_opacity(0.0)
+                GLib.timeout_add(
+                    300 + 60 * i,
+                    lambda f=fila: (f.add_css_class("item-entra"), f.set_opacity(1.0), False)[-1],
+                )
+            flab = _lab_corta(f"“{pe['frase']}”", "cuerpo", 40)
+            flab.set_tooltip_text(pe["frase"])
+            flab.set_hexpand(True)
+            fila.append(flab)
+            fila.append(_lab(tx.una_o_n_veces(pe["n"]), "meta"))
+            ref = {}
+            b_ens = _boton(
+                tx.LEXA_ENSENAR, "boton-vidrio",
+                lambda f=pe["frase"], r=ref, fl=fila: self._dialogo_ensenar(f, r.get("b"), fl),
+            )
+            b_ens.add_css_class("boton-mini")
+            b_ens.set_valign(Gtk.Align.CENTER)
+            ref["b"] = b_ens
+            fila.append(b_ens)
+            filas.append(fila)
+        self._poner_filas(card, filas)
+        return card
+
+    def _bloque_mejora(self):
+        semanas = lexa.acierto_por_semana()
+        res = lexa.resolucion_mes()
+        b_det = _boton(tx.VER_DETALLE, "boton-ghost",
+                       lambda: self._dialogo_resolucion(res)) if sum(res.values()) else None
+        card = self._bloque_lexa(tx.LEXA_MEJORA, b_det)
+        if len(semanas) < 2:
+            card.append(_lab(tx.MEJORA_FALTAN, "vacio", wrap=True))
+            return card
+        card.append(_lab(tx.frase_mejora(semanas[-1]["pct"], semanas[-2]["pct"]), "meta", wrap=True, lineas=1))
+        etiq = []
+        for w_ in semanas:
+            d_ = w_["lunes"]
+            etiq.append(f"{int(d_[8:10])} " + tx.MESES_CORTO[int(d_[5:7]) - 1])
+        graf = linea_tendencia(Gtk, [w_["pct"] for w_ in semanas], etiq, alto=px(56),
+                               reducir_fn=lambda: not self._debe_animar())
+        graf.set_vexpand(True)
+        card.append(graf)
+        return card
+
+    def _bloque_semanas_lexa(self):
+        card = self._bloque_lexa(tx.LEXA_MAPA_CALOR)
+        grid = lexa.mapa_calor()
+        if not any(any(f) for f in grid):
+            card.append(_lab(tx.SIN_ORDENES_4S, "vacio", wrap=True))
+            return card
+        mapa = mapa_calor(Gtk, grid, reducir_fn=lambda: not self._debe_animar(), alto=px(98))
+        mapa.set_vexpand(True)
+        card.append(mapa)
+        return card
+
+    def _dialogo_lista(self, titulo, cuerpo, caja):
+        dlg = Adw.AlertDialog(heading=titulo, body=cuerpo)
+        dlg.set_extra_child(caja)
+        dlg.add_response("cerrar", tx.BTN_CERRAR)
+        dlg.set_close_response("cerrar")
+        dlg.set_default_response("cerrar")
+        dlg.present(self)
+        return dlg
+
+    def _dialogo_aprendido(self, cambios):
+        """Lo que Lexa aprendió sola, cada cosa con su «Deshacer»."""
+        caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        ref = {}
+
+        def deshacer(cid):
+            if ref.get("d") is not None:
+                ref["d"].close()
+            self._deshacer_aprendido(cid)
+
+        for i, ca in enumerate(cambios):
+            if i:
+                caja.append(_sep())
+            if ca.get("tipo") == "correccion":
+                txt = tx.AHORA_ES.format(mala=ca.get("mala"), buena=ca.get("buena"))
+            else:
+                txt = tx.OLVIDO_FRASE.format(frase=ca.get("frase"))
+            fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            flab = _lab(txt, "cuerpo", wrap=True)
+            flab.set_hexpand(True)
+            flab.set_valign(Gtk.Align.CENTER)
+            fila.append(flab)
+            fila.append(_boton(tx.LEXA_REPASO_DESHACER, "boton-vidrio",
+                               lambda c=ca.get("id"): deshacer(c)))
+            caja.append(fila)
+        ref["d"] = self._dialogo_lista(tx.LEXA_REPASO, tx.LEXA_REPASO_DET, caja)
+
+    def _dialogo_resolucion(self, res):
+        """Quién resolvió cada orden del mes, en palabras y con su parte del total."""
+        caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        caja.append(barra_apilada(Gtk, [
+            (tx.RESUELTO_SOLA, res["local"], "acento"), (tx.RESUELTO_IA, res["ia"], "claro"),
+            (tx.CHARLA, res["charla"], "gris"), (tx.NO_ENTENDIO, res["fallo"], "grafito"),
+        ], reducir_fn=lambda: not self._debe_animar()))
+        caja.set_size_request(px(400), -1)
+        self._dialogo_lista(tx.COMO_SE_RESOLVIO, tx.COMO_SE_RESOLVIO_DET, caja)
 
     def _deshacer_aprendido(self, cid):
         def trabajo():
@@ -4598,7 +5167,7 @@ class Ventana(Adw.ApplicationWindow):
         self._vaciar(box)
         filtro = self._lexa_filtro or "todas"
         ordenes = lexa.leer_ordenes(
-            filtro=filtro, n=lexa.N_ORDENES if getattr(self, "_lexa_ver_mas", False) else 5)
+            filtro=filtro, n=lexa.N_ORDENES if getattr(self, "_lexa_ver_mas", False) else FILAS_BLOQUE)
         if not ordenes:
             box.append(_lab(
                 tx.SIN_ORDENES_LOG
@@ -4606,14 +5175,15 @@ class Ventana(Adw.ApplicationWindow):
                 "vacio", wrap=True,
             ))
             return
+        filas = []
+        t0 = lexa.cambio_deshacible()
+        ultima = lexa.orden_del_cambio(ordenes, t0)
         for i, o in enumerate(ordenes):
             if i:
                 box.append(_sep())
-            fila = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            fila.set_margin_top(8)
-            fila.set_margin_bottom(8)
+            fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(12))
+            fila.add_css_class("fila-bloque")
             fila.set_hexpand(True)
-            meta = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             punto_o = Gtk.Box()
             punto_o.add_css_class("punto-orden")
             punto_o.add_css_class("orden-" + {
@@ -4621,21 +5191,31 @@ class Ventana(Adw.ApplicationWindow):
                 "CHARLA": "charla", "NOMATCH": "fallo",
             }.get(o.get("tipo") or "", "fallo"))
             punto_o.set_valign(Gtk.Align.CENTER)
-            punto_o.set_tooltip_text(lexa._etiqueta_tipo(o.get("tipo") or tx.GRABACIONES_SUB) or "Local")
-            meta.append(punto_o)
-            meta.append(_lab(o.get("fecha") or "", "meta"))
-            rlab = _lab((o.get("resultado") or tx.GRABACIONES_SUB).removesuffix(tx.PUNTO_IA), "meta")
-            rlab.set_hexpand(True)
-            rlab.set_xalign(1)
-            rlab.set_halign(Gtk.Align.FILL)
-            rlab.set_ellipsize(Pango.EllipsizeMode.END)   # si no, un resultado largo ensancha todo el bloque
-            rlab.set_tooltip_text(o.get("resultado") or "")
-            meta.append(rlab)
-            fila.append(meta)
+            punto_o.set_tooltip_text(lexa._etiqueta_tipo(o.get("tipo") or "") or tx.RESUELTO_SOLA)
+            fila.append(punto_o)
             frase = o.get("frase") or ""
             if o.get("sensible") and "diciendo" in frase.lower():
                 frase = frase.split("diciendo", 1)[0].strip()
-            fila.append(_lab(frase, "cuerpo", wrap=True, lineas=2))
+            flab = _lab_corta(frase, "cuerpo", 40)
+            flab.set_hexpand(True)
+            flab.set_tooltip_text(frase)
+            fila.append(flab)
+            rlab = _lab_corta((o.get("resultado") or "").removesuffix(tx.PUNTO_IA), "meta", 18)
+            rlab.set_tooltip_text(o.get("resultado") or "")
+            fila.append(rlab)
+            if o is ultima:
+                b_d = _boton(tx.BTN_DESHACER, "boton-ghost boton-mini", lambda: self._al_deshacer_orden(t0))
+                b_d.set_tooltip_text(tx.BARRA_DESHACER_TIP)
+                fila.append(b_d)
+            f_iso = o.get("fecha") or ""
+            hora = formatear_hora(f_iso) if o.get("hoy") else (
+                f"{int(f_iso[8:10])} {tx.MESES_CORTO[int(f_iso[5:7]) - 1]}" if f_iso[5:10].replace("-", "").isdigit() else f_iso)
+            hlab = _lab(hora, "meta")
+            hlab.set_size_request(px(44), -1)
+            hlab.set_xalign(1)
+            hlab.set_tooltip_text(f_iso)
+            fila.append(hlab)
+            filas.append(fila)
             box.append(fila)
             if self._debe_animar() and i < 12:
                 fila.set_opacity(0.0)
@@ -4643,6 +5223,20 @@ class Ventana(Adw.ApplicationWindow):
                     40 + 32 * i,
                     lambda f=fila: (f.add_css_class("item-entra"), f.set_opacity(1.0), False)[-1],
                 )
+
+        if not getattr(self, "_lexa_ver_mas", False):
+            self._repartir(filas)
+
+    def _al_deshacer_orden(self, t0):
+        def trabajo():
+            ok = lexa.deshacer_orden(t0)
+
+            def fin():
+                self.aviso(tx.BARRA_DESHECHO if ok else tx.NO_DESHACER, check=ok)
+                self._llenar_ordenes_lexa()
+                return False
+            GLib.idle_add(fin)
+        threading.Thread(target=trabajo, daemon=True).start()
 
     def _al_filtro_lexa(self, clave):
         self._lexa_filtro = clave or "todas"
@@ -4678,202 +5272,430 @@ class Ventana(Adw.ApplicationWindow):
             return
         self.aviso(tx.MODO_CHARLA)
 
-    def _pag_grabaciones(self):
-        """Grabaciones: tarjeta de grabar + lista (Todas/Llamadas/Clases) + detalle."""
+    def _pag_grabaciones(self, seccion="grabaciones"):
+        """Conversaciones o Notas de voz. Se ve una sola cosa por vez: el inicio (un botón y la lista) o lo que
+        se eligió, con «volver» arriba: el resumen de un lado y lo que se dijo del otro. Sin pestañas ni filtros."""
+        self._grab_dueno = seccion
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         root.set_hexpand(True)
         root.set_vexpand(True)
 
-        cuerpo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_PAGINA)
+        cuerpo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         cuerpo.add_css_class("pagina")
-        cuerpo.append(self._cabecera_pagina("grabaciones", tx.GRABACIONES_SUB))
+        cuerpo.add_css_class("pagina-justa")
+        cuerpo.add_css_class("pagina-grab")      # estilo simple solo en estas páginas (css._css_grab_simple)
+        cuerpo.set_vexpand(True)
 
-        heroe = _tarjeta()
-        heroe.add_css_class("tarjeta-grabar")
-        heroe.set_hexpand(True)
-        # Sin recorte: con overflow HIDDEN (de _tarjeta) GTK dibuja la fila ~8 px más arriba y la tarjeta queda torcida.
-        try:
-            heroe.set_overflow(Gtk.Overflow.VISIBLE)
-        except AttributeError:
-            pass
-        fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
-        fila.set_hexpand(True)
-        fila.set_valign(Gtk.Align.CENTER)
+        def columna(hijo, ancho=GRAB_ANCHO):
+            """Al medio y sin estirarse: un renglón de lado a lado de la pantalla no se puede leer."""
+            clamp = Adw.Clamp()
+            try:
+                clamp.set_unit(Adw.LengthUnit.PX)
+            except (AttributeError, TypeError):
+                pass
+            clamp.set_maximum_size(px(ancho))
+            clamp.set_tightening_threshold(px(ancho))
+            clamp.set_hexpand(True)
+            clamp.set_vexpand(True)
+            clamp.set_child(hijo)
+            return clamp
 
-        ico_wrap = Gtk.Box()
-        ico_wrap.add_css_class("ico-grabar-mic")
-        ico_wrap.set_valign(Gtk.Align.CENTER)
-        ico_wrap.set_halign(Gtk.Align.CENTER)
-        ico_wrap.set_size_request(px(40), px(40))
-        ico_wrap.set_homogeneous(True)
-        ico_wrap.set_hexpand(False)
-        ico = Gtk.Image.new_from_icon_name("audio-input-microphone-symbolic")
-        ico.set_pixel_size(px(18))
-        ico.set_halign(Gtk.Align.CENTER)
-        ico.set_valign(Gtk.Align.CENTER)
-        ico_wrap.append(ico)
-        fila.append(ico_wrap)
+        def desplazable(hijo):
+            sw = Gtk.ScrolledWindow()
+            sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            sw.set_hexpand(True)
+            sw.set_child(hijo)
+            return sw
 
-        col_txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        col_txt.set_hexpand(True)
-        col_txt.set_valign(Gtk.Align.CENTER)
-        col_txt.set_size_request(0, -1)
-        tit = _lab(tx.GRABAR_TIT, "grabar-tit")
-        self._lab_grab_tiempo = tit
-        col_txt.append(tit)
-        sub = _lab(tx.GRABAR_SUB, "grabar-sub", wrap=True, lineas=1)
-        self._lab_grab_sub = sub
-        col_txt.append(sub)
-        nivel_fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
-        nivel_fila.add_css_class("nivel-audio")
-        nivel_fila.set_hexpand(True)
-        nivel_fila.set_valign(Gtk.Align.CENTER)
-        lleno = Gtk.Box()
-        lleno.add_css_class("nivel-audio-lleno")
-        lleno.set_size_request(0, -1)
-        self._barra_nivel = lleno
-        nivel_fila.append(lleno)
-        nivel_fila.set_visible(False)
-        self._nivel_fila = nivel_fila
-        col_txt.append(nivel_fila)
-        fila.append(col_txt)
-
-        btn = self._boton_grabar()
-        try:
-            btn.add_css_class("boton-grande")
-        except Exception:
-            pass
-        fila.append(btn)
-        heroe.append(fila)
-        cuerpo.append(heroe)
-
-        split = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
-        split.add_css_class("panel-grab")
-        split.set_hexpand(True)
-        split.set_vexpand(True)
-        # Lista y detalle comparten las esquinas redondeadas: el borde recorta también la barra de scroll.
-        try:
-            split.set_overflow(Gtk.Overflow.HIDDEN)
-        except AttributeError:
-            pass
-
-        aside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        aside.add_css_class("lado-llamadas")
-        aside.set_size_request(px(300), -1)
-        aside.set_hexpand(False)
-        try:
-            aside.set_overflow(Gtk.Overflow.HIDDEN)
-        except AttributeError:
-            pass
-
-        self._grab_chips = []
-        self._grab_filtro = "todas"
-
+        # ---- Inicio: el botón para grabar, cuatro números, la lista y, al lado, lo que quedó por hacer.
+        inicio = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_BLOQUES)
+        inicio.append(self._cabecera_pagina(seccion))
+        inicio.append(self._heroe(contenido=self._acciones_grabar(),
+                                  ejemplos=() if seccion == "notas" else tx.EJEMPLOS_GRABAR))
+        self._grab_numeros = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        inicio.append(self._grab_numeros)
         busca = Gtk.SearchEntry()
+        self._busca_lista = busca
         busca.set_placeholder_text(tx.NOTAS_BUSCAR)
         busca.set_text(self._llamada_q)
         busca.connect("search-changed", self._al_buscar_llamada)
         busca.connect("activate", lambda *_: self._flush_busca_llamada())
-        aside.append(busca)
         self._lista_llamadas = Gtk.ListBox()
         self._lista_llamadas.add_css_class("lista-llamadas")
-        self._lista_llamadas.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        self._lista_llamadas.set_vexpand(True)
-        self._lista_llamadas.connect("row-selected", self._al_sel_llamada)
-        lista_sw = Gtk.ScrolledWindow()
-        lista_sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        lista_sw.set_hexpand(True)
+        self._lista_llamadas.set_selection_mode(Gtk.SelectionMode.NONE)
+        self._lista_llamadas.connect("row-activated", self._al_abrir_llamada)
+        lista_sw = desplazable(self._lista_llamadas)
         lista_sw.set_vexpand(True)
-        lista_sw.set_min_content_height(px(120))
-        lista_sw.set_child(self._lista_llamadas)
-        aside.append(lista_sw)
+        lista_sw.set_min_content_height(px(ALTO_BLOQUE * 2))
+        lista = self._bloque_lexa(tx.GRAB_LISTA_NOTAS if seccion == "notas" else tx.GRAB_LISTA, alto=0)
+        lista.append(busca)
+        lista.append(lista_sw)
+        self._grab_lado = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_BLOQUES)
+        self._grab_lado.set_hexpand(True)
+        self._lista_panel = self._par(lista, self._grab_lado, sep=SEPARACION_BLOQUES)
+        self._lista_panel.set_vexpand(True)
+        inicio.append(self._lista_panel)
+        self._grab_primera = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self._grab_primera.set_vexpand(True)
+        self._grab_primera.append(self._vacio_amigable(tx.GRAB_VACIO_NOTAS_DET) if seccion == "notas"
+                                  else self._pasos_grab())
+        inicio.append(self._grab_primera)
+        self._grab_firma = None
 
-        self._llamadas_detalle = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        self._llamadas_detalle.add_css_class("detalle-notas")
-        self._llamadas_detalle.set_hexpand(True)
-        self._llamadas_detalle.set_vexpand(True)
-        det_sw = Gtk.ScrolledWindow()
-        self._det_sw = det_sw
+        # ---- Lo elegido: arriba «volver» y Borrar. A la izquierda el resumen, qué hay que hacer y, fijos,
+        # Copiar y Guardar. A la derecha lo que se dijo y, fijo, el reproductor. Cada lado se desplaza solo.
+        detalle = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(12))
+        arriba = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+        self._grab_volver = _boton(tx.GRAB_VOLVER_NOTAS if seccion == "notas" else tx.GRAB_VOLVER,
+                                   "boton-ghost volver-lista", self._grab_atras)
+        arriba.append(self._grab_volver)
+        hueco = Gtk.Box()
+        hueco.set_hexpand(True)
+        arriba.append(hueco)
+        self._grab_acciones = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        arriba.append(self._grab_acciones)
+        detalle.append(arriba)
+        panel = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        panel.add_css_class("panel-grab")
+        panel.add_css_class("detalle-notas")
+        panel.set_homogeneous(True)
+        panel.set_vexpand(True)
+        panel.set_overflow(Gtk.Overflow.HIDDEN)      # las esquinas redondeadas recortan también el scroll
+
+        def lado(clase):
+            caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            caja.add_css_class(clase)
+            caja.set_hexpand(True)
+            texto = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            texto.set_hexpand(True)
+            texto.set_vexpand(True)
+            sw = desplazable(texto)
+            sw.set_vexpand(True)
+            panel.append(caja)
+            return caja, texto, sw
+
+        self._lado_resumen, self._llamadas_detalle, self._det_sw = lado("lado-resumen")
+        self._lado_dicho, self._trans_doc, self._trans_sw = lado("lado-dicho")
+        self._preg_dock = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(8))
+        self._preg_dock.add_css_class("dock-preguntar")
+        self._preg_dock.set_visible(False)
+        self._grab_pie = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(10))
+        self._grab_pie.add_css_class("pie-grab")
+        for parte in (self._det_sw, self._preg_dock, self._grab_pie):
+            self._lado_resumen.append(parte)
+        self._dicho_cab = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+        self._dicho_cab.add_css_class("dicho-cab")
         self._busca_bar = self._armar_busca_trans()
         self._esc_dock = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(4))
         self._esc_dock.add_css_class("dock-escuchar")
         self._esc_dock.set_visible(False)
+        for parte in (self._dicho_cab, self._busca_bar, self._trans_sw, self._esc_dock):
+            self._lado_dicho.append(parte)
+        detalle.append(panel)
 
         self._modo_lista = "grabaciones"
+        sel = (llamadas.obtener(self._llamada_sel) or {}) if self._llamada_sel else {}
+        if not sel or ((sel.get("tipo") or "") == "nota") != (seccion == "notas"):
+            self._llamada_sel = None        # borrada, o es de la otra página
+        self._grab_columna = columna(detalle, GRAB_ANCHO_LADOS)
+        portada = desplazable(inicio)
+        portada.set_vexpand(True)
+        self._grab_partes = (portada, self._segun_ancho(self._grab_columna))
+        for parte in self._grab_partes:
+            cuerpo.append(parte)
         self._llenar_lista_llamadas()
         self._llenar_detalle_llamada()
-
-        split.append(aside)
-        det_sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        det_sw.set_hexpand(True)
-        det_sw.set_vexpand(True)
-        det_sw.add_css_class("detalle-notas")
-        det_sw.set_child(self._llamadas_detalle)
-        # El buscador (arriba) y el reproductor (abajo) quedan fijos: no se van con el scroll del texto.
-        det_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        det_col.set_hexpand(True)
-        det_col.set_vexpand(True)
-        det_col.append(self._busca_bar)
-        det_col.append(det_sw)
-        det_col.append(self._esc_dock)
-        split.append(det_col)
-
-        # Ventana de menos de ~1000 px: la lista de grabaciones va arriba y el detalle abajo.
-        estado_ap = {"apilado": None}
-
-        def _acomodar(_w, _clock):
-            ancho = int(self.get_width() or 0)
-            if ancho <= 0:
-                return GLib.SOURCE_CONTINUE
-            apilar = ancho < 1000
-            if apilar != estado_ap["apilado"]:
-                estado_ap["apilado"] = apilar
-                if apilar:
-                    split.set_orientation(Gtk.Orientation.VERTICAL)
-                    aside.set_size_request(-1, px(260))
-                    aside.set_hexpand(True)
-                    aside.set_vexpand(False)
-                else:
-                    split.set_orientation(Gtk.Orientation.HORIZONTAL)
-                    aside.set_size_request(px(300), -1)
-                    aside.set_hexpand(False)
-            return GLib.SOURCE_CONTINUE
-
-        split.add_tick_callback(_acomodar)
-        cuerpo.append(split)
+        self._grab_ver()
         root.append(cuerpo)
         return root
 
-    def _al_filtro_grab(self, clave):
-        self._grab_filtro = clave or "todas"
-        self._sync_filtro_grab_ui()
+    def _segun_ancho(self, hijo):
+        """Avisa cuando no entran los dos lados: ahí se ve uno por vez."""
+        self._grab_angosto = False
+        try:
+            caja = Adw.BreakpointBin()
+            corte = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(f"max-width: {px(GRAB_ANGOSTO)}px"))
+        except (AttributeError, TypeError):
+            return hijo                 # libadwaita vieja: siempre los dos lados
+        caja.set_size_request(px(260), px(200))
+        caja.set_vexpand(True)
+        caja.set_child(hijo)
 
-    def _sync_filtro_grab_ui(self):
-        """Aplica chips + lista al filtro actual (p. ej. al abrir vía llamadas/notas)."""
-        if getattr(self, "_lista_llamadas", None) is None:
-            return
-        for c, b in getattr(self, "_grab_chips", []) or []:
-            if c == (self._grab_filtro or "todas"):
-                b.add_css_class("activo")
+        def cambio(angosto):
+            self._grab_angosto = angosto
+            self._grab_mostrar_tab(getattr(self, "_grab_tab_activa", None) or "resumen")
+        corte.connect("apply", lambda *_a: cambio(True))
+        corte.connect("unapply", lambda *_a: cambio(False))
+        caja.add_breakpoint(corte)
+        return caja
+
+    def _acciones_grabar(self):
+        """Arriba de todo, lo único que se hace en esta página, con lo que hace escrito adentro. En
+        Conversaciones, mientras graba, en su lugar queda una franja: cuánto va, si se escucha, Marcar y Terminar."""
+        caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        caja.add_css_class("tarjeta-grabar")
+        caja.set_hexpand(True)
+
+        def accion(titulo, sub, clase, adorno, fn):
+            b = Gtk.Button()
+            b.add_css_class("accion-grab")
+            b.add_css_class(clase)
+            b.set_hexpand(True)
+            fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(14))
+            fila.set_valign(Gtk.Align.CENTER)
+            hueco = Gtk.Box()
+            hueco.set_size_request(px(24), -1)
+            hueco.set_homogeneous(True)
+            adorno.set_halign(Gtk.Align.CENTER)
+            adorno.set_valign(Gtk.Align.CENTER)
+            hueco.append(adorno)
+            fila.append(hueco)
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            col.set_hexpand(True)
+            col.set_size_request(0, -1)
+            col.set_valign(Gtk.Align.CENTER)
+            t, d = _lab(titulo, "grabar-tit"), _lab(sub, "grabar-sub", wrap=True, lineas=2)
+            col.append(t)
+            col.append(d)
+            fila.append(col)
+            b.set_child(fila)
+            b.connect("clicked", lambda *_a: fn())
+            _marcar_accion(b, fn)
+            try:
+                b.set_cursor_from_name("pointer")
+                b.update_property([Gtk.AccessibleProperty.LABEL], [f"{titulo}. {sub}"])
+            except Exception:
+                pass
+            return b, t, d
+
+        if self._grab_dueno == "notas":
+            caja.append(self._accion_nota(accion))
+            return caja
+        punto = Gtk.Box()
+        punto.add_css_class("punto-rojo")
+        b_llamada, _t, _d = accion(tx.GRABAR_TIT, tx.GRABAR_SUB, "accion-llamada", punto, self._al_grabar)
+        b_llamada.set_tooltip_text(tx.TIP_GRABAR)
+        self._acciones_libres = b_llamada
+        caja.append(b_llamada)
+
+        franja = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(14))
+        franja.add_css_class("franja-grabando")
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(4))
+        col.set_hexpand(True)
+        col.set_size_request(0, -1)
+        col.set_valign(Gtk.Align.CENTER)
+        self._lab_grab_tiempo = _lab(tx.GRABANDO_CERO, "grabar-tit")
+        col.append(self._lab_grab_tiempo)
+        self._lab_grab_sub = _lab(tx.GRAB_EN_CURSO_SUB, "grabar-sub", wrap=True, lineas=2)
+        col.append(self._lab_grab_sub)
+        franja.append(col)
+        nivel = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        nivel.add_css_class("nivel-audio")
+        nivel.set_valign(Gtk.Align.CENTER)
+        nivel.set_size_request(px(120), -1)
+        nivel.set_tooltip_text(tx.GRAB_NIVEL_TIP)
+        lleno = Gtk.Box()
+        lleno.add_css_class("nivel-audio-lleno")
+        lleno.set_size_request(0, -1)
+        self._barra_nivel = lleno
+        nivel.append(lleno)
+        franja.append(nivel)
+        b_marcar = _boton(tx.GRAB_MARCAR, "boton-vidrio", self._al_marcar_momento)
+        b_marcar.set_tooltip_text(tx.GRAB_MARCAR_TIP)
+        franja.append(b_marcar)
+        franja.append(self._boton_grabar())
+        self._franja_grabando = franja
+        caja.append(franja)
+        self._actualizar_ui_grabacion(bool(self._grabando))
+        return caja
+
+    def _accion_nota(self, accion):
+        mic = Gtk.Image.new_from_icon_name("audio-input-microphone-symbolic")
+        mic.set_pixel_size(px(20))
+        b_nota, t_nota, d_nota = accion(tx.NOTA_RAPIDA, tx.GRAB_NOTA_SUB, "accion-llamada", mic, self._al_nota_rapida)
+
+        def pintar_nota(estado):
+            t_nota.set_text({"grabando": tx.GRAB_NOTA_TERMINAR,
+                             "procesando": tx.NOTA_RAPIDA_TRANS}.get(estado, tx.NOTA_RAPIDA))
+            d_nota.set_texto({"grabando": tx.GRAB_NOTA_ESCUCHO,
+                             "procesando": tx.GRAB_NOTA_ESPERA}.get(estado, tx.GRAB_NOTA_SUB))
+            if estado == "grabando":
+                b_nota.add_css_class("activa")
             else:
-                b.remove_css_class("activo")
-        self._llenar_lista_llamadas()
+                b_nota.remove_css_class("activa")
+        b_nota._lexa_pintar = pintar_nota
+        b_nota._lexa_tip = tx.NOTA_RAPIDA_TIP
+        b_nota.set_tooltip_text(tx.NOTA_RAPIDA_TIP)
+        self._btn_nota = b_nota
+        voz = self._voz_activa()
+        if voz is not None:                     # la página se rearmó en medio de una nota
+            self._pintar_boton_voz(b_nota, voz.get("estado") or "grabando")
+        return b_nota
+
+    def _al_marcar_momento(self):
+        from flow_lexa import marcas
+        try:
+            ok, marca = marcas.marcar_en_curso()
+        except Exception:
+            ok, marca = False, ""
+        if ok:
+            self.aviso(tx.PILDORA_MARCADA.format(marca=marca), check=True)
+        else:
+            self.aviso(tx.GRAB_MARCAR_NO)
+
+    def _grab_ver(self, detalle=None):
+        """El inicio (botón y lista) o la reunión elegida: nunca los dos juntos."""
+        if detalle is not None:
+            self._grab_en_detalle = bool(detalle)
+        partes = getattr(self, "_grab_partes", None)
+        if partes is None:
+            return
+        en_detalle = self._grab_abierta()
+        partes[0].set_visible(not en_detalle)
+        partes[1].set_visible(en_detalle)
+        if not en_detalle:
+            self._esc_pausar()      # sin los controles a la vista no sigue sonando
+
+    def _grab_abierta(self):
+        return bool(getattr(self, "_grab_en_detalle", False)) and self._llamada_sel is not None
+
+    def _grab_atras(self):
+        """Un solo botón para volver, siempre en el mismo lugar: de «todo lo que se dijo» al resumen, y del
+        resumen a la lista."""
+        if getattr(self, "_grab_tab_activa", None) == "trans":
+            self._grab_mostrar_tab("resumen")
+            return
+        lid = self._llamada_sel
+        self._grab_ver(detalle=False)
+        fila = self._lista_llamadas.get_first_child()
+        while fila is not None:                 # el foco vuelve a la que se estaba leyendo
+            if getattr(fila, "lid", None) == lid:
+                fila.grab_focus()
+                break
+            fila = fila.get_next_sibling()
+
+    def _al_abrir_llamada(self, _lista, row):
+        lid = getattr(row, "lid", None)
+        if lid is None:
+            return
+        self._llamada_sel = lid
+        self._grab_tab_mem = (None, None)       # siempre se abre en el resumen
+        self._cerrar_busca_trans()
+        self._preg_abierta = None
         self._llenar_detalle_llamada()
+        self._grab_ver(detalle=True)
+        self._det_sw.get_vadjustment().set_value(0)
+        self._trans_sw.get_vadjustment().set_value(0)
+        self._grab_volver.grab_focus()
+        self._resumir_si_falta(lid)
+
+    def _resumir_si_falta(self, lid):
+        """Una conversación sin resumen se resume sola al abrirla (si el automático está prendido, hay clave
+        y no sale cara). Si falla no insiste: queda el botón."""
+        c = llamadas.obtener(lid) or {}
+        if (not c.get("transcripcion") or (c.get("resumen") or "").strip() or c.get("estado")
+                or (c.get("tipo") or "") == "nota" or lid in self._resumiendo
+                or not ajustes.resumir_llamadas_auto() or self._sin_clave_ia()
+                or resumen.necesita_confirmar(self._texto_costo_resumen(lid))):
+            return False
+        self._al_reresumir(lid, None)
+        return True
+
+    def _al_tocar_menu(self, row):
+        """Tocar «Conversaciones» en el menú estando adentro de una vuelve a la lista."""
+        self._alternar_lado(False)
+        if getattr(row, "clave", None) in GRAB_PAGINAS and row.clave == self._grab_dueno:
+            self._grab_ver(detalle=False)
+
+    def _refrescar_grab(self):
+        if getattr(self, "_lista_llamadas", None) is not None:
+            self._llenar_lista_llamadas()
+            self._llenar_detalle_llamada()
 
     def _visibles_llamadas(self):
         override = getattr(self, "_visibles_override", None)
         if callable(override):
             return override()
-        f = getattr(self, "_grab_filtro", None) or "todas"
-        q = self._llamada_q
-        if f in ("todas", "", "all"):
-            return llamadas.listar(q, tipo="")
-        if f in ("llamadas", "llamada"):
-            # Llamadas = todo lo que no es Clase
-            return llamadas.listar(q, tipo="llamadas")
-        if f in ("clases", "clase"):
-            return llamadas.listar(q, tipo="clases")
-        return llamadas.listar(q, tipo="")
+        notas = self._grab_dueno == "notas"
+        return [c for c in llamadas.listar(self._llamada_q, tipo="")
+                if ((c.get("tipo") or "") == "nota") == notas]
+
+    def _grab_vacio(self):
+        """La búsqueda no encontró nada: qué se buscaba y cómo salir de ahí."""
+        row = Gtk.ListBoxRow()
+        row.set_activatable(False)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.add_css_class("fila-llamada")
+        box.add_css_class("vacio-lista")
+        box.append(_lab(tx.GRAB_VACIO_BUSCA.format(q=(self._llamada_q or "").strip()), "vacio", wrap=True))
+        box.append(_boton(tx.GRAB_BORRAR_BUSCA, "boton-vidrio", self._borrar_busqueda_grab))
+        row.set_child(box)
+        return row
+
+    def _borrar_busqueda_grab(self):
+        entrada = getattr(self, "_busca_lista", None)
+        if entrada is not None:
+            entrada.set_text("")  # dispara search-changed y refresca la lista
+        else:
+            self._llamada_q = ""
+            self._llenar_lista_llamadas()
+
+    def _sin_clave_ia(self):
+        return not (claves.tiene_ia() or claves.tiene_anthropic())
+
+    def _falta_modelo(self):
+        from flow_lexa import transcribir
+        return transcribir.modelo_local_estado() == "sin_modelo"
+
+    def _texto_fallo(self, txt):
+        return grab_estados.es_texto_fallo(txt)
+
+    def _bloque_con_accion(self, texto, boton, al_clic, clase="boton-principal"):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.add_css_class("bloque-estado")
+        box.append(_lab(texto, "cuerpo", wrap=True))
+        box.append(_boton(boton, clase, al_clic))
+        return box
+
+    def _bloque_resumen_fallo(self, c):
+        """Resumen que no se pudo hacer: qué pasó y el único botón que lo arregla."""
+        if not (c.get("transcripcion") or []):
+            # Sin transcripción: se procesa de nuevo desde el audio que quedó guardado.
+            return self._bloque_con_accion(
+                (c.get("resumen") or "").strip() or tx.GRAB_PROCESO_FALLO,
+                tx.NOTAS_PROCESAR_NUEVO, lambda i=c["id"]: self._al_procesar_incompleta(i))
+        if self._sin_clave_ia():
+            return self._bloque_con_accion(
+                tx.GRAB_SIN_KEY, tx.PREG_ABRIR_CLAVES, lambda: self._abrir_conectar("ia"))
+        txt = (c.get("resumen") or "").strip()
+        if not txt or self._texto_fallo(txt):
+            txt = tx.GRAB_RESUMEN_FALLO
+        prob = self._problema("ia")
+        if prob in ("saldo", "clave"):      # reintentar no alcanza: primero hay que arreglar la cuenta
+            return self._bloque_con_accion(
+                self._texto_problema("ia", prob), tx.ARREGLAR, lambda: self._abrir_conectar("ia"))
+        return self._bloque_con_accion(
+            txt, tx.GRAB_REINTENTAR, lambda i=c["id"]: self._al_reresumir(i, None))
+
+    def _bloque_modelo_falta(self):
+        return self._bloque_con_accion(tx.GRAB_SIN_MODELO, tx.DESCARGAR, self._bajar_modelo_grab)
+
+    def _bajar_modelo_grab(self):
+        self.aviso(tx.ARREGLANDO)
+
+        def work():
+            try:
+                ok, msg = arreglar.ejecutar("modelo_local")
+            except Exception:
+                ok, msg = False, tx.ARR_ERROR.format(err="")
+
+            def listo():
+                self.aviso(msg, check=ok)
+                self._llenar_detalle_llamada()
+                return False
+            GLib.idle_add(listo)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _llenar_lista_llamadas(self):
         card = self._lista_llamadas
@@ -4885,21 +5707,17 @@ class Ventana(Adw.ApplicationWindow):
             card.remove(hijo)
             hijo = nxt
         visibles = self._visibles_llamadas()
+        busca = getattr(self, "_busca_lista", None)
+        if busca is not None:                   # con pocas filas se ven todas: el buscador recién ayuda después
+            busca.set_visible(bool(self._llamada_q) or len(visibles) >= BUSCAR_DESDE)
+        nada = not visibles and not (self._llamada_q or "").strip()
+        self._lista_panel.set_visible(not nada)
+        self._grab_primera.set_visible(nada)        # todavía no hay ninguna: cómo funciona, en tres pasos
+        self._llenar_resumen_grab(nada)
         if not visibles:
-            row = Gtk.ListBoxRow()
-            row.set_sensitive(False)
-            box = Gtk.Box()
-            box.add_css_class("fila-llamada")
-            f = getattr(self, "_grab_filtro", None) or "todas"
-            msg = tx.NOTAS_VACIO_FILTRO if f != "todas" else tx.GRABACIONES_VACIO
-            box.append(_lab(msg, "vacio", wrap=True))
-            row.set_child(box)
-            card.append(row)
-            self._llamada_sel = None
+            if not nada:
+                card.append(self._grab_vacio())
             return
-        ids = {c["id"] for c in visibles}
-        if self._llamada_sel not in ids:
-            self._llamada_sel = visibles[0]["id"]
         primera = not self._ids_llamadas_vistos
         grupo_prev = None
         for c in visibles:
@@ -4928,40 +5746,107 @@ class Ventana(Adw.ApplicationWindow):
             box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
             box.add_css_class("fila-llamada")
             box.set_valign(Gtk.Align.CENTER)
-            ico_wrap = Gtk.Box()
-            ico_wrap.add_css_class("ico-tipo-grab")
-            ico_wrap.set_valign(Gtk.Align.CENTER)
-            ico_wrap.set_halign(Gtk.Align.CENTER)
-            ico_wrap.set_size_request(px(32), px(32))
-            es_clase = (c.get("tipo") or "") == "clase"
-            ico = Gtk.Image.new_from_icon_name(
-                "call-start-symbolic"
-            )
-            ico.set_pixel_size(px(16))
-            ico.set_halign(Gtk.Align.CENTER)
-            ico.set_valign(Gtk.Align.CENTER)
-            # homogeneous: el ícono llena el círculo y halign lo centra, sin expandir la fila.
-            ico_wrap.set_homogeneous(True)
-            ico_wrap.set_hexpand(False)
-            ico_wrap.append(ico)
-            box.append(ico_wrap)
             col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             col.set_hexpand(True)
             col.set_valign(Gtk.Align.CENTER)
             col.set_size_request(0, -1)
             col.append(_lab(c["titulo"], "fila-titulo", wrap=True, lineas=1))
-            prev = (c.get("subtitulo") or "").strip()
-            if prev:
-                col.append(_lab(prev, "fila-preview", wrap=True, lineas=1))
             hora = formatear_hora(c.get("fecha"))
             dur = formatear_duracion(c.get("duracion"))
             meta_txt = f"{hora} · {dur}" if dur else hora
+            faltan = self._tareas_que_faltan(c)
+            est = c.get("estado") or ""
+            if est in ("transcribiendo", "resumiendo"):
+                meta_txt = tx.GRAB_FILA_PROCESO
+            elif faltan:
+                meta_txt += " · " + (tx.GRAB_FILA_TAREA if faltan == 1 else tx.GRAB_FILA_TAREAS.format(n=faltan))
             col.append(_lab(meta_txt, "fila-meta", wrap=True, lineas=1))
             box.append(col)
+            flecha = Gtk.Image.new_from_icon_name("go-next-symbolic")      # se abre: no es solo un renglón
+            flecha.add_css_class("fila-flecha")
+            flecha.set_pixel_size(px(14))
+            box.append(flecha)
             row.set_child(box)
             card.append(row)
-            if c["id"] == self._llamada_sel:
-                card.select_row(row)
+
+    def _llenar_resumen_grab(self, nada):
+        """Los números y los dos bloques al lado de la lista. No dependen de lo que se busca."""
+        self._grab_numeros.set_visible(not nada)
+        if nada:
+            self._grab_firma = None
+            return
+        notas = self._grab_dueno == "notas"
+        todas = [c for c in llamadas.listar("", tipo="") if ((c.get("tipo") or "") == "nota") == notas]
+        firma = [paths.hoy()] + [(c["id"], c.get("titulo"), c.get("duracion"), c.get("estado"), c.get("resumen"),
+                 [(t["id"], t.get("texto"), t.get("hecha")) for t in c.get("tareas") or []]) for c in todas]
+        if firma == self._grab_firma:
+            return              # nada cambió: no se rearma ni se vuelven a contar los números
+        self._grab_firma = firma
+        for caja in (self._grab_numeros, self._grab_lado):
+            while caja.get_first_child() is not None:
+                caja.remove(caja.get_first_child())
+        dur = lambda c: int(c.get("duracion") or 0)
+        dias = [(paths.hoy() - datetime.timedelta(days=i)).isoformat() for i in range(6, -1, -1)]
+        por_dia = [[d, int(round(sum(dur(c) for c in todas if str(c.get("fecha") or "").startswith(d)) / 60.0))]
+                   for d in dias]
+        faltan = [n for n in (self._tareas_que_faltan(c) for c in todas) if n]
+        hechas = sum(1 for c in todas for t in c.get("tareas") or [] if t.get("hecha"))
+
+        def armar(p):
+            filas, _antes = periodos.separar(todas, p)
+            con_dur = [dur(c) for c in filas if dur(c)]
+            return (
+                (tx.GRAB_N_CUANTAS, len(filas), str, tx.GRAB_N_TOTAL.format(n=len(todas)), self._mini(periodos.serie(filas, p)), ""),
+                (tx.GRAB_N_TIEMPO, sum(con_dur), formatear_duracion, tx.PERIODO_LARGO[p],
+                 self._mini(periodos.serie(filas, p, valor=dur)), ""),
+                (tx.GRAB_N_HACER, sum(faltan), str, tx.grab_hechas(hechas) if faltan or hechas else tx.AL_DIA,
+                 self._barrita(hechas, hechas + sum(faltan)), ""),
+                (tx.GRAB_N_TIPICA, int(sum(con_dur) / len(con_dur)) if con_dur else None, formatear_duracion,
+                 tx.GRAB_N_TIPICA_DET, self._mini(con_dur[:7][::-1]), ""),
+            )
+        self._grab_numeros.append(self._bloque_numeros(armar))
+
+        hacer = self._bloque_lexa(tx.GRAB_POR_HACER)
+        filas = []
+        for c in todas:
+            for t in c.get("tareas") or []:
+                if t.get("hecha") or len(filas) >= FILAS_BLOQUE:
+                    continue
+                fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(12))
+                fila.add_css_class("fila-bloque")
+                fila.append(self._check_tarea(False, f"l:{t['id']}"))
+                txt = _lab(hoy.sin_emoji(t.get("texto")), "cuerpo", wrap=True, lineas=2)
+                txt.set_hexpand(True)
+                txt.set_valign(Gtk.Align.CENTER)
+                txt.set_tooltip_text(f"{t.get('texto') or ''}\n{c.get('titulo') or ''}")
+                fila.append(txt)
+                if t.get("responsable"):
+                    fila.append(self._badge_responsable(t["responsable"]))
+                filas.append(fila)
+        if filas:
+            self._poner_filas(hacer, filas)
+        else:
+            hacer.append(_lab(tx.GRAB_NADA_POR_HACER, "vacio", wrap=True))
+        semana = self._bloque_lexa(tx.ULTIMOS_7)
+        semana.append(_lab(tx.GRAB_MIN_SEMANA.format(n=sum(x[1] for x in por_dia)), "meta"))
+        if any(x[1] for x in por_dia):
+            graf = grafico_barras(Gtk, por_dia, alto=px(64))
+            graf.set_vexpand(True)
+            graf.set_valign(Gtk.Align.FILL)
+            semana.append(graf)
+        for b in (hacer, semana):
+            b.set_vexpand(True)
+            self._grab_lado.append(b)
+        self._parejos_grab = _mismo_alto(self._grab_lado)
+
+    def _tareas_que_faltan(self, c):
+        """El mismo número en la lista y adentro: sin tildar + pendientes del resumen que no estén repetidos."""
+        n = sum(1 for t in (c.get("tareas") or []) if not t.get("hecha"))
+        txt = (c.get("resumen") or "").strip()
+        en_proceso = (c.get("estado") or "") in ("transcribiendo", "resumiendo")
+        if txt and txt != resumen.AVISO_SIN_VOZ and not grab_estados.es_fallo(c.get("estado") or "", txt, en_proceso):
+            n += len(resumen.pendientes_nuevos(resumen.separar_resumen(txt)[1], c.get("tareas")))
+        return n
 
     def _al_buscar_llamada(self, entry):
         self._llamada_q = entry.get_text() or ""
@@ -4975,14 +5860,6 @@ class Ventana(Adw.ApplicationWindow):
         self._llenar_detalle_llamada()
         return False
 
-    def _al_sel_llamada(self, _lista, row):
-        if row is None or not hasattr(row, "lid"):
-            return
-        if row.lid == self._llamada_sel:
-            return
-        self._llamada_sel = row.lid
-        self._llenar_detalle_llamada()
-
     def _vaciar(self, box):
         hijo = box.get_first_child()
         while hijo is not None:
@@ -4992,6 +5869,7 @@ class Ventana(Adw.ApplicationWindow):
 
     def _check_tarea(self, hecha, tid):
         btn = Gtk.Button()
+        btn.set_tooltip_text(tx.TAREA_DESMARCAR if hecha else tx.TAREA_MARCAR)
         btn.add_css_class("check-boton")
         if hecha:
             btn.add_css_class("hecho")
@@ -5083,8 +5961,8 @@ class Ventana(Adw.ApplicationWindow):
         return box
 
     def _md_box(self, texto):
-        """Renderiza markdown simple en bloques con encabezado pequeño."""
-        out = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        """Renderiza markdown simple: cada sección es un bloque aparte, con el color de lo que cuenta."""
+        out = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(24))
         out.set_hexpand(True)
         out.add_css_class("notas-lexa-bloques")
         bruto = (texto or "").strip()
@@ -5099,6 +5977,10 @@ class Ventana(Adw.ApplicationWindow):
             bloque = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
             bloque.add_css_class("bloque-md")
             bloque.set_hexpand(True)
+            tipo = resumen.tipo_bloque(titulo)
+            if tipo:
+                bloque.add_css_class("bloque-resumen")
+                bloque.add_css_class("bloque-" + tipo)
             if titulo:
                 lab = Gtk.Label()
                 lab.set_markup(markdown_a_pango(titulo))
@@ -5106,7 +5988,7 @@ class Ventana(Adw.ApplicationWindow):
                 lab.set_xalign(0)
                 lab.set_wrap(True)
                 bloque.append(lab)
-            cuerpo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            cuerpo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(10))
             cuerpo.add_css_class("bloque-md-cuerpo")
             cuerpo.set_hexpand(True)
             bloque.append(cuerpo)
@@ -5126,12 +6008,18 @@ class Ventana(Adw.ApplicationWindow):
             if cuerpo is None:
                 _nuevo_bloque("")
             if s.startswith("- ") or s.startswith("* "):
+                fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+                punto = _lab("•", "md-punto")
+                punto.set_valign(Gtk.Align.START)
+                fila.append(punto)
                 lab = Gtk.Label()
-                lab.set_markup("• " + markdown_a_pango(s[2:]))
+                lab.set_markup(markdown_a_pango(s[2:]))
                 lab.add_css_class("md-li")
                 lab.set_xalign(0)
                 lab.set_wrap(True)
-                cuerpo.append(lab)
+                lab.set_hexpand(True)
+                fila.append(lab)          # los renglones siguientes quedan alineados con el texto, no con el punto
+                cuerpo.append(fila)
                 continue
             lab = Gtk.Label()
             lab.set_markup(markdown_a_pango(s))
@@ -5141,143 +6029,63 @@ class Ventana(Adw.ApplicationWindow):
             cuerpo.append(lab)
         return out
 
-    def _item_menu_plano(self, pop, icono, lab, fn, peligro=False):
-        b = Gtk.Button()
-        b.add_css_class("item-menu")
-        if peligro:
-            b.add_css_class("item-menu-peligro")
-        b.set_hexpand(True)
-        try:
-            b.set_cursor_from_name("pointer")
-        except Exception:
-            pass
-        fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        fila.set_hexpand(True)
-        if icono:
-            img = Gtk.Image.new_from_icon_name(icono)
-            img.set_pixel_size(16)
-            img.set_valign(Gtk.Align.CENTER)
-            fila.append(img)
-        txt = Gtk.Label(label=lab, xalign=0)
-        txt.set_hexpand(True)
-        txt.set_xalign(0)
-        if peligro:
-            txt.add_css_class("menu-peligro")
-        fila.append(txt)
-        b.set_child(fila)
-        b.connect("clicked", lambda *_a, p=pop, f=fn: (p.popdown(), f()))
-        _marcar_accion(b, fn)
-        return b
-
-    def _boton_con_lista(self, icono, texto, opciones):
-        """Botón común con su lista debajo: no se encima con nada. opciones = [(icono, texto, fn, peligro)]."""
-        pop = Gtk.Popover()
-        pop.add_css_class("menu")
-        pop.add_css_class("menu-plano")
-        pop.set_has_arrow(False)
-        pop.set_position(Gtk.PositionType.BOTTOM)
-        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        for ic, lab, fn, peligro in opciones:
-            col.append(self._item_menu_plano(pop, ic, lab, fn, peligro=peligro))
-        pop.set_child(col)
-        def abrir():
-            if not b.get_mapped():
-                return
-            if pop.get_parent() is None:
-                pop.set_parent(b)
-            pop.popup()
-
-        def soltar(*_a):
-            # "unrealize" y no "destroy": destroy corre dentro del recolector de Python y lo rompe.
-            if pop.get_parent() is not None:
-                pop.unparent()
-
-        b = _boton(texto, "boton-vidrio", abrir)
-        if not texto:
-            b.set_icon_name(icono)
-        b.connect("unrealize", soltar)
-        return b
-
-    def _pintar_puntos(self, lid):
-        caja = getattr(self, "_puntos_box", None)
-        texto = getattr(self, "_puntos_txt", {}).get(lid)
-        if caja is None or not texto:
-            return
-        self._vaciar(caja)
-        caja.append(_lab(tx.NOTAS_MENU_PUNTOS, "titulo-seccion"))
-        caja.append(self._md_box(texto))
-        caja.set_visible(True)
-
-    def _al_puntos_clave(self, lid):
-        """Sin ventana ni pasos: los puntos aparecen debajo del resumen y se pagan una sola vez."""
-        self._puntos_txt = getattr(self, "_puntos_txt", {})
-        if lid in self._puntos_txt:
-            self._pintar_puntos(lid)
-            return
+    def _al_copiar_grab(self, lid, para_ia=False):
         d = llamadas.obtener(lid)
-        from flow_lexa import transcribir as tr
-        texto = tr.como_texto((d or {}).get("transcripcion")) or ""
-        if not texto.strip():
-            self.aviso(tx.GRAB_SIN_TRANS)
-            return
-        self.aviso(tx.ARMANDO_PUNTOS)
-
-        def trabajo():
-            r = resumen.resumir_texto(texto, tipo="puntos", confirmar_usd=True)
-
-            def listo():
-                if r.get("ok") and r.get("texto"):
-                    self._puntos_txt[lid] = r["texto"]
-                    if self._llamada_sel == lid:
-                        self._pintar_puntos(lid)
-                else:
-                    self.aviso(r.get("aviso") or tx.NO_PUDE_PUNTOS)
-                return False
-
-            GLib.idle_add(listo)
-
-        threading.Thread(target=trabajo, daemon=True).start()
+        texto = exportar.texto_para_ia if para_ia else exportar.texto_para_pegar
+        if d and clipboard.copiar(texto(d)):
+            self.aviso(tx.GRAB_IA_COPIADO if para_ia else tx.GRAB_COPIADO, check=True)
+        else:
+            self.aviso(tx.NO_PUDE_GUARDAR)
 
     def _acciones_nota(self, c, est_c, tiene_resumen=False):
-        """Junto al título: descargar y los tres puntos (resumir, cerebro y borrar). Puntos clave y
-        Seguimiento van en el renglón de la fecha: los cuatro juntos no entran en una ventana de tamaño
-        común y empujaban el botón de cerrar fuera de la ventana (visto en GNOME a 1200 px)."""
+        """Arriba a la derecha, solo «Borrar». Abajo, fijos: copiar el resumen y guardarlo en PDF."""
         lid = c["id"]
-        fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        fila.set_halign(Gtk.Align.END)
-        fila.set_valign(Gtk.Align.CENTER)
-        guardar = lambda f: self._aviso_export(exportar.exportar_llamada(lid, formato=f))
-        fila.append(self._boton_con_lista("document-save-symbolic", tx.DESCARGAR, [
-            ("document-save-symbolic", lab, lambda f=fmt: guardar(f), False)
-            for lab, fmt in (("PDF", "pdf"), (tx.FMT_DOCX, "docx"), ("Markdown", "md"),
-                             (tx.SOLO_TRANS_TXT, "transcripcion"))
-        ]))
-        mas = []
-        if tiene_resumen:
-            mas.append(("view-refresh-symbolic", tx.NOTAS_RERESUMIR,
-                        lambda: self._al_reresumir(lid, None), False))
-        if not paths.cerebro_activo():
-            pass
-        elif est_c.get("enviado"):
-            mas.append(("view-refresh-symbolic", tx.NOTAS_MENU_ACTUALIZAR,
-                        lambda: self._al_cerebro(lid, actualizar=True), False))
-            mas.append(("list-remove-symbolic", tx.NOTAS_MENU_QUITAR,
-                        lambda: self._al_quitar_cerebro(lid), True))
-        else:
-            mas.append(("document-send-symbolic", tx.NOTAS_MENU_CEREBRO,
-                        lambda: self._al_cerebro(lid), False))
-        info = self._esc_info or {}
+        self._vaciar(self._grab_pie)
+        b_copiar = self._boton_original("edit-copy-symbolic", tx.NOTAS_MENU_COPIAR if tiene_resumen else tx.GRAB_COPIAR,
+                                        lambda: self._al_copiar_grab(lid))
+        b_copiar.add_css_class("copiar-resumen")
+        self._grab_pie.append(b_copiar)
+        self._grab_pie.append(self._boton_original(
+            "document-save-symbolic", tx.GRAB_GUARDAR_COMO.format(fmt="PDF"),
+            lambda: self._aviso_export(exportar.exportar_llamada(lid, formato="pdf"))))
+        info, peso = self._esc_info or {}, 0
         if (info.get("bytes") and info.get("estado") in ("ok", "roto")
                 and (c.get("estado") or "") not in ("transcribiendo", "resumiendo")
                 and lid not in (getattr(self, "_voces_trabajo", None) or {})):
-            mas.append(("audio-x-generic-symbolic",
-                        tx.AUDIO_BORRAR_MENU.format(tam=formatear_bytes(info["bytes"])),
-                        lambda t=c["titulo"], n=info["bytes"]: self._confirmar_borrar_audio(lid, t, n), True))
-        mas.append(("user-trash-symbolic", tx.NOTAS_MENU_BORRAR,
-                    lambda t=c["titulo"]: self._confirmar_borrar_llamada(lid, t), True))
-        puntos = self._boton_con_lista("view-more-horizontal-symbolic", "", mas)
-        fila.append(puntos)
-        return fila
+            peso = info["bytes"]                # se puede borrar solo el audio: lo ofrece la pregunta de Borrar
+        return _boton(tx.NOTAS_MENU_BORRAR, "boton-ghost boton-borrar-grab",
+                      lambda t=c["titulo"], n=peso: self._confirmar_borrar_llamada(lid, t, n))
+
+    # ---- detalle: el resumen con sus tareas de un lado, todo lo que se dijo del otro.
+
+    def _grab_mostrar_tab(self, clave):
+        """Con lugar se ven los dos lados. En ventana angosta, uno por vez: «resumen» o «trans» (lo que se dijo)."""
+        vistas = getattr(self, "_grab_tabs", None) or {}
+        angosto = bool(getattr(self, "_grab_angosto", False))
+        dos = "trans" in vistas
+        if clave not in vistas or not angosto:
+            clave = "resumen"
+        self._lado_resumen.set_visible(clave == "resumen")
+        self._lado_dicho.set_visible(dos and (clave == "trans" or not angosto))
+        volver = getattr(self, "_grab_volver", None)
+        if volver is not None:
+            volver.set_label(tx.GRAB_VOLVER_RESUMEN if clave == "trans" else
+                             tx.GRAB_VOLVER_NOTAS if self._grab_dueno == "notas" else tx.GRAB_VOLVER)
+        leer = getattr(self, "_btn_leer", None)
+        if leer is not None:
+            leer.set_visible(dos and angosto)
+        self._grab_tab_mem = (getattr(self, "_grab_tab_lid", None), clave)
+        self._grab_tab_activa = clave
+        if clave != "trans" and angosto:
+            self._cerrar_busca_trans()
+        return clave
+
+    def _agregar_mi_nota(self, lid):
+        self._mis_notas_abierta = lid
+        self._llenar_detalle_llamada()
+        vista = getattr(self, "_mis_notas_view", None)
+        if vista is not None:
+            GLib.idle_add(lambda: vista.grab_focus() and False)
 
     def _programar_mis_notas(self, lid, buf):
         self._mis_notas_lid = lid
@@ -5308,12 +6116,36 @@ class Ventana(Adw.ApplicationWindow):
         self._llenar_lista_llamadas()
         return False
 
+    def _pasos_grab(self):
+        """Primera vez, sin ninguna grabación: cómo funciona, en tres pasos."""
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(18))
+        col.add_css_class("pasos-grab")
+        col.set_valign(Gtk.Align.CENTER)
+        col.set_halign(Gtk.Align.CENTER)
+        col.set_vexpand(True)
+        col.append(_lab(tx.GRAB_PASOS_TIT, "vacio-tit"))
+        for i, (tit, det) in enumerate(tx.GRAB_PASOS, 1):
+            fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(14))
+            num = _lab(str(i), "paso-num")
+            num.set_valign(Gtk.Align.START)
+            num.set_xalign(0.5)
+            num.set_size_request(px(28), px(28))
+            fila.append(num)
+            t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            t.set_size_request(px(320), -1)
+            t.append(_lab(tit, "grabar-tit"))
+            t.append(_lab(det, "grabar-sub", wrap=True))
+            fila.append(t)
+            col.append(fila)
+        return col
+
     def _llenar_detalle_llamada(self):
         box = self._llamadas_detalle
         self._vaciar(box)
-        box.set_spacing(0)
-        box.add_css_class("detalle-notas")
-        box.remove_css_class("pagina")
+        for caja in (self._grab_acciones, self._grab_pie, self._preg_dock, self._trans_doc, self._dicho_cab):
+            self._vaciar(caja)
+        self._preg_dock.set_visible(False)
+        self._preg_caja = self._btn_leer = None
 
         c = llamadas.obtener(self._llamada_sel) if self._llamada_sel else None
         info_audio = self._esc_sincronizar(c)
@@ -5325,46 +6157,13 @@ class Ventana(Adw.ApplicationWindow):
         self._llenar_dock(c, info_audio)
         if c is None:
             self._cerrar_busca_trans()
-            box.append(self._vacio_amigable(tx.NOTAS_VACIO_DETALLE))
+            self._llamada_sel = None        # se borró: de vuelta a la lista
+            self._grab_ver()
             return
 
         doc = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         doc.add_css_class("doc-notas")
         doc.set_hexpand(True)
-
-        tit = Gtk.Entry()
-        tit.add_css_class("titulo-doc")
-        tit.set_text(c.get("titulo") or "")
-        tit.set_hexpand(True)
-        tit.connect(
-            "changed",
-            lambda e, i=c["id"]: self._programar_titulo(i, e),
-        )
-        tit.set_valign(Gtk.Align.CENTER)
-        fila_tit = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        fila_tit.append(tit)
-        doc.append(fila_tit)
-
-        meta = (
-            f"{cuando_relativo(c.get('fecha'))} · "
-            f"{formatear_duracion(c.get('duracion'))}"
-        )
-        if info_audio.get("bytes"):
-            meta += " · " + tx.AUDIO_OCUPA.format(tam=formatear_bytes(info_audio["bytes"]))
-        meta_b = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        meta_b.add_css_class("meta-doc")
-        meta_b.append(_lab(meta, "fecha-saludo", wrap=True))
-        doc.append(meta_b)
-        # Seguimiento (a un clic, siempre a la vista) y Puntos clave, en su propio renglón: junto al título
-        # o a la fecha no entran en una ventana de tamaño común.
-        acc_b = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        acc_b.add_css_class("meta-doc")
-        if c.get("tareas") or c.get("transcripcion"):
-            seg = _boton(tx.SEGUIMIENTO_BTN, "boton-vidrio", lambda i=c["id"]: self._abrir_seguimiento(i))
-            seg.set_tooltip_text(tx.SEGUIMIENTO_TIP)
-            acc_b.append(seg)
-        acc_b.append(_boton(tx.NOTAS_MENU_PUNTOS, "boton-vidrio", lambda i=c["id"]: self._al_puntos_clave(i)))
-        doc.append(acc_b)
 
         estado = c.get("estado") or ""
         from flow_lexa.transcribir import texto_progreso
@@ -5378,78 +6177,45 @@ class Ventana(Adw.ApplicationWindow):
         ) or txt_r == resumen.AVISO_SIN_VOZ
         tiene_resumen = bool(txt_r) and txt_r != resumen.AVISO_SIN_VOZ and not sin_voz
         en_proceso = estado in ("transcribiendo", "resumiendo")
-
-        # Nota escrita: enlace chico debajo del título (no botón grande).
-        mis = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        mis.add_css_class("seccion-doc")
-        mis.add_css_class("seccion-mis-notas")
-        tiene_mis = bool((c.get("mis_notas") or "").strip())
-        tit_mis = _lab(tx.NOTAS_MIS, "titulo-seccion")
-        view = Gtk.TextView()
-        view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        view.set_accepts_tab(False)
-        try:
-            view.set_placeholder_text(tx.NOTAS_MIS_PLACEHOLDER)
-        except Exception:
-            pass
-        buf = view.get_buffer()
-        buf.set_text(c.get("mis_notas") or "")
-        self._mis_notas_buf = buf
-        buf.connect(
-            "changed",
-            lambda b, i=c["id"]: self._programar_mis_notas(i, b),
-        )
-        caja = _caja_texto(view, alto=120)
-        caja.add_css_class("caja-mis-notas")
-
-        def _abrir_mis():
-            btn_mis.set_visible(False)
-            tit_mis.set_visible(True)
-            caja.set_visible(True)
-            try:
-                view.grab_focus()
-            except Exception:
-                pass
-
-        btn_mis = Gtk.Button()
-        btn_mis.add_css_class("enlace-nota")
-        btn_mis.set_halign(Gtk.Align.START)
-        try:
-            btn_mis.set_cursor_from_name("pointer")
-        except Exception:
-            pass
-        fila_enlace = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        fila_enlace.set_valign(Gtk.Align.CENTER)
-        lap = Gtk.Image.new_from_icon_name("document-edit-symbolic")
-        lap.set_pixel_size(px(14))
-        fila_enlace.append(lap)
-        fila_enlace.append(_lab(tx.NOTAS_AGREGAR_ESCRITA, "enlace-nota-txt"))
-        btn_mis.set_child(fila_enlace)
-        btn_mis.connect("clicked", lambda *_: _abrir_mis())
-        _marcar_accion(btn_mis, _abrir_mis)
-        mis.append(btn_mis)
-        mis.append(tit_mis)
-        mis.append(caja)
-        if tiene_mis:
-            btn_mis.set_visible(False)
-        else:
-            tit_mis.set_visible(False)
-            caja.set_visible(False)
-        doc.append(mis)
-
-        barra = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        barra.add_css_class("barra-doc")
-        barra.set_valign(Gtk.Align.CENTER)
-        if not tiene_resumen and not en_proceso and not sin_voz:
-            barra.append(_boton(
-                tx.NOTAS_RESUMIR, "boton-principal",
-                lambda i=c["id"]: self._al_reresumir(i, None),
-            ))
+        fallo = grab_estados.es_fallo(estado, txt_r, en_proceso)
+        if fallo:
+            tiene_resumen = False
+        # Lo que se habló por un lado; los pendientes del resumen van con las tareas (no dos listas iguales).
+        txt_mostrar, pend_resumen = resumen.separar_resumen(txt_r) if tiene_resumen else (txt_r, [])
+        pend_resumen = resumen.pendientes_nuevos(pend_resumen, c.get("tareas"))
         est_c = llamadas.estado_cerebro(c["id"])
-        fila_tit.append(self._acciones_nota(c, est_c, tiene_resumen=tiene_resumen))
-        if barra.get_first_child() is not None:
-            doc.append(barra)
+        es_nota = (c.get("tipo") or "") == "nota"
 
+        # Título: se edita en el lugar.
+        tit = Gtk.Entry()
+        tit.add_css_class("titulo-doc")
+        tit.set_text(c.get("titulo") or "")
+        tit.set_hexpand(True)
+        tit.set_width_chars(6)
+        tit.connect(
+            "changed",
+            lambda e, i=c["id"]: self._programar_titulo(i, e),
+        )
+        tit.set_valign(Gtk.Align.CENTER)
+        doc.append(tit)
+        self._grab_acciones.append(self._acciones_nota(c, est_c, tiene_resumen=tiene_resumen))
+
+        # Una línea de datos: cuándo y cuánto duró. Al final, rehacer el resumen. Si se escuchó mal, va abajo.
+        meta = (
+            f"{cuando_relativo(c.get('fecha'))} · "
+            f"{formatear_duracion(c.get('duracion'))}"
+        )
+        meta_b = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        meta_b.add_css_class("meta-doc")
+        meta_lab = _lab(meta, "fecha-saludo")
+        meta_lab.set_valign(Gtk.Align.CENTER)
+        meta_b.append(meta_lab)
+        if tiene_resumen and segs and not en_proceso:
+            meta_lab.set_hexpand(True)
+            meta_b.append(self._boton_reresumir(c["id"]))
+        doc.append(meta_b)
+        if (c.get("calidad") or "") == "confusa":
+            doc.append(self._tag_calidad())
         if est_c.get("enviado"):
             fecha_c = est_c.get("fecha") or ""
             doc.append(_lab(
@@ -5458,14 +6224,26 @@ class Ventana(Adw.ApplicationWindow):
                 "cerebro-ok", wrap=True,
             ))
 
+        grupos = hablantes.agrupar_intervenciones(segs) if segs else []
+        hay_audio = not es_nota and not en_proceso and info_audio.get("estado") not in (None, "sin_audio")
+        dos_lados = not es_nota and (bool(segs) or hay_audio)
+        self._grab_columna.set_maximum_size(px(GRAB_ANCHO_LADOS if dos_lados else GRAB_ANCHO))
+        self._grab_columna.set_tightening_threshold(px(GRAB_ANCHO_LADOS if dos_lados else GRAB_ANCHO))
+        self._esc_dock.set_visible(hay_audio)
+        if dos_lados:
+            tit_d = _lab(tx.GRAB_CONVERSACION, "titulo-seccion")
+            tit_d.set_hexpand(True)
+            self._dicho_cab.append(tit_d)
+            self._btn_leer = self._boton_original("lexa-grabaciones-symbolic", tx.GRAB_LEER_TODO,
+                                                  lambda: self._grab_mostrar_tab("trans"))
+            self._btn_leer.set_halign(Gtk.Align.START)
+            self._btn_leer.set_margin_top(px(12))
+            doc.append(self._btn_leer)
+
+        # ---- Resumen: lo que se habló.
         lex = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         lex.add_css_class("seccion-doc")
         lex.add_css_class("seccion-lexa")
-        rcab = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        rcab.append(esfera(Gtk, px(20)))
-        rcab.append(_lab(tx.NOTAS_LEXA, "titulo-seccion"))
-        lex.append(rcab)
-
         if sin_voz:
             vac = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
             vac.add_css_class("panel-sin-voz")
@@ -5488,6 +6266,8 @@ class Ventana(Adw.ApplicationWindow):
             lex.append(self._bloque_estado(
                 texto_progreso() or tx.LEXA_RESUMIENDO
             ))
+        elif estado in ("interrumpida", "fallo") and not segs and self._falta_modelo():
+            lex.append(self._bloque_modelo_falta())
         elif estado == "interrumpida":
             lex.append(_lab(
                 c.get("resumen") or tx.GRAB_CORTADA,
@@ -5497,70 +6277,103 @@ class Ventana(Adw.ApplicationWindow):
                 tx.NOTAS_PROCESAR_NUEVO, "boton-principal",
                 lambda i=c["id"]: self._al_procesar_incompleta(i),
             ))
+        elif fallo:
+            lex.append(self._bloque_resumen_fallo(c))
+        elif segs and not tiene_resumen and self._sin_clave_ia():
+            lex.append(self._bloque_con_accion(
+                tx.GRAB_SIN_KEY, tx.PREG_ABRIR_CLAVES, lambda: self._abrir_conectar("ia")))
+        elif not tiene_resumen and segs and c["id"] in self._resumiendo:
+            lex.append(self._bloque_estado(tx.LEXA_RESUMIENDO))
+        elif not tiene_resumen and segs:
+            lex.append(self._ofrecer_resumen(c["id"]))
         else:
-            lex.append(self._md_box(txt_r))
-        doc.append(lex)
-        self._puntos_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        self._puntos_box.add_css_class("seccion-doc")
-        self._puntos_box.set_visible(False)
-        doc.append(self._puntos_box)
-        self._pintar_puntos(c["id"])
-
-        tareas_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        tareas_box.add_css_class("seccion-doc")
-        tareas_box.append(_lab(tx.HOY_TAREAS, "titulo-seccion"))
-        if not c.get("tareas"):
-            if not sin_voz:
-                tareas_box.append(_lab(tx.NOTAS_SIN_TAREAS, "vacio", wrap=True))
-        else:
-            for t in c.get("tareas") or []:
-                fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-                fila.set_margin_top(4)
-                fila.set_valign(Gtk.Align.START)
-                hecho = bool(t.get("hecha"))
-                chk = self._check_tarea(hecho, t["id"])
-                # Con el primer renglón, no centrada contra texto + responsable.
-                chk.set_valign(Gtk.Align.START)
-                chk.set_margin_top(px(1))
-                fila.append(chk)
-                col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-                col.set_hexpand(True)
-                col.set_size_request(0, -1)
-                col.append(_lab(
-                    t.get("texto") or "",
-                    "hecho" if hecho else "cuerpo",
-                    wrap=True,
-                ))
-                if t.get("responsable"):
-                    col.append(self._badge_responsable(
-                        t.get("responsable"), hablantes.mapa_colores(c.get("transcripcion") or [])))
-                fila.append(col)
-                tareas_box.append(fila)
-        if c.get("tareas") or not sin_voz:
-            doc.append(tareas_box)
-
-        self._preg_caja = None
+            lex.append(self._md_box(txt_mostrar if es_nota else resumen.en_bloques(txt_mostrar, c.get("decisiones"))))
+        tab_res = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        tab_res.append(lex)
+        tab_preg = None
         if segs and estado not in ("transcribiendo", "resumiendo", "interrumpida"):
             self._preg_con_audio = info_audio.get("estado") == "ok" and bool(reproductor.programa())
-            doc.append(self._armar_preguntas(c["id"]))
+            tab_preg = self._armar_preguntas(c["id"])
 
+        # ---- Tareas: la única lista de cosas por hacer, y a quién le toca cada una.
+        tab_tar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(2))
+        tab_tar.add_css_class("seccion-doc")
+        tab_tar.add_css_class("lista-tareas-grab")
+        tab_tar.add_css_class("bloque-resumen")
+        tab_tar.add_css_class("bloque-hacer")
+        mapa_t = hablantes.mapa_colores(c.get("transcripcion") or [])
+        tab_tar.append(_lab(tx.GRAB_HACER, "titulo-seccion"))
+        # Primero lo que te toca a vos. Los pendientes de resúmenes viejos son tareas como cualquier otra.
+        todas = list(c.get("tareas") or []) + [{"id": None, "texto": p.replace("**", "")} for p in pend_resumen]
+        todas.sort(key=lambda t: not (str(t.get("responsable") or "").strip().lower() == "yo"))
+        for t in todas:
+            fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            fila.add_css_class("fila-tarea-grab")
+            fila.set_valign(Gtk.Align.START)
+            hecho = bool(t.get("hecha"))
+            chk = (self._check_tarea(hecho, t["id"]) if t["id"] is not None
+                   else self._check_pendiente(c["id"], t["texto"]))
+            chk.set_valign(Gtk.Align.START)
+            chk.set_margin_top(px(1))
+            fila.append(chk)
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            col.set_hexpand(True)
+            col.set_size_request(0, -1)
+            col.append(_lab(
+                t.get("texto") or "",
+                "hecho" if hecho else "cuerpo",
+                wrap=True,
+            ))
+            if t.get("responsable"):
+                col.append(self._badge_responsable(t.get("responsable"), mapa_t))
+            fila.append(col)
+            if not hecho:
+                fila.append(self._botones_tarea(t))
+            tab_tar.append(fila)
+
+        # ---- Mis notas: lo que escribís vos. Aparece solo si hay algo escrito.
+        mis = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        mis.add_css_class("seccion-doc")
+        mis.add_css_class("seccion-mis-notas")
+        mis.append(_lab(tx.NOTAS_MIS, "titulo-seccion"))
+        if not es_nota:
+            mis.append(_lab(tx.GRAB_MIS_NOTAS_AYUDA, "ayuda-pestana", wrap=True))
+        view = Gtk.TextView()
+        view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        view.set_accepts_tab(False)
+        try:
+            view.set_placeholder_text(tx.NOTAS_MIS_PLACEHOLDER)
+        except Exception:
+            pass
+        buf = view.get_buffer()
+        buf.set_text(c.get("mis_notas") or "")
+        self._mis_notas_buf = buf
+        buf.connect(
+            "changed",
+            lambda b, i=c["id"]: self._programar_mis_notas(i, b),
+        )
+        self._mis_notas_view = view
+        caja = _caja_texto(view, alto=120)
+        caja.add_css_class("caja-mis-notas")
+        mis.append(caja)
+        mis.append(self._boton_dictar(buf))
+
+        # ---- Todo lo que se dijo: quién dijo qué. Arriba, llevárselo a otra IA y buscar.
         trans_inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        trans_inner.add_css_class("seccion-doc")
-        tcab = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        ttit = _lab(tx.NOTAS_TRANS_TIT, "titulo-seccion")
-        ttit.set_hexpand(True)
-        tcab.append(ttit)
-        trans_inner.append(tcab)
-        grupos = hablantes.agrupar_intervenciones(segs)
+        trans_inner.add_css_class("dicho-texto")
         self._trans_grupos = grupos
         self._trans_cuerpos = []
+        self._trans_rev = Gtk.Revealer()
+        self._trans_rev.set_transition_type(Gtk.RevealerTransitionType.NONE)
+        self._trans_rev.set_reveal_child(True)
         self._mapa_voces = hablantes.mapa_colores(segs)
         nombres_voz = hablantes.nombres_de(segs)
-        if estado == "transcribiendo":
-            trans_inner.append(self._bloque_estado(
-                texto_progreso() or tx.TRANSCRIBIENDO
-            ))
-        elif segs:
+        if dos_lados and not segs:
+            trans_inner.append(_lab(tx.GRAB_DICHO_VACIO, "cuerpo", wrap=True))
+        elif dos_lados:
+            if not en_proceso:
+                self._dicho_cab.append(self._boton_original(
+                    "edit-copy-symbolic", tx.GRAB_IA_BTN, lambda i=c["id"]: self._al_copiar_grab(i, para_ia=True)))
             b_buscar = Gtk.Button.new_from_icon_name("lexa-buscar-symbolic")
             b_buscar.add_css_class("boton-icono")
             b_buscar.set_valign(Gtk.Align.CENTER)
@@ -5572,30 +6385,48 @@ class Ventana(Adw.ApplicationWindow):
                 pass
             b_buscar.connect("clicked", lambda *_a: self._abrir_busca_trans())
             _marcar_accion(b_buscar, self._abrir_busca_trans)
-            tcab.append(b_buscar)
-            # «Copiar» a secas, con el nombre completo al pasar el mouse: el texto largo era lo más ancho
-            # del panel y, en una ventana de 1200 px, dejaba el botón de cerrar fuera de la ventana.
-            b_copiar = _boton(
-                tx.BTN_COPIAR, "boton-vidrio",
-                lambda s=segs: self._copiar(hablantes.transcripcion_plana(s)),
-            )
-            b_copiar.set_tooltip_text(tx.NOTAS_COPIAR_TRANS)
-            tcab.append(b_copiar)
-            b_voces = self._boton_separar_voces(c)
-            if b_voces is not None:
-                tcab.append(b_voces)
+            self._dicho_cab.append(b_buscar)
             con_audio = info_audio.get("estado") == "ok" and bool(reproductor.programa())
+            trans_cuerpo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(14))
+            self._trans_rev.set_child(trans_cuerpo)
+            trans_inner.append(self._trans_rev)
             for g in grupos:
                 fila, cuerpo = self._fila_intervencion(g, con_audio=con_audio, lid=c["id"], nombres=nombres_voz)
-                trans_inner.append(fila)
+                trans_cuerpo.append(fila)
                 self._trans_filas.append(fila)
                 self._trans_cuerpos.append(cuerpo)
                 for parte in fila._partes:
                     parte["fila"] = fila
                     self._trans_partes.append(parte)
-        if segs or estado == "transcribiendo":
-            doc.append(trans_inner)
+            # Arreglos (separar voces, una palabra mal escrita): al final y plegados.
+            arreglos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(10))
+            b_voces = self._boton_separar_voces(c)
+            if b_voces is not None:
+                b_voces.set_halign(Gtk.Align.START)
+                b_voces.set_margin_top(px(10))
+                arreglos.append(b_voces)
+            arreglos.append(self._fila_correccion(c))
+            plegado = Gtk.Expander(label=tx.GRAB_ARREGLAR)
+            plegado.add_css_class("mas-opciones")
+            plegado.set_child(arreglos)
+            plegado.set_expanded(getattr(self, "_voces_trabajo", None) is not None and c["id"] in self._voces_trabajo)
+            trans_cuerpo.append(plegado)
 
+        # ---- A la izquierda: resumen, tareas, tus notas y lo que preguntaste.
+        if c.get("tareas") or pend_resumen:
+            tab_res.append(tab_tar)
+        if (c.get("mis_notas") or "").strip() or getattr(self, "_mis_notas_abierta", None) == c["id"]:
+            tab_res.append(mis)
+        vistas = {"resumen": tab_res}
+        if tab_preg is not None:
+            tab_res.append(tab_preg)
+        doc.append(tab_res)
+        if dos_lados:
+            vistas["trans"] = trans_inner
+            self._trans_doc.append(trans_inner)
+        previa = getattr(self, "_grab_tab_mem", None) or (None, None)
+        self._grab_tabs, self._grab_tab_lid = vistas, c["id"]
+        self._grab_mostrar_tab(previa[1] if previa[0] == c["id"] else "resumen")
         box.append(doc)
         self._cols_llamada = None
         if not self._trans_partes:
@@ -5603,6 +6434,343 @@ class Ventana(Adw.ApplicationWindow):
         elif self._busca_bar is not None and self._busca_bar.get_visible():
             self._al_busca_trans(self._trans_busca)      # el texto se rearmó: se vuelve a marcar
         self._esc_refrescar()
+
+
+    def _ofrecer_resumen(self, lid):
+        """Todavía no hay resumen: qué hace y qué se manda, y un botón que lo deja andando solo.
+        Mandar el texto a la IA sin preguntar se prende únicamente acá o en Ajustes, y el botón lo dice."""
+        caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(12))
+        auto = ajustes.resumir_llamadas_auto()
+        caja.append(_lab(tx.GRAB_OFRECE, "cuerpo", wrap=True))
+        fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+
+        def siempre():
+            ajustes.guardar("resumir_llamadas_auto", "1")
+            una_vez()
+
+        una_vez = lambda: self._al_reresumir(lid, None)
+        if auto:
+            fila.append(_boton(tx.GRAB_RESUMIR, "boton-principal", una_vez))
+        else:
+            fila.append(_boton(tx.GRAB_RESUMIR_SIEMPRE, "boton-principal", siempre))
+            fila.append(_boton(tx.GRAB_RESUMIR_UNA, "boton-vidrio", una_vez))
+        caja.append(fila)
+        return caja
+
+    def _boton_reresumir(self, lid):
+        """Si el resumen salió mal: rehacerlo, al lado de su título."""
+        b = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
+        b.add_css_class("boton-icono")
+        b.set_valign(Gtk.Align.CENTER)
+        b.set_tooltip_text(tx.NOTAS_RERESUMIR)
+        b.set_cursor_from_name("pointer")
+        b.update_property([Gtk.AccessibleProperty.LABEL], [tx.NOTAS_RERESUMIR])
+        fn = lambda: self._al_reresumir(lid, None)
+        b.connect("clicked", lambda *_a: fn())
+        _marcar_accion(b, fn)
+        return b
+
+    def _boton_original(self, icono, texto, fn):
+        b = _boton(texto, "boton-vidrio", fn)
+        fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+        img = Gtk.Image.new_from_icon_name(icono)
+        img.set_pixel_size(px(15))
+        fila.append(img)
+        fila.append(Gtk.Label(label=texto))
+        b.set_child(fila)
+        b.update_property([Gtk.AccessibleProperty.LABEL], [texto])
+        return b
+
+    def _esc_mostrar_dock(self):
+        if self._esc_dock is not None and self._esc_dock.get_first_child() is not None:
+            self._esc_dock.set_visible(True)
+
+    def _check_pendiente(self, lid, texto):
+        """Un pendiente que vino escrito en el resumen: al tildarlo pasa a ser una tarea hecha."""
+        def tildar():
+            llamadas.agregar_tarea(lid, texto, hecha=True)
+            self._llenar_detalle_llamada()
+            self._llenar_lista_llamadas()
+        btn = Gtk.Button()
+        btn.set_tooltip_text(tx.TAREA_MARCAR)
+        btn.add_css_class("check-boton")
+        btn.connect("clicked", lambda *_a: tildar())
+        _marcar_accion(btn, tildar)
+        return btn
+
+    # ---- grabaciones: etiqueta de calidad, tareas, corregir palabra, nota rápida, dictado
+
+    def _tag_calidad(self):
+        t = _lab(tx.GRAB_CALIDAD_CLARO, "aviso-calidad", wrap=True)
+        t.set_hexpand(True)
+        t.set_tooltip_text(tx.GRAB_CALIDAD_TIP)
+        return t
+
+    def _botones_tarea(self, t):
+        """Un solo «Recordarme» por tarea: abre un menú chico. Nada se crea sin el clic."""
+        caja = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        caja.set_valign(Gtk.Align.START)
+        mb = Gtk.MenuButton()
+        mb.set_label(tx.TAREA_RECORDAR)      # con su nombre: un relojito solo no dice qué hace
+        mb.add_css_class("boton-recordar")
+        mb.set_tooltip_text(f"{tx.TAREA_RECORDAR} · {tx.TAREA_RECORDAR_TIP}")
+        mb.set_valign(Gtk.Align.START)
+        try:
+            mb.update_property([Gtk.AccessibleProperty.LABEL], [tx.TAREA_RECORDAR])
+        except Exception:
+            pass
+        pop = Gtk.Popover()
+        pop.set_child(self._menu_recordar_tarea(t, pop))
+        mb.set_popover(pop)
+        _marcar_accion(mb, lambda: None)
+        caja.append(mb)
+        return caja
+
+    def _menu_recordar_tarea(self, t, pop):
+        from flow_lexa import tareas_grab
+        texto, resp = t.get("texto") or "", t.get("responsable") or ""
+        raiz = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(4))
+        for lado in ("top", "bottom", "start", "end"):
+            getattr(raiz, f"set_margin_{lado}")(px(8))
+        principal = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(2))
+        elegir = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(6))
+        elegir.set_visible(False)
+
+        def hecho(msg):
+            pop.popdown()
+            self.aviso(msg)
+
+        def recordar(cuando):
+            try:
+                tareas_grab.recordarme(texto, resp, cuando=cuando)
+            except Exception:
+                pop.popdown()
+                self.aviso(tx.TAREA_ERR)
+                return
+            hecho(tx.TAREA_RECORDADA.format(cuando=tareas_grab.cuando_texto(
+                cuando, hoy=tx.TAREA_CUANDO_HOY, manana=tx.TAREA_CUANDO_MANANA, fecha=tx.TAREA_CUANDO_FECHA)))
+
+        def agregar():
+            try:
+                tareas_grab.agendar(texto, resp)
+            except Exception:
+                pop.popdown()
+                self.aviso(tx.TAREA_ERR)
+                return
+            hecho(tx.TAREA_AGENDADA)
+
+        def opcion(etiqueta, al, clase="boton-ghost"):
+            b = Gtk.Button(label=etiqueta)
+            b.add_css_class(clase)
+            b.set_halign(Gtk.Align.FILL)
+            if isinstance(b.get_child(), Gtk.Label):
+                b.get_child().set_xalign(0)
+            b.connect("clicked", lambda *_a: al())
+            _marcar_accion(b, al)
+            return b
+
+        principal.append(opcion(tx.TAREA_OP_MANANA, lambda: recordar(tareas_grab.manana_9())))
+        principal.append(opcion(tx.TAREA_OP_HORA, lambda: recordar(tareas_grab.en_una_hora())))
+        principal.append(opcion(tx.TAREA_OP_ELEGIR, lambda: (principal.set_visible(False), elegir.set_visible(True))))
+        principal.append(opcion(tx.TAREA_OP_TAREAS, agregar))
+        raiz.append(principal)
+
+        cal = Gtk.Calendar()
+        ahora = datetime.datetime.now()
+        hora = Gtk.SpinButton.new_with_range(0, 23, 1)
+        hora.set_value(9)
+        minuto = Gtk.SpinButton.new_with_range(0, 55, 5)
+        minuto.set_value(0)
+        horario = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(6))
+        horario.append(_lab(tx.TAREA_ELEGIR_HORA, "fila-meta"))
+        horario.append(hora)
+        horario.append(_lab(":", "fila-meta"))
+        horario.append(minuto)
+        elegir.append(cal)
+        elegir.append(horario)
+        ok = Gtk.Button(label=tx.TAREA_ELEGIR_OK)
+        ok.add_css_class("boton-principal")
+
+        def al_ok(*_a):
+            d = cal.get_date()
+            try:
+                cuando = tareas_grab.desde_eleccion(
+                    d.get_year(), d.get_month(), d.get_day_of_month(),
+                    int(hora.get_value()), int(minuto.get_value()), ahora=ahora)
+            except ValueError:
+                self.aviso(tx.TAREA_PASADA)
+                return
+            recordar(cuando)
+
+        ok.connect("clicked", al_ok)
+        _marcar_accion(ok, al_ok)
+        elegir.append(ok)
+        volver = opcion(tx.TAREA_OP_VOLVER, lambda: (elegir.set_visible(False), principal.set_visible(True)))
+        elegir.append(volver)
+        raiz.append(elegir)
+        return raiz
+
+    def _alternar_trans(self, chev):
+        rev = getattr(self, "_trans_rev", None)
+        if rev is None:
+            return
+        abierta = not rev.get_reveal_child()
+        rev.set_reveal_child(abierta)
+        chev.set_from_icon_name("pan-up-symbolic" if abierta else "pan-down-symbolic")
+
+    def _fila_correccion(self, c):
+        """Corregir una palabra: va al diccionario personal y se cambia en esta grabación."""
+        from flow_lexa import diccionario, llamadas as _ll
+        wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        wrap.add_css_class("correccion-palabra")
+        wrap.append(_lab(tx.DICC_TIT, "titulo-seccion"))
+        caja = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        e_mal = Gtk.Entry()
+        e_mal.set_placeholder_text(tx.DICC_MAL)
+        e_mal.set_hexpand(True)
+        e_bien = Gtk.Entry()
+        e_bien.set_placeholder_text(tx.DICC_BIEN)
+        e_bien.set_hexpand(True)
+        b = Gtk.Button(label=tx.DICC_GUARDAR)
+        b.add_css_class("boton-vidrio")
+        msg = _lab("", "fila-meta", wrap=True)
+
+        def guardar(*_a):
+            mal, bien = e_mal.get_text().strip(), e_bien.get_text().strip()
+            if not mal or not bien:
+                msg.set_text(tx.DICC_VACIO)
+                return
+            try:
+                diccionario.agregar(mal, bien)
+                segs = diccionario.aplicar_segmentos(c.get("transcripcion") or [], [(mal, bien)])
+                _ll.actualizar_resumen(c["id"], transcripcion=segs)
+            except Exception:
+                msg.set_text(tx.DICC_ERR)
+                return
+            self._llenar_detalle_llamada()
+
+        _marcar_accion(b, lambda: None)
+        b.connect("clicked", guardar)
+        e_bien.connect("activate", guardar)
+        caja.append(e_mal)
+        caja.append(e_bien)
+        caja.append(b)
+        wrap.append(caja)
+        wrap.append(msg)
+        return wrap
+
+    def _voz_activa(self):
+        return getattr(self, "_voz", None)
+
+    def _pintar_boton_voz(self, boton, estado):
+        """estado: 'libre' | 'grabando' | 'procesando'."""
+        if boton is None:
+            return
+        textos = {
+            "libre": None,
+            "grabando": tx.NOTA_RAPIDA_GRABANDO,
+            "procesando": tx.NOTA_RAPIDA_TRANS,
+        }
+        boton.set_sensitive(estado != "procesando")
+        pintar = getattr(boton, "_lexa_pintar", None)
+        if pintar is not None:
+            pintar(estado)
+        elif estado == "grabando":
+            boton.set_label(tx.NOTA_TERMINAR_CORTO)
+        elif estado == "procesando":
+            boton.set_label(tx.NOTA_RAPIDA_TRANS_CORTO)
+        else:
+            boton.set_label(getattr(boton, "_lexa_etiqueta", "") or boton.get_label())
+        boton.set_tooltip_text(textos[estado] or getattr(boton, "_lexa_tip", ""))
+
+    def _iniciar_voz(self, destino, boton):
+        """Graba solo el micrófono hasta que se toque otra vez el botón. destino: 'nota' o callable(texto)."""
+        from flow_lexa import grabador, nota_rapida
+        from flow_lexa.util import error_humano
+        if self._voz_activa() is not None:
+            self._voz_activa()["parar"].set()
+            return
+        try:
+            if grabador.esta_grabando():
+                self.aviso(tx.NOTA_RAPIDA_OCUPADO)
+                return
+        except Exception:
+            pass
+        parar = threading.Event()
+        self._voz = {"parar": parar, "boton": boton}
+        ruta = nota_rapida.ruta_nueva()
+        self._pintar_boton_voz(getattr(self, "_btn_nota", None), "grabando")
+        if boton is not None:
+            self._pintar_boton_voz(boton, "grabando")
+
+        def trabajar():
+            lid, texto, err = None, "", ""
+            try:
+                dur = nota_rapida.grabar_mic(ruta, parar.is_set)
+                GLib.idle_add(self._pintar_voz_todos, "procesando")
+                bruto = nota_rapida.transcribir_wav(ruta)
+                texto = nota_rapida.preparar_texto(bruto)
+                if texto and destino == "nota":
+                    orden = nota_rapida.ordenar_con_ia(texto)
+                    lid = nota_rapida.guardar(texto, dur, orden)
+            except Exception as e:
+                err = error_humano(e)
+            finally:
+                nota_rapida.borrar_wav(ruta)
+            GLib.idle_add(self._voz_listo, destino, lid, texto, err)
+
+        threading.Thread(target=trabajar, daemon=True).start()
+
+    def _pintar_voz_todos(self, estado):
+        v = self._voz_activa()
+        if v:
+            v["estado"] = estado
+        self._pintar_boton_voz(getattr(self, "_btn_nota", None), estado)
+        if v and v.get("boton") is not None:
+            self._pintar_boton_voz(v["boton"], estado)
+        return False
+
+    def _voz_listo(self, destino, lid, texto, err):
+        v = self._voz_activa()
+        self._voz = None
+        if v:
+            self._pintar_boton_voz(getattr(self, "_btn_nota", None), "libre")
+            self._pintar_boton_voz(v.get("boton"), "libre")
+        if err:
+            self.aviso(err)
+        elif not texto:
+            self.aviso(tx.NOTA_RAPIDA_VACIA)
+        elif destino == "nota":
+            if lid:
+                self.aviso(tx.NOTA_RAPIDA_LISTA)
+                self._seleccionar_grabacion(lid)
+                self._refrescar_grab()
+            else:
+                self.aviso(tx.NOTA_RAPIDA_ERR)
+        else:
+            destino(texto)
+        return False
+
+    def _al_nota_rapida(self):
+        self._iniciar_voz("nota", None)
+
+    def _boton_dictar(self, buf):
+        b = Gtk.Button(label=tx.NOTA_DICTAR)
+        b._lexa_etiqueta = tx.NOTA_DICTAR
+        b._lexa_tip = tx.NOTA_DICTAR_TIP
+        b.add_css_class("boton-vidrio")
+        b.set_halign(Gtk.Align.START)
+        b.set_tooltip_text(tx.NOTA_DICTAR_TIP)
+
+        def al_texto(texto):
+            previo = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
+            sep = " " if previo and not previo.endswith((" ", "\n")) else ""
+            buf.insert(buf.get_end_iter(), sep + texto)
+            self.aviso(tx.NOTA_DICTADO_LISTO)
+
+        _marcar_accion(b, lambda: None)
+        b.connect("clicked", lambda *_a: self._iniciar_voz(al_texto, b))
+        return b
 
     def _bloque_estado(self, texto):
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -5640,18 +6808,21 @@ class Ventana(Adw.ApplicationWindow):
         return m
 
     def _armar_preguntas(self, lid):
+        """El campo va abajo, escondido (hoy ningún botón lo abre); devuelve la sección con lo
+        ya preguntado, que va en la hoja."""
         mem = self._preg_mem()
-        caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(10))
-        caja.add_css_class("seccion-doc")
-        caja.add_css_class("seccion-preg")
+        seccion = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(10))
+        seccion.add_css_class("seccion-doc")
+        seccion.add_css_class("seccion-preg")
+        caja = self._preg_dock
         cab = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
-        tit = _lab(tx.PREG_TIT, "titulo-seccion")
+        tit = _lab(tx.PREG_HECHAS, "titulo-seccion")
         tit.set_hexpand(True)
         cab.append(tit)
         todas = _boton(tx.PREG_BORRAR_TODAS, "boton-ghost preg-todas", lambda: self._borrar_preguntas(lid))
         todas.set_visible(False)
         cab.append(todas)
-        caja.append(cab)
+        seccion.append(cab)
         fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
         campo = _entry(tx.PREG_PLACEHOLDER, mem["borrador"].get(lid) or "")
         campo.set_size_request(px(120), px(34))
@@ -5670,15 +6841,55 @@ class Ventana(Adw.ApplicationWindow):
         error.add_css_class("preg-error")
         error.set_visible(False)
         caja.append(error)
-        caja.append(_lab(tx.PREG_AVISO, "preg-nota", wrap=True))
+        # El aviso de privacidad se lee una vez: hasta la primera pregunta enviada. Después, un ícono.
+        aviso_fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(6))
+        self._preg_aviso_lab = _lab(tx.PREG_AVISO, "preg-nota", wrap=True)
+        self._preg_aviso_lab.set_hexpand(True)
+        self._preg_info = Gtk.Image.new_from_icon_name("dialog-information-symbolic")
+        self._preg_info.set_pixel_size(px(14))
+        self._preg_info.set_valign(Gtk.Align.START)
+        self._preg_info.set_tooltip_text(tx.PREG_AVISO)
+        self._preg_info.update_property([Gtk.AccessibleProperty.LABEL], [tx.PREG_AVISO])
+        aviso_fila.append(self._preg_aviso_lab)
+        aviso_fila.append(self._preg_info)
+        caja.append(aviso_fila)
+        self._pintar_aviso_preg()
         lista = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(10))
         lista.add_css_class("preg-lista")
-        caja.append(lista)
+        seccion.append(lista)
+        caja.set_visible(self._preg_abierta == lid or lid in mem["pend"])
+        self._preg_seccion = seccion
         self._preg_caja, self._preg_campo, self._preg_btn = caja, campo, btn
         self._preg_error, self._preg_lista, self._preg_todas = error, lista, todas
         self._preg_lid = lid
         self._pintar_preguntas(lid)
-        return caja
+        return seccion
+
+    def _preg_abrir(self, lid):
+        if not self._preg_a_la_vista(lid):
+            return
+        self._preg_abierta = lid
+        self._preg_dock.set_visible(True)
+        self._preg_campo.grab_focus()
+
+    def _preg_mostrar(self):
+        """La respuesta aparece en la hoja: se lleva la vista hasta ahí."""
+        self._grab_mostrar_tab("resumen")
+        GLib.timeout_add(80, lambda: self._traer_a_la_vista(self._preg_seccion, 0, px(220)) and False)
+
+    def _pregunta_enviada_antes(self):
+        try:
+            return ajustes.leer("preg_enviada") == "1"
+        except Exception:
+            return False
+
+    def _pintar_aviso_preg(self):
+        enviada = self._pregunta_enviada_antes()
+        lab, ico = getattr(self, "_preg_aviso_lab", None), getattr(self, "_preg_info", None)
+        if lab is None or ico is None:
+            return
+        lab.set_visible(not enviada)
+        ico.set_visible(enviada)
 
     def _preg_a_la_vista(self, lid):
         return getattr(self, "_preg_caja", None) is not None and getattr(self, "_preg_lid", None) == lid
@@ -5703,8 +6914,14 @@ class Ventana(Adw.ApplicationWindow):
         segs = (d or {}).get("transcripcion") or []
         mem["pend"][lid] = texto
         mem["error"].pop(lid, None)
+        try:
+            ajustes.guardar("preg_enviada", "1")
+        except Exception:
+            pass
+        self._pintar_aviso_preg()
         self._preg_campo.set_text("")       # la pregunta pasa a la lista, esperando su respuesta
         self._pintar_preguntas(lid)
+        self._preg_mostrar()
 
         def trabajo():
             # Fuera del hilo de la interfaz: acá no se toca ningún widget.
@@ -5735,6 +6952,8 @@ class Ventana(Adw.ApplicationWindow):
                 self._preg_campo.set_text(mem["borrador"].get(lid) or "")
                 self._preg_campo.set_position(-1)
             self._pintar_preguntas(lid)
+            if r.get("ok"):
+                self._preg_mostrar()
         return False
 
     def _preg_indice(self, lid, segs):
@@ -5772,7 +6991,7 @@ class Ventana(Adw.ApplicationWindow):
             if err.get("motivo") == "key":
                 self._preg_error.append(_boton(
                     tx.PREG_ABRIR_CLAVES, "boton-vidrio",
-                    lambda: self.mostrar("ajustes", pestana="claves"),
+                    lambda: self._abrir_conectar("ia"),
                 ))
         self._preg_error.set_visible(bool(err and not pend))
         if pend:
@@ -5782,7 +7001,7 @@ class Ventana(Adw.ApplicationWindow):
             if p["estado"] == preguntas.CON_CITA and ix is None:
                 ix = self._preg_indice(lid, d.get("transcripcion") or [])
             lista.append(self._tarjeta_pregunta(lid, p, ix))
-        lista.set_visible(bool(pend or guardadas))
+        self._preg_seccion.set_visible(bool(pend or guardadas))
 
     def _tarjeta_preg_base(self, pregunta):
         tarj = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(8))
@@ -5909,11 +7128,10 @@ class Ventana(Adw.ApplicationWindow):
         aid.append(self._empujar_aviso(texto, dura=papelera.UNDO_MS, acciones=[(tx.BTN_DESHACER, deshacer)]))
 
     def _badge_responsable(self, nombre, mapa=None):
-        colh = hablantes.color_hablante(nombre, mapa)
+        """A quién le toca una tarea, en gris. Los colores por persona quedan para la transcripción."""
         fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         fila.set_halign(Gtk.Align.START)
-        lab = _lab(hablantes.mostrar(nombre), "quien-habla")
-        lab.add_css_class(colh["clase"])
+        lab = _lab(tx.quien_hace(hablantes.mostrar(nombre), es_yo=str(nombre or "").strip().lower() == "yo"), "meta")
         fila.append(lab)
         return fila
 
@@ -6061,21 +7279,15 @@ class Ventana(Adw.ApplicationWindow):
         """Los nombres aparecen en la transcripción, las tareas, las preguntas y la lista: se rearma todo
         sin perder dónde estaba leyendo la persona."""
         if getattr(self, "_llamada_sel", None) == lid:
-            adj = None
-            try:
-                adj = self._det_sw.get_vadjustment()
-                donde = adj.get_value()
-            except Exception:
-                adj = None
+            donde = [(sw.get_vadjustment(), sw.get_vadjustment().get_value())
+                     for sw in (self._det_sw, self._trans_sw) if sw is not None]
             self._llenar_detalle_llamada()
-            if adj is not None:
-                def volver():
-                    try:
-                        adj.set_value(min(donde, max(0.0, adj.get_upper() - adj.get_page_size())))
-                    except Exception:
-                        pass
-                    return False
-                GLib.idle_add(volver)
+
+            def volver():
+                for adj, v in donde:
+                    adj.set_value(min(v, max(0.0, adj.get_upper() - adj.get_page_size())))
+                return False
+            GLib.idle_add(volver)
         try:
             self._llenar_lista_llamadas()
         except Exception:
@@ -6182,19 +7394,13 @@ class Ventana(Adw.ApplicationWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def _fila_intervencion(self, g, con_audio=False, lid=None, nombres=None):
-        """Una intervención: barra de color, nombre + hora en un renglón, texto debajo y copiar al costado.
-        Si el mismo hablante sigue en el tramo siguiente, cada tramo lleva su hora. Con audio, la hora
-        es un botón que lleva ahí. Con `lid`, el nombre es un botón: cambiarlo o unir la voz con otra."""
+        """Una intervención: quién y, debajo, qué dijo. La hora y copiar aparecen al pasar el mouse (css);
+        con audio, la hora es un botón que lleva ahí. Con `lid`, el nombre es un botón: cambiarlo o unir la voz con otra."""
         colh = hablantes.color_hablante(g.get("quien") or "", getattr(self, "_mapa_voces", None))
         fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(10))
         fila.add_css_class("intervencion")
         fila.add_css_class(colh["clase"])
         fila.set_hexpand(True)
-        barra = Gtk.Box()
-        barra.add_css_class("barra-habla")
-        barra.add_css_class(colh["clase"])
-        barra.set_valign(Gtk.Align.FILL)
-        fila.append(barra)
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(2))
         col.set_hexpand(True)
         col.set_size_request(0, -1)
@@ -6234,11 +7440,9 @@ class Ventana(Adw.ApplicationWindow):
             cabeza.append(marca)
         col.append(cabeza)
         partes = []
-        for k, (t, texto) in enumerate(zip(tiempos, textos)):
+        for t, texto in zip(tiempos, textos):
             caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(2))
             caja.add_css_class("parte-habla")
-            if k and g.get("marca"):
-                caja.append(hora(t, marca_tiempo(t)))
             cuerpo_k = _lab(texto, "cuerpo", wrap=True)
             caja.append(cuerpo_k)
             col.append(caja)
@@ -6313,7 +7517,11 @@ class Ventana(Adw.ApplicationWindow):
         barra, campo = self._busca_bar, self._trans_busca
         if barra is None or campo is None or not self._trans_partes:
             return False
+        if getattr(self, "_grab_tab_activa", None) != "trans" and "trans" in (getattr(self, "_grab_tabs", None) or {}):
+            self._grab_mostrar_tab("trans")
         barra.set_visible(True)
+        if getattr(self, "_trans_rev", None) is not None:
+            self._trans_rev.set_reveal_child(True)   # la búsqueda necesita el texto a la vista
         campo.grab_focus()
         try:
             campo.select_region(0, -1)
@@ -6334,8 +7542,8 @@ class Ventana(Adw.ApplicationWindow):
         self._trans_hits = []
         self._trans_hit_i = None
         self._pintar_hits_trans()
-        if tenia_foco and self._det_sw is not None:
-            self._det_sw.grab_focus()
+        if tenia_foco and self._trans_sw is not None:
+            self._trans_sw.grab_focus()
 
     def _al_busca_trans(self, entry):
         q = (entry.get_text() or "").strip()
@@ -6414,9 +7622,15 @@ class Ventana(Adw.ApplicationWindow):
         ir()
         GLib.idle_add(ir)       # recién armado todavía no tiene tamaño: se repite con el tamaño real
 
+    def _lado_de(self, w):
+        """(contenido, scroll) del lado donde está el widget."""
+        if self._trans_doc is not None and w.is_ancestor(self._trans_doc):
+            return self._trans_doc, self._trans_sw
+        return self._llamadas_detalle, self._det_sw
+
     def _zona_en_detalle(self, w, y=0.0, alto=None):
         """(arriba, abajo) de un widget dentro del detalle, en las unidades del scroll. None si no se ve."""
-        base = self._llamadas_detalle
+        base = self._lado_de(w)[0]
         try:
             if base is None or not w.get_mapped():
                 return None
@@ -6430,7 +7644,7 @@ class Ventana(Adw.ApplicationWindow):
 
     def _a_la_vista(self, w):
         """True si al menos una parte del widget está dentro de lo que muestra el scroll."""
-        zona, sw = self._zona_en_detalle(w), self._det_sw
+        zona, sw = self._zona_en_detalle(w), self._lado_de(w)[1]
         if zona is None or sw is None:
             return False
         adj = sw.get_vadjustment()
@@ -6438,7 +7652,14 @@ class Ventana(Adw.ApplicationWindow):
 
     def _traer_a_la_vista(self, w, y=0.0, alto=None):
         """Mueve el scroll lo justo para que se vea: si ya está a la vista, no toca nada."""
-        zona, sw = self._zona_en_detalle(w, y, alto), self._det_sw
+        if (self._grab_angosto and not w.get_mapped() and getattr(self, "_grab_tab_activa", None) != "trans"
+                and w.is_ancestor(self._trans_doc)
+                and "trans" in (getattr(self, "_grab_tabs", None) or {})):
+            # Una cita o una marca de lo que se dijo mientras se ve el resumen: se pasa de lado.
+            self._grab_mostrar_tab("trans")
+            GLib.idle_add(lambda: self._traer_a_la_vista(w, y, alto) and False)
+            return
+        zona, sw = self._zona_en_detalle(w, y, alto), self._lado_de(w)[1]
         if zona is None or sw is None:
             return
         adj = sw.get_vadjustment()
@@ -6527,6 +7748,7 @@ class Ventana(Adw.ApplicationWindow):
         if r.sonando():
             r.pausar()
         elif self._esc_puede_sonar():
+            self._esc_mostrar_dock()
             self._esc_aplicar_pend()
             if not r.reproducir():
                 self._esc_avisar_error(r)
@@ -6546,6 +7768,7 @@ class Ventana(Adw.ApplicationWindow):
         if sonar:
             if not self._esc_puede_sonar():
                 return
+            self._esc_mostrar_dock()
             ok = r.reproducir(desde=seg)
         else:
             ok = r.ir_a(seg)
@@ -6664,10 +7887,9 @@ class Ventana(Adw.ApplicationWindow):
             return
         self._vaciar(dock)
         self._esc_w = {}
-        if c is None:
+        if c is None or (c.get("tipo") or "") == "nota":      # de las notas de voz no se guarda el audio
             dock.set_visible(False)
             return
-        dock.set_visible(True)
         estado = info.get("estado")
         msj, boton = None, None
         if estado == "ok":
@@ -6719,8 +7941,6 @@ class Ventana(Adw.ApplicationWindow):
 
         fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(6))
         fila.set_valign(Gtk.Align.CENTER)
-        fila.append(boton_txt(tx.ESCUCHAR_ATRAS_BTN, "esc-salto",
-                              lambda: self._esc_saltar(-reproductor.SALTO_S), tx.ESCUCHAR_ATRAS))
         play = Gtk.Button.new_from_icon_name("lexa-play-symbolic")
         play.add_css_class("esc-play")
         play.set_valign(Gtk.Align.CENTER)
@@ -6731,8 +7951,6 @@ class Ventana(Adw.ApplicationWindow):
         play.connect("clicked", lambda *_a: self._esc_alternar())
         _marcar_accion(play, self._esc_alternar)
         fila.append(play)
-        fila.append(boton_txt(tx.ESCUCHAR_ADELANTE_BTN, "esc-salto",
-                              lambda: self._esc_saltar(reproductor.SALTO_S), tx.ESCUCHAR_ADELANTE))
         total = reproductor.reloj(dur)
         actual = _lab(reproductor.reloj(0), "esc-tiempo")
         actual.set_width_chars(len(total))
@@ -6768,7 +7986,7 @@ class Ventana(Adw.ApplicationWindow):
         """Teclas de la grabación, antes que los widgets: espacio = escuchar/pausar, flechas = saltar 10 s,
         y Enter/Escape dentro del buscador. No le saca el espacio a un campo de texto ni a un botón
         elegido con el teclado."""
-        if self._pagina != "grabaciones" or self._esc_dock is None:
+        if self._pagina not in GRAB_PAGINAS or self._esc_dock is None:
             return False
         if (self._buscar_abierto or self._nota_abierto or self._resumir_abierto
                 or getattr(self, "_diario_abierto", False)):
@@ -6791,6 +8009,12 @@ class Ventana(Adw.ApplicationWindow):
         if state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK
                     | Gdk.ModifierType.SUPER_MASK | Gdk.ModifierType.SHIFT_MASK):
             return False
+        if not self._grab_abierta():
+            return False
+        if keyval == Gdk.KEY_Escape and not isinstance(foco, (Gtk.Editable, Gtk.Text, Gtk.TextView)) \
+                and (foco is None or foco.get_ancestor(Gtk.Popover) is None):
+            self._grab_atras()
+            return True
         if (self._esc_info or {}).get("estado") != "ok" or not self._esc_w:
             return False
         if foco is not None:
@@ -6816,36 +8040,15 @@ class Ventana(Adw.ApplicationWindow):
             return True
         return False
 
-    def _confirmar_borrar_audio(self, lid, titulo, nbytes):
-        dlg = Adw.AlertDialog(
-            heading=tx.AUDIO_BORRAR_TIT,
-            body=tx.AUDIO_BORRAR_BODY.format(
-                tam=formatear_bytes(nbytes), titulo=truncar(titulo, 80),
-                dias=tx.n_dias(papelera.dias_retencion())),
-        )
-        dlg.add_response("cancel", tx.BTN_CANCELAR)
-        dlg.add_response("borrar", tx.AUDIO_BORRAR_BTN)
-        dlg.set_response_appearance("borrar", Adw.ResponseAppearance.DESTRUCTIVE)
-        dlg.set_close_response("cancel")
-        dlg.set_default_response("cancel")
-
-        def done(d, res):
-            try:
-                r = d.choose_finish(res)
-            except Exception:
-                return
-            if r != "borrar":
-                return
-            if self._esc_lid == lid:
-                self._esc_cerrar()          # suelta los archivos antes de moverlos
-            try:
-                pid = papelera.tirar_audio(lid)
-            except Exception as err:        # p. ej. disco de solo lectura: avisar, no fallar callado
-                self.aviso(error_humano(err))
-                return
-            self._tras_borrar(pid)
-
-        dlg.choose(self, None, done)
+    def _borrar_audio(self, lid):
+        if self._esc_lid == lid:
+            self._esc_cerrar()          # suelta los archivos antes de moverlos
+        try:
+            pid = papelera.tirar_audio(lid)
+        except Exception as err:        # p. ej. disco de solo lectura: avisar, no fallar callado
+            self.aviso(error_humano(err))
+            return
+        self._tras_borrar(pid)
 
     def _al_recuperar_audio(self, lid):
         pid = papelera.audio_en_papelera(lid)
@@ -7009,6 +8212,11 @@ class Ventana(Adw.ApplicationWindow):
         dlg.choose(self, None, done)
 
     def _lanzar_reresumir(self, lid, plantilla, confirmar_usd=None):
+        if lid in self._resumiendo:
+            return
+        self._resumiendo.add(lid)
+        if self._llamada_sel == lid:
+            self._llenar_detalle_llamada()
         self.aviso(tx.LEXA_RESUMIENDO)
 
         def work():
@@ -7019,11 +8227,14 @@ class Ventana(Adw.ApplicationWindow):
                 err = None
             except Exception as e:
                 r, err = None, str(e)
-            GLib.idle_add(self._fin_reresumir, r, err)
+            GLib.idle_add(self._fin_reresumir, r, err, lid)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _fin_reresumir(self, r, err):
+    def _fin_reresumir(self, r, err, lid=None):
+        self._resumiendo.discard(lid)
+        if (err or not r or not r.get("ok")) and self._llamada_sel == lid:
+            self._llenar_detalle_llamada()      # se va el «resumiendo» y vuelve el botón
         if err:
             self.aviso(error_humano(err))
             return False
@@ -7035,16 +8246,18 @@ class Ventana(Adw.ApplicationWindow):
         self._llenar_lista_llamadas()
         return False
 
-    def _confirmar_borrar_llamada(self, lid, titulo):
+    def _confirmar_borrar_llamada(self, lid, titulo, peso_audio=0):
+        """Con audio guardado, además ofrece borrar solo eso y quedarse con el texto."""
         dlg = Adw.AlertDialog(
             heading=tx.BORRAR_LLAMADA_TIT,
-            body=(
-                tx.BORRAR_LLAMADA_BODY2.format(
+            body=tx.BORRAR_LLAMADA_BODY2.format(
                 dias=tx.n_dias(papelera.dias_retencion()), titulo=truncar(titulo, 80))
-            ),
+            + ("\n\n" + tx.AUDIO_BORRAR_AYUDA.format(tam=formatear_bytes(peso_audio)) if peso_audio else ""),
         )
         dlg.add_response("cancel", tx.BTN_CANCELAR)
-        dlg.add_response("borrar", tx.BTN_BORRAR)
+        if peso_audio:
+            dlg.add_response("audio", tx.AUDIO_BORRAR_BTN)
+        dlg.add_response("borrar", tx.AUDIO_BORRAR_TODO if peso_audio else tx.BTN_BORRAR)
         dlg.set_response_appearance("borrar", Adw.ResponseAppearance.DESTRUCTIVE)
         dlg.set_close_response("cancel")
         dlg.set_default_response("cancel")
@@ -7053,6 +8266,9 @@ class Ventana(Adw.ApplicationWindow):
             try:
                 r = d.choose_finish(res)
             except Exception:
+                return
+            if r == "audio":
+                self._borrar_audio(lid)
                 return
             if r != "borrar":
                 return
@@ -7064,7 +8280,7 @@ class Ventana(Adw.ApplicationWindow):
         dlg.choose(self, None, done)
 
     def _pag_calendario(self, embebido=False):
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_PAGINA)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_BLOQUES)
         if not embebido:
             root.add_css_class("pagina")
         cabeza = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -7077,7 +8293,7 @@ class Ventana(Adw.ApplicationWindow):
             cabeza.append(titc)
         hijos_acc = []
         if agenda.conectado() or gcal.logueado():
-            cls = "boton-vidrio boton-mini" if embebido else "boton-vidrio"
+            cls = "boton-vidrio boton-chico" if embebido else "boton-vidrio"
             if embebido:
                 frase = gcal.frase_estado()
                 hora_sync = ""
@@ -7107,7 +8323,14 @@ class Ventana(Adw.ApplicationWindow):
                 hijos_acc.append(chip)
             self._btn_nuevo_cal = _boton(tx.MAS_NUEVO, cls, lambda: None)
             hijos_acc.append(self._btn_nuevo_cal)
-            hijos_acc.append(_boton(tx.CAL_SYNC, cls, self._al_sync_gcal))
+            if gcal.logueado() and gcal.estado().get("revocado"):
+                # Sincronizar no puede andar sin permiso: en su lugar va el arreglo.
+                cls_re = "boton-principal boton-chico" if embebido else "boton-principal"
+                hijos_acc.append(_boton(tx.GCAL_RECONECTAR, cls_re, self._al_gcal_login))
+                hijos_acc.append(self._boton_ayuda(
+                    tx.CAL_AYUDA_VENCIDO, tx.CAL_AYUDA_PUBLICAR, tx.CAL_URL_PUBLICAR))
+            else:
+                hijos_acc.append(_boton(tx.CAL_SYNC, cls, self._al_sync_gcal))
             hijos_acc.append(_boton(tx.CAL_ORDENAR, cls, self._al_ordenar_gcal))
             if gcal._ultimo_undo():
                 hijos_acc.append(_boton(tx.CAL_DESHACER, cls, self._al_deshacer_gcal))
@@ -7180,7 +8403,7 @@ class Ventana(Adw.ApplicationWindow):
         root.append(rev_alta)
 
         card = _tarjeta()
-        card.set_size_request(-1, px(560))
+        card.set_size_request(-1, px(520))
         chips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         chips.add_css_class("segmento")
         chips.set_homogeneous(True)
@@ -7223,7 +8446,12 @@ class Ventana(Adw.ApplicationWindow):
             except Exception:
                 evs = []
         if vista == "semana":
-            card.append(self._grilla_semana_cal(evs))
+            # En una ventana angosta la semana se desliza de costado, sin empujar la página.
+            costado = Gtk.ScrolledWindow()
+            costado.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+            costado.set_vexpand(True)
+            costado.set_child(self._grilla_semana_cal(evs))
+            card.append(costado)
         elif not evs:
             card.append(_lab(tx.CAL_VACIO, "vacio", wrap=True))
         else:
@@ -7353,110 +8581,51 @@ class Ventana(Adw.ApplicationWindow):
         wrap.append(grilla)
         return wrap
 
-    def _paso_lab(self, hecho, texto):
-        fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        fila.add_css_class("paso")
-        estado = tx.CAL_PASO_HECHO if hecho else tx.CAL_PASO_PENDIENTE
-        lab_e = _lab(estado, "paso-ok" if hecho else "paso-pendiente")
-        fila.append(lab_e)
-        fila.append(_lab(texto, "cuerpo", wrap=True))
-        return fila
+    def _boton_ayuda(self, texto, etiqueta, url):
+        """«?» que abre una explicación corta con el link que hace falta."""
+        mb = Gtk.MenuButton()
+        mb.set_child(Gtk.Label(label="?"))   # con set_label GTK agrega una flecha
+        mb.add_css_class("boton-ghost")
+        mb.set_valign(Gtk.Align.CENTER)
+        mb.set_halign(Gtk.Align.END)
+        mb.set_tooltip_text(tx.CAL_AYUDA_TIP)
+        try:
+            mb.update_property([Gtk.AccessibleProperty.LABEL], [tx.CAL_AYUDA_TIP])
+        except Exception:
+            pass
+        _marcar_accion(mb)
+        pop = Gtk.Popover()
+        caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(10))
+        for lado in ("top", "bottom", "start", "end"):
+            getattr(caja, f"set_margin_{lado}")(px(10))
+        caja.set_size_request(px(320), -1)
+        lab = _lab(texto, "cuerpo", wrap=True)
+        caja.append(lab)
+        caja.append(_boton(etiqueta, "boton-vidrio", lambda: (pop.popdown(), self._abrir_web(url))))
+        pop.set_child(caja)
+        mb.set_popover(pop)
+        return mb
+
+    def _ayuda_gcal(self):
+        return self._boton_ayuda(tx.CAL_AYUDA_GCAL, tx.CAL_AYUDA_PUBLICAR, tx.CAL_URL_PUBLICAR)
 
     def _asistente_calendario(self):
-        wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_PAGINA)
-        wrap.set_hexpand(True)
+        """Agenda sin calendario: un botón. Los pasos son los mismos de Ajustes › Conexiones."""
+        card = _tarjeta()
+        card.append(_lab(tx.CAL_VACIO_TIT, "titulo-seccion", wrap=True))
+        card.append(_lab(tx.CAL_VACIO_DET, "meta", wrap=True))
+        botones = [_boton(tx.CAL_WIZ_CONECTAR, "boton-principal", lambda: self._abrir_conectar("cal")),
+                   _boton(tx.CAL_VACIO_EDITAR, "boton-vidrio", self._dialogo_gcal_client)]
+        card.append(_flujo(botones, 8, sep=8, homogeneo=False))
+        card.append(_lab(tx.CAL_VACIO_NOTA, "meta", wrap=True))
+        return card
 
-        ver = _tarjeta()
-        ver.append(_lab(tx.CAL_WIZ_VER, "titulo-seccion", wrap=True))
-        ver.append(_lab(tx.CAL_WIZ_VER_INTRO, "meta", wrap=True))
-        url_hecha = bool(agenda.leer_url_secreta())
-        ver.append(self._paso_lab(False, tx.CAL_WIZ_PASO1))
-        ver.append(self._paso_lab(False, tx.CAL_WIZ_PASO2))
-        ver.append(self._paso_lab(url_hecha, tx.CAL_WIZ_PASO3))
-        url_e = Gtk.Entry()
-        url_e.add_css_class("campo")
-        url_e.set_placeholder_text(tx.CAL_WIZ_URL)
-        url_e.set_visibility(False)
-        url_e.set_input_purpose(Gtk.InputPurpose.PASSWORD)
-        try:
-            url_e.set_text(agenda.leer_url_secreta())
-        except Exception:
-            pass
-        url_e.set_hexpand(True)
-        url_e.set_size_request(-1, px(34))
-        ver.append(url_e)
-        self._cal_url_e = url_e
-        fila_p = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        fila_p.append(_boton(tx.CAL_WIZ_PROBAR, "boton-principal",
-                             lambda: self._al_probar_ical(url_e)))
-        ver.append(fila_p)
-        wrap.append(ver)
-
-        editar = _tarjeta()
-        editar.append(_lab(tx.CAL_WIZ_EDITAR, "titulo-seccion", wrap=True))
-        editar.append(_lab(tx.CAL_WIZ_EDITAR_INTRO, "meta", wrap=True))
-        cl = {}
-        try:
-            cl = gcal.leer_client() or {}
-        except Exception:
-            cl = {}
-        logueado = False
-        try:
-            logueado = gcal.logueado()
-        except Exception:
-            pass
-        tiene_client = bool(cl)
-        editar.append(self._paso_lab(False, tx.CAL_WIZ_E1))
-        editar.append(self._paso_lab(False, tx.CAL_WIZ_E2))
-        editar.append(self._paso_lab(False, tx.CAL_WIZ_E3))
-        editar.append(self._paso_lab(tiene_client or logueado, tx.CAL_WIZ_E4))
-        editar.append(_boton(tx.CAL_WIZ_ABRIR_CLOUD, "boton-vidrio", self._al_abrir_cloud))
-        cid_e = _entry(tx.CAL_WIZ_ID, cl.get("client_id") or "")
-        sec_e = Gtk.Entry()
-        sec_e.add_css_class("campo")
-        sec_e.set_placeholder_text(tx.CAL_WIZ_SECRETO)
-        sec_e.set_visibility(False)
-        sec_e.set_input_purpose(Gtk.InputPurpose.PASSWORD)
-        if cl.get("client_secret"):
-            sec_e.set_text(cl["client_secret"])
-        sec_e.set_hexpand(True)
-        sec_e.set_size_request(-1, px(34))
-        editar.append(cid_e)
-        editar.append(sec_e)
-        editar.append(_boton(
-            tx.CAL_WIZ_CONECTAR, "boton-principal",
-            lambda: self._al_conectar_gcal(cid_e.get_text(), sec_e.get_text()),
-        ))
-        wrap.append(editar)
-        return wrap
-
-    def _al_abrir_cloud(self):
+    def _abrir_web(self, url):
         import webbrowser
         try:
-            webbrowser.open(tx.CAL_CLOUD_URL, new=1, autoraise=True)
+            webbrowser.open(url, new=1, autoraise=True)
         except Exception as err:
             self.aviso(error_humano(err))
-
-    def _al_probar_ical(self, entry):
-        url = (entry.get_text() or "").strip()
-
-        def trabajo():
-            try:
-                ok, msg, _n = agenda.probar_url(url)
-                err = None
-            except Exception as e:
-                ok, msg, err = False, "", e
-
-            def done():
-                if err:
-                    self.aviso(error_humano(err))
-                else:
-                    self.aviso(msg, check=ok)
-                    if ok:
-                        self._recargar()
-                return False
-            GLib.idle_add(done)
-        threading.Thread(target=trabajo, daemon=True).start()
 
     def _al_conectar_gcal(self, cid, secret):
         try:
@@ -7770,14 +8939,14 @@ class Ventana(Adw.ApplicationWindow):
         return "hora"
 
     def _pag_tareas(self, embebido=False):
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20 if embebido else SEPARACION_PAGINA)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_BLOQUES if embebido else SEPARACION_PAGINA)
         root.set_hexpand(True)
         root.set_size_request(0, -1)
         if not embebido:
             root.add_css_class("pagina")
             root.append(self._cabecera_pagina("tareas", tx.TAREAS_SUB))
 
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_BLOQUES)
         card.set_hexpand(True)
         card.set_size_request(0, -1)
         hijos_f = []
@@ -7945,19 +9114,14 @@ class Ventana(Adw.ApplicationWindow):
         self._tareas_marcas = {}
         if os.environ.get("FLOW_LEXA_TAREAS_DETALLE") == "1" and uids_all and not self._tareas_sel:
             self._tareas_sel = uids_all[0]
-        primero = True
         for titulo, items, venc_grupo in bloques:
             if not items:
                 continue
-            if titulo:
-                gl = _lab(f"{titulo} · {len(items)}", "grupo-dia")
-                gl.set_margin_top(6)
-                gl.set_halign(Gtk.Align.START)
-                card.append(gl)
-            for it in items:
-                primero = False
-                card.append(self._fila_item_tarea(it, vencida=venc_grupo or tareas.es_vencida(it)))
-                uids.append(it.get("uid"))
+            bloque = self._bloque_lexa(f"{titulo} · {len(items)}", alto=0) if titulo else _tarjeta()
+            self._poner_filas(bloque, [
+                self._fila_item_tarea(it, vencida=venc_grupo or tareas.es_vencida(it)) for it in items])
+            uids += [it.get("uid") for it in items]
+            card.append(bloque)
         self._tareas_uids = uids
 
     def _punto_proyecto(self, color):
@@ -7987,7 +9151,6 @@ class Ventana(Adw.ApplicationWindow):
         uid = it.get("uid")
         fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
         fila.add_css_class("fila-tarea")
-        fila.add_css_class("tarea-card")
         if vencida:
             fila.add_css_class("vencida")
         if uid and uid == self._tareas_sel:
@@ -8042,9 +9205,9 @@ class Ventana(Adw.ApplicationWindow):
             meta.append(_lab(it["llamada"], "meta", wrap=True, lineas=1))
         prio = it.get("prioridad") or "p2"
         if prio == "p1" and not it.get("hecha"):
-            meta.append(_lab("p1", "prio-p1"))
+            meta.append(_lab(tx.PRIO_NOMBRE["p1"], "prio-p1"))
         elif prio == "p3":
-            meta.append(_lab("p3", "prio-p3"))
+            meta.append(_lab(tx.PRIO_NOMBRE["p3"], "prio-p3"))
         col.append(meta)
         fila.append(col)
         if not self._tareas_modo_sel:
@@ -8053,6 +9216,7 @@ class Ventana(Adw.ApplicationWindow):
             mb.set_valign(Gtk.Align.CENTER)
             mb.add_css_class("boton-ghost")
             mb.add_css_class("menu-mas")
+            mb.set_tooltip_text(tx.CON_CAL_MAS)
             _marcar_accion(mb)
             pop = Gtk.Popover()
             menu = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -8275,7 +9439,10 @@ class Ventana(Adw.ApplicationWindow):
         hora_e = _entry(tx.TAREAS_HORA, hora_s)
         quien_e = _entry(tx.TAREAS_RESPONSABLE, d.get("responsable") or "")
         proy_e = _entry(tx.TAREAS_PROYECTO, d.get("proyecto") or "")
-        prio_e = _entry(tx.TAREAS_PRIORIDAD, d.get("prioridad") or "p2")
+        prio = {"v": d.get("prioridad") if d.get("prioridad") in tx.PRIO_NOMBRE else "p2"}
+        prio_e = self._segmento(tuple(tx.PRIO_NOMBRE.items()), prio["v"], lambda v: prio.update(v=v))
+        prio_e.set_tooltip_text(tx.TAREAS_PRIORIDAD)
+        prio_e.set_valign(Gtk.Align.CENTER)
         fila.append(fecha_e)
         fila.append(hora_e)
         card.append(fila)
@@ -8327,12 +9494,12 @@ class Ventana(Adw.ApplicationWindow):
             self._guardar_detalle_tarea(
                 uid, tit=tit.get_text(), fecha=fecha_e.get_text(),
                 hora=hora_e.get_text(), proyecto=proy_e.get_text(),
-                prioridad=prio_e.get_text(), rrule_texto=recu_e.get_text(),
+                prioridad=prio["v"], rrule_texto=recu_e.get_text(),
                 recordar=self._clave_combo_aviso(combo_av), notas=notas_e.get_text(),
                 responsable=quien_e.get_text(),
             )
 
-        for e in (fecha_e, hora_e, quien_e, proy_e, prio_e, recu_e, notas_e):
+        for e in (fecha_e, hora_e, quien_e, proy_e, recu_e, notas_e):
             e.connect("activate", guardar)
         accg = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         accg.append(_boton(tx.BTN_GUARDAR, "boton-principal", guardar))
@@ -8498,7 +9665,7 @@ class Ventana(Adw.ApplicationWindow):
         self._recargar()
 
     def _pag_historial(self, embebido=False):
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_PAGINA)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_BLOQUES)
         if not embebido:
             root.add_css_class("pagina")
             root.append(self._cabecera_pagina("historial", tx.HIST_SUB))
@@ -8516,6 +9683,7 @@ class Ventana(Adw.ApplicationWindow):
         mb.set_always_show_arrow(False)
         mb.add_css_class("boton-ghost")
         mb.add_css_class("menu-mas")
+        mb.set_tooltip_text(tx.CON_CAL_MAS)
         _marcar_accion(mb)
         pop = Gtk.Popover()
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -8541,7 +9709,7 @@ class Ventana(Adw.ApplicationWindow):
         cab.append(mb)
         root.append(cab)
 
-        self._hist_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self._hist_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_BLOQUES)
         self._hist_card.set_hexpand(True)
         self._hist_card.set_size_request(0, -1)
         self._llenar_hist()
@@ -8559,12 +9727,13 @@ class Ventana(Adw.ApplicationWindow):
             if self._hist_q:
                 msg = tx.HIST_VACIO_Q
             else:
-                msg = tx.HIST_VACIO
+                msg = tx.HIST_VACIO.format(dictar=arranque.teclas_dictado()[0])
             card.append(_lab(msg, "vacio", wrap=True))
             return
         primera = not self._ids_hist_vistos
         # Tope: cientos de filas trababan la página al llegar y al moverse con el teclado.
         limite = getattr(self, "_hist_limite", HIST_FILAS)
+        dias = []       # un bloque por día
         for e in entradas[:limite]:
             fila = self._fila_hist(e)
             hid = e.get("_i")
@@ -8572,7 +9741,14 @@ class Ventana(Adw.ApplicationWindow):
                 fila.add_css_class("item-entra")
             if hid is not None:
                 self._ids_hist_vistos.add(hid)
-            card.append(fila)
+            dia = grupo_dia(e.get("fecha"))
+            if not dias or dias[-1][0] != dia:
+                dias.append((dia, []))
+            dias[-1][1].append(fila)
+        for dia, filas in dias:
+            bloque = self._bloque_lexa(dia, alto=0)
+            self._poner_filas(bloque, filas)
+            card.append(bloque)
         if len(entradas) > limite:
             def mas():
                 self._hist_limite = limite + HIST_FILAS
@@ -8594,7 +9770,7 @@ class Ventana(Adw.ApplicationWindow):
     def _fila_hist(self, e):
         fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         fila.add_css_class("fila-hover-acc")
-        fila.add_css_class("tarjeta-hist")
+        fila.add_css_class("fila-hist")
         fila.set_hexpand(True)
         fila.set_halign(Gtk.Align.FILL)
         fila.set_size_request(0, -1)
@@ -8603,15 +9779,7 @@ class Ventana(Adw.ApplicationWindow):
         col.set_size_request(0, -1)
         col.append(_lab(e.get("texto") or "", "cuerpo", wrap=True, lineas=4))
         meta = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        chip_f = Gtk.Box()
-        chip_f.add_css_class("chip-meta")
-        chip_f.add_css_class("chip-fecha-hist")
-        chip_f.append(_lab(formatear_fecha(e.get("fecha")), "meta"))
-        chip_a = Gtk.Box()
-        chip_a.add_css_class("chip-meta")
-        chip_a.append(_lab(e.get("app") or "—", "meta"))
-        meta.append(chip_f)
-        meta.append(chip_a)
+        meta.append(_lab(" · ".join(x for x in (e.get("app"), formatear_hora(e.get("fecha"))) if x), "meta"))
         col.append(meta)
         fila.append(col)
         texto = e.get("texto") or ""
@@ -8630,6 +9798,7 @@ class Ventana(Adw.ApplicationWindow):
         mb.set_always_show_arrow(False)
         mb.add_css_class("boton-ghost")
         mb.add_css_class("menu-mas")
+        mb.set_tooltip_text(tx.CON_CAL_MAS)
         _marcar_accion(mb)
         pop = Gtk.Popover()
         menu = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -8702,76 +9871,8 @@ class Ventana(Adw.ApplicationWindow):
 
         dlg.choose(self, None, done)
 
-    def _pag_gastos(self):
-        u = gasto.unificado()
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_PAGINA)
-        root.add_css_class("pagina")
-        root.append(self._cabecera_pagina("gastos", tx.GASTOS_SUB))
-
-        total = u.get("mes_p") or {}
-        frac = float(u.get("fraccion") or 0)
-        alerta = frac >= 1.0
-        aviso80 = (not alerta) and frac >= gasto.AVISO_FRAC
-        tcard = _tarjeta()
-        tcard.append(_lab(tx.GASTOS_PRESU, "etiqueta"))
-        usd_mes = formatear_usd(total.get("total") or 0, 2)
-        tope = formatear_usd(u.get("presupuesto") or gasto.presupuesto_mes(), 0)
-        tcard.append(_lab(tx.GASTOS_DE.format(usd=usd_mes, tope=tope), "cuerpo"))
-        tcard.append(self._barra_frac(min(1.0, frac), alerta=alerta or aviso80))
-        pct = f"{min(999, int(round(frac * 100)))} %"
-        extra = (" · " + tx.GASTOS_TOPE) if alerta else (" · " + tx.GASTOS_AVISO80 if aviso80 else "")
-        tcard.append(_lab(pct + extra, "meta"))
-        proy = formatear_usd(u.get("proyeccion") or 0, 2)
-        tcard.append(_lab(tx.GASTOS_PROY.format(proy=proy), "meta", wrap=True))
-        for a in u.get("avisos") or []:
-            tcard.append(_lab(a, "alerta", wrap=True))
-        tcard.append(_lab(u.get("nota_groq") or "", "meta", wrap=True))
-        root.append(tcard)
-
-        def _card_periodo(titulo, bloque):
-            card = _tarjeta()
-            card.append(_lab(titulo, "etiqueta"))
-            filas = (
-                (tx.GASTOS_CLAUDE_TEXTO, bloque.get("claude_texto") or 0, False),
-                (tx.GASTOS_CLAUDE_VISION, bloque.get("claude_vision") or 0, False),
-                (tx.GASTOS_GROQ, bloque.get("groq") or 0, True),
-            )
-            for i, (nom, usd, est) in enumerate(filas):
-                if i:
-                    card.append(_sep())
-                fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-                lab = _lab(nom, "cuerpo")
-                lab.set_hexpand(True)
-                lab.set_xalign(0)
-                try:
-                    lab.set_ellipsize(Pango.EllipsizeMode.END)
-                except Exception:
-                    pass
-                fila.append(lab)
-                n = float(usd or 0)
-                dec = 2 if abs(n) < 0.00005 else 4
-                fila.append(_lab(formatear_usd(n, dec) + " USD", "meta"))
-                card.append(fila)
-                if est:
-                    card.append(_lab(tx.GASTOS_ESTIM, "meta", wrap=True))
-            card.append(_sep())
-            tot_n = float(bloque.get("total") or 0)
-            tot_dec = 2 if abs(tot_n) < 0.00005 else 4
-            tot = _lab(tx.GASTOS_TOTAL.format(usd=formatear_usd(tot_n, tot_dec)), "cuerpo")
-            card.append(tot)
-            return card
-
-        cols = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_PAGINA)
-        cols.set_hexpand(True)
-        for titulo, clave in ((tx.GASTOS_HOY, "hoy"), (tx.GASTOS_MES, "mes_p"), (tx.GASTOS_30, "d30")):
-            c = _card_periodo(titulo, u.get(clave) or {})
-            c.set_hexpand(True)
-            cols.append(c)
-        root.append(cols)
-        return self._scroll(root)
-
     def _pag_diccionario(self, embebido=False):
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_PAGINA)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_BLOQUES)
         if not embebido:
             root.add_css_class("pagina")
             root.append(self._cabecera_pagina("diccionario", tx.DICC_SUB))
@@ -8885,7 +9986,7 @@ class Ventana(Adw.ApplicationWindow):
                 _set(out, r.get("texto") or "")
             else:
                 _set(out, tx.PROBAR_SIN_CAMBIO)
-            _set(estilo_l, tx.PROBAR_ESTILO.format(estilo=r.get("estilo") or "normal"))
+            _set(estilo_l, tx.PROBAR_ESTILO.format(estilo=tx.ESTILO_NOMBRE.get(r.get("estilo"), tx.ESTILO_NOMBRE["normal"])))
 
         campo.connect("activate", lambda *_: probar())
         box.append(campo)
@@ -8898,13 +9999,15 @@ class Ventana(Adw.ApplicationWindow):
         dlg.choose(self, None, lambda *_a: None)
 
     def _pag_snippets(self, embebido=False):
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_PAGINA)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_BLOQUES)
         if not embebido:
             root.add_css_class("pagina")
             root.append(self._cabecera_pagina("snippets", tx.SNIP_SUB))
-        else:
-            root.append(_lab(tx.SNIP_SUB, "sub-pagina", wrap=True))
-        root.append(self._fila_export_dictado(tx.SNIP_USA))
+        alta = self._bloque_lexa(tx.TITULO_PAGINA["snippets"], alto=0) if embebido else root
+        if embebido:
+            alta.append(_lab(tx.SNIP_SUB, "meta", wrap=True))
+            root.append(alta)
+        alta.append(self._fila_export_dictado(tx.SNIP_USA))
 
         form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         trig = _entry(tx.DISPARADOR_EJ)
@@ -8912,11 +10015,13 @@ class Ventana(Adw.ApplicationWindow):
         exp.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
         exp.set_size_request(-1, px(80))
         trig.connect("activate", lambda *_: self._agregar_snip(trig, exp))
+        form.append(_lab(tx.SNIP_DECIS, "cuerpo"))
         form.append(trig)
+        form.append(_lab(tx.SNIP_ESCRIBE, "cuerpo"))
         form.append(_caja_texto(exp, 80))
         form.append(_boton(tx.AGREGAR, "boton-principal",
                            lambda: self._agregar_snip(trig, exp)))
-        root.append(form)
+        alta.append(form)
 
         items = store.listar_snippets()
         card = _tarjeta()
@@ -8969,56 +10074,85 @@ class Ventana(Adw.ApplicationWindow):
     def _borrar_snip(self, sid):
         self._tras_borrar(papelera.tirar_snippet(sid))
 
-    def _pag_estilos(self, embebido=False):
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_PAGINA)
-        if not embebido:
-            root.add_css_class("pagina")
-            root.append(self._cabecera_pagina("estilos", tx.ESTILOS_SUB))
-        else:
-            root.append(_lab(tx.ESTILOS_SUB, "sub-pagina", wrap=True))
-        root.append(self._fila_export_dictado(tx.ESTILOS_USA))
-
-        form = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        patron = _entry(tx.PATRON_EJ)
-        combo = Gtk.DropDown.new_from_strings(list(store.ESTILOS_VALIDOS))
+    def _combo_estilo(self, actual, al_elegir=None):
+        """Desplegable con las formas de escribir, con nombres de todos los días."""
+        combo = Gtk.DropDown.new_from_strings([tx.ESTILO_NOMBRE[e] for e in store.ESTILOS_VALIDOS])
         combo.add_css_class("combo-vidrio")
-        combo.set_sensitive(True)
         try:
             combo.set_cursor_from_name("pointer")
         except Exception:
             pass
         combo.set_valign(Gtk.Align.CENTER)
-        combo.set_size_request(-1, px(34))
-        combo.set_selected(0)
-        patron.connect("activate", lambda *_: self._agregar_est(patron.get_text(), combo))
-        form.append(patron)
-        form.append(combo)
-        form.append(_boton(tx.AGREGAR, "boton-principal",
-                           lambda: self._agregar_est(patron.get_text(), combo)))
-        root.append(form)
+        combo.set_size_request(px(150), px(34))
+        combo.set_selected(store.ESTILOS_VALIDOS.index(actual))
+        if al_elegir:
+            combo.connect("notify::selected",
+                          lambda c, _p: al_elegir(store.ESTILOS_VALIDOS[int(c.get_selected())]))
+        return combo
 
-        reglas = store.listar_estilos()
-        card = _tarjeta()
-        for i, r in enumerate(reglas):
-            if i:
-                card.append(_sep())
-            fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-            fila.set_margin_top(6)
-            fila.set_margin_bottom(6)
-            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            col.set_hexpand(True)
-            col.set_size_request(0, -1)
-            col.append(_lab(r["patron"], "cuerpo", wrap=True))
-            col.append(_lab(r["estilo"], "meta"))
-            fila.append(col)
-            fila.append(_boton(tx.BTN_BORRAR, "boton-vidrio boton-peligro",
-                               lambda eid=r["id"], t=r["patron"]: self._confirmar_borrar_est(eid, t)))
-            card.append(fila)
-        root.append(card)
+    def _nombre_regla(self, patron):
+        """(nombre, detalle) de una regla: la persona ve apps, no la expresión que las reconoce."""
+        if patron in tx.ESTILO_APPS:
+            return tx.ESTILO_APPS[patron]
+        limpio = re.sub(r"^(class|title):", "", patron.strip(), flags=re.I)
+        return re.sub(r"\\(.)", r"\1", limpio).replace("|", ", "), tx.ESTILO_TUYA
+
+    def _pag_estilos(self, embebido=False):
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_BLOQUES)
+        if not embebido:
+            root.add_css_class("pagina")
+            root.append(self._cabecera_pagina("estilos", tx.ESTILOS_SUB))
+        alta = self._bloque_lexa(tx.TITULO_PAGINA["estilos"], alto=0) if embebido else root
+        if embebido:
+            alta.append(_lab(tx.ESTILOS_SUB, "meta", wrap=True))
+            root.append(alta)
+        alta.append(self._fila_export_dictado(tx.ESTILOS_USA))
+
+        def cambiar(r, estilo):
+            try:
+                store.actualizar_estilo(r["id"], r["patron"], estilo)
+            except Exception as err:
+                self.aviso(error_humano(err))
+                return
+            self.aviso(tx.OK_ESTILO, check=True)
+
+        de_fabrica = {p for p, _e in store.ESTILOS_DEFAULT}
+        filas = []
+        for r in store.listar_estilos():
+            nombre, detalle = self._nombre_regla(r["patron"])
+            ctrl = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            ctrl.set_valign(Gtk.Align.CENTER)
+            combo = self._combo_estilo(r["estilo"], lambda e, r=r: cambiar(r, e))
+            try:
+                combo.update_property([Gtk.AccessibleProperty.LABEL], [nombre])
+            except Exception:
+                pass
+            if r["patron"] not in de_fabrica:
+                ctrl.append(_boton(tx.BTN_BORRAR, "boton-vidrio boton-peligro",
+                                   lambda eid=r["id"], t=nombre: self._confirmar_borrar_est(eid, t)))
+            ctrl.append(combo)
+            filas.append(self._fila_ajustes(nombre, detalle, control=ctrl))
+        self._grupo_ajustes(root, "", filas)
+
+        otra = _tarjeta()
+        otra.append(_lab(tx.ESTILO_OTRA, "cuerpo"))
+        otra.append(_lab(tx.ESTILO_OTRA_DET, "meta", wrap=True))
+        form = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        app = _entry(tx.ESTILO_APP_EJ)
+        combo = self._combo_estilo("mail")
+        app.connect("activate", lambda *_: self._agregar_est(app.get_text(), combo))
+        form.append(app)
+        form.append(combo)
+        form.append(_boton(tx.AGREGAR, "boton-principal", lambda: self._agregar_est(app.get_text(), combo)))
+        otra.append(form)
+        root.append(otra)
         return root if embebido else self._scroll(root)
 
-    def _agregar_est(self, patron, combo):
+    def _agregar_est(self, nombre, combo):
         estilo = store.ESTILOS_VALIDOS[int(combo.get_selected())]
+        nombre = (nombre or "").strip()
+        # Quien ya sabe puede seguir escribiendo class:… o title:…; lo demás se busca tal cual.
+        patron = nombre if re.match(r"(class|title):", nombre, re.I) else re.escape(nombre)
         try:
             store.agregar_estilo(patron, estilo)
         except ValueError:
@@ -9192,7 +10326,7 @@ class Ventana(Adw.ApplicationWindow):
         fila.add_css_class("fila-ajustes")
         fila.set_hexpand(True)
         fila.set_valign(Gtk.Align.CENTER)
-        fila.set_size_request(0, -1)
+        fila.set_size_request(0, px(58))
         if icono:
             img = Gtk.Image.new_from_icon_name(icono)
             img.add_css_class("fila-ajustes-icono")
@@ -9204,8 +10338,8 @@ class Ventana(Adw.ApplicationWindow):
         col.set_valign(Gtk.Align.CENTER)
         col.set_size_request(0, -1)
         col.append(_lab(titulo, "fila-ajustes-tit", wrap=True))
-        sub = (detalle or "").strip() or " "
-        col.append(_lab(sub, "fila-ajustes-sub", wrap=True))
+        if (detalle or "").strip():
+            col.append(_lab(detalle.strip(), "fila-ajustes-sub", wrap=True))
         sw = Interruptor(active=bool(activo))
         sw.set_valign(Gtk.Align.CENTER)
         sw.set_etiqueta(titulo)
@@ -9231,7 +10365,7 @@ class Ventana(Adw.ApplicationWindow):
         fila.add_css_class("fila-ajustes")
         fila.set_hexpand(True)
         fila.set_valign(Gtk.Align.CENTER)
-        fila.set_size_request(0, -1)
+        fila.set_size_request(0, px(58))
         if icono:
             img = Gtk.Image.new_from_icon_name(icono)
             img.add_css_class("fila-ajustes-icono")
@@ -9243,8 +10377,8 @@ class Ventana(Adw.ApplicationWindow):
         col.set_valign(Gtk.Align.CENTER)
         col.set_size_request(0, -1)
         col.append(_lab(titulo, "fila-ajustes-tit", wrap=True))
-        sub = (detalle or "").strip() or " "
-        col.append(_lab(sub, "fila-ajustes-sub", wrap=True))
+        if (detalle or "").strip():
+            col.append(_lab(detalle.strip(), "fila-ajustes-sub", wrap=True))
         fila.append(col)
         if control is not None:
             try:
@@ -9254,35 +10388,6 @@ class Ventana(Adw.ApplicationWindow):
                 pass
             fila.append(control)
         return fila
-
-    def _ctrl_unidad(self, valor, unidad, al_guardar, ancho=3):
-        """Control compacto alineado a la derecha: valor + unidad (ej. '4 h')."""
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        box.add_css_class("ctrl-unidad")
-        box.set_halign(Gtk.Align.END)
-        box.set_valign(Gtk.Align.CENTER)
-        e = Gtk.Entry()
-        e.add_css_class("campo")
-        e.add_css_class("campo-compacto")
-        e.set_text(str(valor))
-        e.set_width_chars(ancho)
-        e.set_max_width_chars(ancho + 1)
-        e.set_hexpand(False)
-        e.set_halign(Gtk.Align.END)
-        try:
-            e.set_alignment(1.0)
-        except Exception:
-            pass
-        e.set_valign(Gtk.Align.CENTER)
-        e.connect("activate", lambda *_: al_guardar(e))
-        e.connect("notify::has-focus", lambda ent, *_a: (
-            None if ent.has_focus() else al_guardar(ent)
-        ))
-        box.append(e)
-        ulab = _lab(unidad, "unidad-ctrl")
-        ulab.set_valign(Gtk.Align.CENTER)
-        box.append(ulab)
-        return box, e
 
     def _ctrl_hora_popover(self, hh, mm, al_guardar):
         """Botón compacto '08:00' que abre un popover de hora."""
@@ -9341,14 +10446,15 @@ class Ventana(Adw.ApplicationWindow):
         lista.add_css_class("lista-ajustes")
         lista.set_selection_mode(Gtk.SelectionMode.SINGLE)
         cats = (
-            ("general", tx.AJUSTES_CAT_GENERAL, "preferences-system-symbolic"),
             ("claves", tx.AJUSTES_CAT_CLAVES, "dialog-password-symbolic"),
-            ("lexa_voz", tx.AJUSTES_CAT_LEXA, "audio-input-microphone-symbolic"),
+            ("general", tx.AJUSTES_CAT_GENERAL, "preferences-system-symbolic"),
+            ("atajos", tx.AJUSTES_CAT_ATAJOS, "input-keyboard-symbolic"),
             ("dictado", tx.AJUSTES_CAT_DICTADO, "document-edit-symbolic"),
-            ("calendario", tx.AJUSTES_CAT_CAL, "x-office-calendar-symbolic"),
+            ("grabaciones", tx.AJUSTES_CAT_GRABACIONES, "audio-x-generic-symbolic"),
+            ("lexa_voz", tx.AJUSTES_CAT_LEXA, "audio-speakers-symbolic"),
+            ("aprende", tx.AJUSTES_CAT_APRENDE, "lexa-aprende-symbolic"),
             ("privacidad", tx.AJUSTES_CAT_PRIV, "security-high-symbolic"),
             ("sistema", tx.AJUSTES_CAT_SIST, "computer-symbolic"),
-            ("papelera", tx.AJUSTES_CAT_PAPELERA, "user-trash-symbolic"),
         )
         stack = Gtk.Stack()
         stack.set_hexpand(True)
@@ -9357,30 +10463,39 @@ class Ventana(Adw.ApplicationWindow):
         stack.set_hhomogeneous(False)
         stack.set_vhomogeneous(False)
         stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
-        stack.set_transition_duration(160 if self._debe_animar() else 0)
+        stack.set_transition_duration(160 if self._debe_pasar() else 0)
         builders = {
-            "general": self._ajustes_general,
-            "lexa_voz": self._ajustes_voz_atajos,
-            "dictado": self._ajustes_dictado_grab,
-            "calendario": self._ajustes_calendario,
             "claves": self._ajustes_claves,
+            "general": self._ajustes_general,
+            "atajos": self._ajustes_atajos,
+            "dictado": self._ajustes_dictado,
+            "grabaciones": self._ajustes_notas,
+            "lexa_voz": self._ajustes_lexa_voz,
+            "aprende": self._ajustes_aprende,
             "privacidad": self._ajustes_privacidad,
             "sistema": self._ajustes_sistema,
+            # Páginas de adentro: se abren desde otra y vuelven a ella.
+            "calendario": self._ajustes_calendario,
             "papelera": self._ajustes_papelera,
         }
+        padres = {"calendario": "claves", "papelera": "privacidad"}
         pend_cat, titulos_cat = set(), {}
         for clave, titulo, icono in cats:
             row = Gtk.ListBoxRow()
             row.clave = clave
             box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
             box.add_css_class("fila-ajuste-cat")
+            img = Gtk.Image.new_from_icon_name(icono)
+            img.set_pixel_size(px(17))
+            box.append(img)
             box.append(_lab(titulo, "cuerpo"))
             row.set_child(box)
             lista.append(row)
-            # Perezoso: cada categoría se arma al abrirla (antes se armaban las 8 juntas).
+            titulos_cat[clave] = titulo
+        for clave in builders:
+            # Perezoso: cada categoría se arma al abrirla (antes se armaban todas juntas).
             stack.add_named(Gtk.Box(), clave)
             pend_cat.add(clave)
-            titulos_cat[clave] = titulo
 
         def construir_cat(clave):
             if clave not in pend_cat:
@@ -9389,6 +10504,7 @@ class Ventana(Adw.ApplicationWindow):
             try:
                 with perf.medir(f"ajustes/{clave} (primera vez)", "NAV"):
                     vista = builders[clave]()
+                    self._emparejar_tarjetas(vista)
             except Exception:
                 vista = Gtk.Box()
                 vista.append(_lab(titulos_cat.get(clave) or clave, "titulo-seccion"))
@@ -9397,49 +10513,79 @@ class Ventana(Adw.ApplicationWindow):
                 stack.remove(vieja)
             stack.add_named(self._scroll(vista), clave)
 
+        def rearmar(clave):
+            """Arma de nuevo una página ya abierta (cambió algo que muestra)."""
+            if clave in pend_cat or clave not in builders:
+                return
+            visible = stack.get_visible_child_name() == clave
+            pend_cat.add(clave)
+            construir_cat(clave)
+            if visible:
+                stack.set_visible_child_full(clave, Gtk.StackTransitionType.NONE)
+
+        st = {"solo_marcar": False}
+
+        def ir(clave):
+            if clave not in builders:
+                clave = "claves"
+            construir_cat(clave)
+            fila = lista.get_first_child()
+            while fila is not None and fila.clave != padres.get(clave, clave):
+                fila = fila.get_next_sibling()
+            st["solo_marcar"] = True
+            lista.select_row(fila)
+            st["solo_marcar"] = False
+            stack.set_visible_child_name(clave)
+            self._pestana["ajustes"] = clave
+            if self._pagina == "ajustes" and clave in tx.TITULO_PAGINA:
+                self.set_title(tx.titulo_ventana(clave))
+
         self._ajustes_construir = construir_cat
+        self._ajustes_rearmar = rearmar
+        self._ajustes_ir = ir
 
         def al_sel(_lb, row):
-            if row is None or not hasattr(row, "clave"):
-                return
-            construir_cat(row.clave)
-            stack.set_visible_child_name(row.clave)
-            self._pestana["ajustes"] = row.clave
-            if self._pagina == "ajustes" and row.clave in tx.TITULO_PAGINA:
-                self.set_title(tx.titulo_ventana(row.clave))
+            if row is not None and not st["solo_marcar"]:
+                ir(row.clave)
 
         lista.connect("row-selected", al_sel)
+        # Desde una página de adentro, tocar su sección (ya marcada) también vuelve.
+        lista.connect("row-activated", al_sel)
         aside.append(lista)
         root.append(aside)
         root.append(stack)
         self._ajustes_stack = stack
         self._ajustes_lista = lista
         self._stacks_pestana["ajustes"] = stack
-        activa = self._pestana.get("ajustes") or "general"
-        if activa not in builders:
-            activa = "general"
-        self._pestana["ajustes"] = activa
-        # seleccionar fila
-        i = 0
-        child = lista.get_first_child()
-        while child is not None:
-            if getattr(child, "clave", None) == activa:
-                lista.select_row(child)
-                break
-            child = child.get_next_sibling()
-            i += 1
-        construir_cat(activa)
-        stack.set_visible_child_name(activa)
+        ir(self._pestana.get("ajustes") or "claves")
         return root
 
     def _ajustes_caja(self):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_PAGINA)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_BLOQUES)
         box.add_css_class("pagina")
         return box
 
+    def _emparejar_tarjetas(self, w):
+        """Las tarjetas de Ajustes hechas solo de filas llevan todas el mismo aire (grupo-ajustes)."""
+        hijo = w.get_first_child()
+        while hijo is not None:
+            if hijo.has_css_class("tarjeta"):
+                f = hijo.get_first_child()
+                solo_filas = f is not None
+                while f is not None:
+                    if f.get_visible() and not any(f.has_css_class(c) for c in ("fila-ajustes", "fila-atajo", "sep")):
+                        solo_filas = False
+                    f = f.get_next_sibling()
+                if solo_filas:
+                    hijo.add_css_class("grupo-ajustes")
+            else:
+                self._emparejar_tarjetas(hijo)
+            hijo = hijo.get_next_sibling()
+
     def _grupo_ajustes(self, box, titulo, filas):
-        """Un título chico y una sola tarjeta con las filas separadas por una línea fina."""
-        box.append(_lab(titulo, "titulo-grupo-ajustes"))
+        """Un título chico (opcional) y una sola tarjeta con las filas separadas por una línea fina."""
+        if titulo:
+            box.append(_lab(titulo, "titulo-grupo-ajustes"))
         card = _tarjeta()
         card.add_css_class("grupo-ajustes")
         for i, fila in enumerate(filas):
@@ -9451,7 +10597,7 @@ class Ventana(Adw.ApplicationWindow):
 
     def _ajustes_general(self):
         box = self._ajustes_caja()
-        box.append(_lab(tx.AJUSTES_CAT_GENERAL, "titulo-pagina"))
+        box.append(self._titulo_ajustes(tx.AJUSTES_CAT_GENERAL, tx.GENERAL_SUB))
 
         # Apariencia: tema, idioma y movimiento.
         chips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
@@ -9503,10 +10649,10 @@ class Ventana(Adw.ApplicationWindow):
             tx.IDIOMA_APP, tx.IDIOMA_APP_DET,
             icono="preferences-desktop-locale-symbolic", control=ichips,
         )
-        fila_m, _sw_m = self._fila_sw(
-            tx.REDUCIR, tx.REDUCIR_DET2,
-            ajustes.reducir_movimiento(), self._al_reducir,
-            icono="preferences-desktop-accessibility-symbolic",
+        fila_m = self._fila_ajustes(
+            tx.ANIMACIONES, tx.ANIMACIONES_DET, icono="preferences-desktop-accessibility-symbolic",
+            control=self._segmento((("todas", tx.ANIM_TODAS), ("suaves", tx.ANIM_SUAVES), ("ninguna", tx.ANIM_NINGUNA)),
+                                   ajustes.animaciones(), self._al_animaciones),
         )
         fila_tr, self._sw_transparente = self._fila_sw(
             tx.TRANSPARENTE, tx.TRANSPARENTE_DET,
@@ -9530,9 +10676,352 @@ class Ventana(Adw.ApplicationWindow):
         )
         self._sw_sonido = sw_s
         sw_s.set_sensitive(not ajustes.modo_silencio())
-        self._grupo_ajustes(box, tx.AJUSTES_GRUPO_AVISOS, (fila_sil, fila_s))
+        fila_auto, _sw_auto = self._fila_sw(
+            tx.AVISOS_AUTO, tx.AVISOS_AUTO_DET,
+            ajustes.avisos_automaticos(), self._al_avisos_auto,
+            icono="alarm-symbolic",
+        )
+        self._grupo_ajustes(box, tx.AJUSTES_GRUPO_AVISOS, (fila_auto, fila_sil, fila_s))
 
-        # Aplicación: carpeta de notas, guía y actualizaciones.
+        # Aplicación: guía y actualizaciones.
+        btn_arr = _boton(tx.ARRANQUE_REABRIR, "boton-vidrio", self._reabrir_arranque)
+        fila_arr = self._fila_ajustes(
+            tx.ARRANQUE_TIT, tx.RECORRIDO_DET,
+            icono="help-about-symbolic", control=btn_arr,
+        )
+        fila_a, _sw_a = self._fila_sw(
+            tx.ACT_SW, tx.ACT_SW_DET, ajustes.avisar_actualizacion(),
+            self._al_avisar_actualizacion, icono="software-update-available-symbolic",
+        )
+        self._btn_buscar_act = _boton(tx.ACT_BUSCAR, "boton-vidrio", self._al_buscar_actualizacion)
+        fila_buscar = self._fila_ajustes(
+            tx.ACT_TIT, tx.ACT_VERSION.format(v=actualizar.version_instalada()),
+            icono="view-refresh-symbolic", control=self._btn_buscar_act,
+        )
+        self._grupo_ajustes(box, tx.AJUSTES_GRUPO_APP, (fila_arr, fila_a, fila_buscar))
+        return box
+
+    def _ajustes_lexa_voz(self):
+        """Voz de Lexa: quién habla, a qué velocidad y un botón para escucharla."""
+        box = self._ajustes_caja()
+        box.append(self._titulo_ajustes(tx.AJUSTES_CAT_LEXA, tx.VOZ_SUB))
+        try:
+            con = claves.motores_con_clave()
+            cual = claves.motor_en_uso() if claves.voz_premium_activa() and con else "compu"
+        except Exception:
+            con, cual = [], "compu"
+        # Con una sola voz natural dice «Natural»; con las dos, el nombre de cada una para poder cambiar.
+        opciones = [("compu", tx.VOZ_COMPU)] + (
+            [(m, claves.MOTORES_VOZ[m][0]) for m in con] if len(con) > 1 else [(con[0] if con else "natural", tx.VOZ_NATURAL)])
+
+        def al_voz(v):
+            if v == "natural":        # todavía no hay ninguna conectada
+                self._abrir_conectar("xai")
+                return False
+            try:
+                claves.poner_voz_premium(v != "compu", motor=v)
+            except Exception as err:
+                self.aviso(error_humano(err))
+                return False
+            self._avisar_guardado()
+
+        def al_velocidad(v):
+            try:
+                claves.guardar_velocidad_voz(v)
+            except Exception as err:
+                self.aviso(error_humano(err))
+                return False
+            self._avisar_guardado()
+
+        vel = claves.velocidad_voz()
+        velocidades = ((1.0, tx.VOZ_LENTA), (claves.VELOCIDAD_VOZ, tx.VOZ_NORMAL), (1.35, tx.VOZ_RAPIDA))
+        cerca = min(velocidades, key=lambda o: abs(o[0] - vel))[0]
+        control_voz = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+        control_voz.set_valign(Gtk.Align.CENTER)
+        control_voz.append(self._segmento(opciones, cual, al_voz))
+        if len(con) == 1:      # sin ninguna, «Natural» ya abre los pasos
+            control_voz.append(_boton(tx.VOZ_OTRA_CON, "boton-vidrio", lambda: self._abrir_conectar("xai")))
+        self._btn_probar_voz = _boton(tx.VOZ_ESCUCHAR, "boton-vidrio", self._probar_voz)
+        self._grupo_ajustes(box, "", (
+            self._fila_ajustes(
+                tx.VOZ_CUAL, tx.VOZ_CUAL_DET, icono="audio-speakers-symbolic",
+                control=control_voz),
+            self._fila_ajustes(
+                tx.VOZ_VELOCIDAD, "", icono="media-record-symbolic",
+                control=self._segmento(velocidades, cerca, al_velocidad)),
+            self._fila_ajustes(
+                tx.VOZ_PROBALA, f"«{tx.VOZ_PRUEBA}»", icono="audio-volume-high-symbolic",
+                control=self._btn_probar_voz),
+        ))
+        return box
+
+    def _probar_voz(self):
+        btn = self._btn_probar_voz
+        btn.set_sensitive(False)
+
+        def trabajo():
+            ok = hoy.leer_en_voz(tx.VOZ_PRUEBA)
+
+            def fin():
+                btn.set_sensitive(True)
+                if not ok:
+                    self.aviso(tx.NO_VOZ_HABLAR)
+                return False
+            GLib.idle_add(fin)
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def _titulo_ajustes(self, titulo, sub="", volver=None):
+        """Título de la página, una línea que dice para qué sirve y, en las páginas de adentro, cómo volver."""
+        caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        if volver:
+            b = _boton(f"‹ {tx.TITULO_PAGINA[volver]}", "boton-ghost", lambda: self._ajustes_ir(volver))
+            caja.append(b)
+        caja.append(_lab(titulo, "titulo-pagina"))
+        if sub:
+            caja.append(_lab(sub, "meta", wrap=True))
+        return caja
+
+    def _segmento(self, opciones, actual, al_elegir):
+        """Botones pegados para elegir uno. al_elegir(valor) devuelve False si no se pudo (no cambia)."""
+        caja = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        caja.add_css_class("segmento")
+        caja.add_css_class("segmento-compacto")
+        caja.set_homogeneous(True)
+        botones = []
+
+        def elegir(valor):
+            if al_elegir(valor) is False:
+                return
+            for v, b in botones:
+                (b.add_css_class if v == valor else b.remove_css_class)("activo")
+
+        for valor, texto in opciones:
+            b = Gtk.Button(label=texto)
+            b.add_css_class("chip")
+            if valor == actual:
+                b.add_css_class("activo")
+            try:
+                b.set_cursor_from_name("pointer")
+            except Exception:
+                pass
+            _marcar_accion(b, lambda v=valor: elegir(v))
+            b.connect("clicked", lambda *_a, v=valor: elegir(v))
+            caja.append(b)
+            botones.append((valor, b))
+        return caja
+
+    def _segmento_num(self, valores, actual, texto, al_elegir):
+        """Como _segmento, con números. Si el valor guardado no está en la lista, se suma: nunca se pierde.
+        0 es «sin límite» y va último."""
+        try:
+            actual = float(str(actual).replace(",", "."))
+        except ValueError:
+            actual = valores[0]
+        todos = sorted({float(v) for v in valores} | {actual}, key=lambda v: (v == 0, v))
+        return self._segmento([(v, texto(v)) for v in todos], actual, al_elegir)
+
+    def _fila_quien_oye(self):
+        oye = self._conexion("groq")
+        return self._fila_ajustes(
+            tx.DICTADO_QUIEN, tx.CON_CONECTADO.format(con=oye) if oye else tx.CON_FALTA, icono="audio-input-microphone-symbolic",
+            control=_boton(tx.CON_CAMBIAR if oye else tx.CAL_WIZ_CONECTAR, "boton-vidrio", lambda: self._abrir_conectar("groq")))
+
+    def _ajustes_dictado(self):
+        box = self._ajustes_caja()
+        box.append(self._titulo_ajustes(tx.AJUSTES_CAT_DICTADO, tx.DICTADO_AJ_SUB))
+        dcfg = dictado.leer()
+
+        def al_idioma(v):
+            try:
+                claves.guardar_idioma_dictado(v)
+            except Exception as err:
+                self.aviso(error_humano(err))
+                return False
+            self._avisar_guardado()
+
+        fila_i = self._fila_ajustes(
+            tx.IDIOMA_FILA, tx.IDIOMA_FILA_DET, icono="preferences-desktop-locale-symbolic",
+            control=self._segmento(
+                (("auto", tx.IDIOMA_CORTO_AUTO), ("es", tx.IDIOMA_APP_ES), ("en", tx.IDIOMA_CORTO_EN)),
+                gasto.leer_idioma(), al_idioma))
+        fila_ml, self._sw_dictado_ml = self._fila_sw(
+            tx.MANOS_LIBRES, tx.MANOS_LIBRES_DET2,
+            dcfg.get("DICTADO_MANOS_LIBRES") != "0",
+            lambda sw, *_: self._al_dictado_sw("DICTADO_MANOS_LIBRES", sw),
+            icono="input-touchpad-symbolic",
+        )
+        fila_esc, self._sw_dictado_esc = self._fila_sw(
+            tx.ESC_CANCELA, tx.ESC_DET2,
+            dcfg.get("DICTADO_ESC") != "0",
+            lambda sw, *_: self._al_dictado_sw("DICTADO_ESC", sw),
+            icono="edit-undo-symbolic",
+        )
+
+        def seg_txt(v):
+            if not v:
+                return tx.NUNCA
+            return tx.N_MIN.format(n=f"{v / 60:g}") if v % 60 == 0 else tx.N_SEG.format(n=f"{v:g}")
+
+        fila_t = self._fila_ajustes(
+            tx.TOPE_GRAB_TIT, tx.TOPE_GRAB_DET2, icono="media-playback-stop-symbolic",
+            control=self._segmento_num(
+                (60, 300, 600, 0), dcfg.get("DICTADO_MAX_SEGUNDOS") or "300", seg_txt,
+                lambda v: self._guardar_dictado_max(f"{v:g}")))
+        self._grupo_ajustes(box, "", (self._fila_quien_oye(), fila_i, fila_ml, fila_esc, fila_t))
+
+        def abrir(pest):
+            return _boton(tx.ABRIR, "boton-vidrio", lambda: self.mostrar("dictado", pestana=pest))
+        self._grupo_ajustes(box, tx.TUS_PALABRAS, (
+            self._fila_ajustes(tx.TITULO_PAGINA["diccionario"], tx.DICC_AJ_DET,
+                               icono="document-open-recent-symbolic", control=abrir("diccionario")),
+            self._fila_ajustes(tx.TITULO_PAGINA["snippets"], tx.SNIP_AJ_DET,
+                               icono="document-send-symbolic", control=abrir("snippets")),
+            self._fila_ajustes(tx.TITULO_PAGINA["estilos"], tx.ESTILOS_AJ_DET,
+                               icono="document-edit-symbolic", control=abrir("estilos")),
+        ))
+        return box
+
+    def _ajustes_notas(self):
+        box = self._ajustes_caja()
+        box.append(self._titulo_ajustes(tx.AJUSTES_CAT_GRABACIONES, tx.GRAB_AJ_SUB))
+        from flow_lexa import detector_llamadas as det
+        acard = _tarjeta()
+        fila_a, _sw_a = self._fila_sw(
+            tx.AVISO_LLAMADA_SW, tx.AVISO_LLAMADA_SW_DET, det.activo(),
+            self._al_aviso_llamada, icono="call-start-symbolic",
+        )
+        acard.append(fila_a)
+        self._aviso_mudas_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        acard.append(self._aviso_mudas_box)
+        self._pintar_apps_mudas()
+        acard.add_css_class("grupo-ajustes")
+        box.append(acard)
+        fila_r, _sw_r = self._fila_sw(
+            tx.RESUMIR_AUTO_SW, tx.RESUMIR_AUTO_DET, ajustes.resumir_llamadas_auto(),
+            self._al_resumir_auto, icono="document-edit-symbolic",
+        )
+        fila_v, _sw_v = self._fila_sw(
+            tx.VIVO_SW, f"{tx.VIVO_SW_DET} {tx.VIVO_MEMORIA}", ajustes.transcripcion_viva(),
+            self._al_transcripcion_viva, icono="media-record-symbolic",
+        )
+        self._grupo_ajustes(box, "", (fila_r, fila_v))
+
+        def horas(clave):
+            def guardar(v):
+                try:
+                    ajustes.guardar(clave, f"{v:g}")
+                except Exception as err:
+                    self.aviso(error_humano(err))
+                    return False
+                self._avisar_guardado()
+            return guardar
+
+        def h_txt(v):
+            return tx.N_HORAS.format(n=f"{v:g}") if v else tx.NUNCA
+        self._grupo_ajustes(box, tx.LIMITES, (
+            self._fila_ajustes(
+                tx.AVISO_PILDORA, tx.AVISO_PILDORA_DET, icono="alarm-symbolic",
+                control=self._segmento_num((1, 2, 3), ajustes.leer("llamada_aviso_horas") or "2",
+                                           h_txt, horas("llamada_aviso_horas"))),
+            self._fila_ajustes(
+                tx.MAX_HORAS, tx.MAX_HORAS_DET, icono="media-playback-stop-symbolic",
+                control=self._segmento_num((2, 4, 8), ajustes.leer("llamada_max_horas") or "4",
+                                           h_txt, horas("llamada_max_horas"))),
+        ))
+        # Solo con carpeta de Obsidian: _refrescar_obsidian la muestra u oculta.
+        fila_c, self._sw_confirmar_cerebro = self._fila_sw(
+            tx.CEREBRO_CONF, tx.CEREBRO_CONF_DET2,
+            ajustes.confirmar_cerebro(), self._al_confirmar_cerebro,
+            icono="object-select-symbolic",
+        )
+        self._card_confirmar_cerebro = self._grupo_ajustes(box, "", (fila_c,))
+        self._card_confirmar_cerebro.set_visible(paths.cerebro_activo())
+        return box
+
+    def _ajustes_calendario(self):
+        """Página de adentro de Conexiones: qué mostrar, a dónde van las tareas y la cuenta de Google."""
+        box = self._ajustes_caja()
+        box.append(self._titulo_ajustes(tx.AJUSTES_CAT_CAL, tx.CAL_AJ_SUB, volver="claves"))
+        box.append(self._bloque_ajustes_calendario())
+        return box
+
+    # --- Conexiones: un bloque por servicio, y una ventanita con los pasos -------------------------
+
+    def _servicios(self):
+        """Los cuatro bloques: (tipo, ícono, nombre, para qué sirve, hace falta)."""
+        return (
+            ("ia", "applications-science-symbolic", tx.CON_IA, tx.CON_IA_DET, True),
+            ("groq", "audio-input-microphone-symbolic", tx.CON_GROQ, tx.CON_GROQ_DET, True),
+            ("xai", "audio-speakers-symbolic", tx.CON_XAI, tx.CON_XAI_DET, False),
+            ("cal", "x-office-calendar-symbolic", tx.CON_CAL, tx.CON_CAL_DET, False),
+        )
+
+    def _conexion(self, tipo):
+        """Con qué está conectado ese servicio, o '' si falta."""
+        try:
+            if tipo == "ia":
+                p = claves.leer_ia()["proveedor"]
+                if not claves.tiene_ia():
+                    return ""
+                if p == "ollama":
+                    return tx.CON_COMPU
+                return tx.IA_PROVEEDORES[claves.PROVEEDORES_IA.index(p)].partition(" (")[0]
+            if tipo == "groq":
+                m = oido.conectado()
+                return tx.CON_COMPU if m == "compu" else oido.MOTORES[m][0] if m else ""
+            if tipo == "xai":
+                natural = claves.voz_natural_conectada()
+                if natural and claves.voz_premium_activa():
+                    return natural
+                return tx.CON_COMPU if self._voz_compu_lista() else ""
+            if gcal.logueado():
+                return "Google"
+            return tx.CON_CAL_LINK if agenda.conectado() else ""
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _voz_compu_lista():
+        """La voz gratis de la compu (Piper) está instalada."""
+        return estado_sistema.chequear_piper()["estado"] == estado_sistema.OK
+
+    def _ajustes_claves(self):
+        box = self._ajustes_caja()
+        hay = {t: self._conexion(t) for t, *_r in self._servicios()}
+        faltan = sum(1 for t, _i, _n, _d, hace_falta in self._servicios() if hace_falta and not hay[t])
+        sub = (tx.CON_TODO if not faltan else tx.CON_FALTA_UNA if faltan == 1
+               else tx.CON_FALTAN.format(n=faltan))
+        box.append(self._titulo_ajustes(tx.AJUSTES_CAT_CLAVES, sub))
+        if faltan:
+            box.append(self._tarjeta_empezar())
+        self._botones_conexion = {}
+        bloques = [self._bloque_conexion(*s, hay[s[0]]) for s in self._servicios()]
+        for i in (0, 2):
+            fila = self._par(bloques[i], bloques[i + 1], sep=SEPARACION_BLOQUES)
+            fila.set_vexpand(False)   # el texto empuja su botón abajo, pero la fila no se estira
+            box.append(fila)
+        nota = _lab(tx.CLAVES_SIN_LLAVERO, "meta", wrap=True)
+        nota.set_visible(False)
+
+        def mirar_llavero():   # en hilo: el primer sondeo del llavero puede tardar
+            try:
+                sin = claves.estado_cifrado() == "sin_llavero"
+            except Exception:
+                return
+            if sin:
+                GLib.idle_add(lambda: nota.set_visible(True) and False)
+        threading.Thread(target=mirar_llavero, daemon=True).start()
+        box.append(nota)
+        self._grupo_ajustes(box, tx.CON_NOTAS, (self._fila_obsidian(),))
+        self._grupo_ajustes(box, tx.CON_GASTO, (self._fila_presupuesto(),))
+        self._grupo_ajustes(box, "", (self._fila_ajustes(
+            tx.CON_QUE_ES, tx.CON_QUE_ES_DET, icono="dialog-question-symbolic",
+            control=_boton(tx.CON_VER, "boton-vidrio", self._dialogo_que_es_clave)),))
+        self._revisar_claves()
+        return box
+
+    def _fila_obsidian(self):
+        """La carpeta de notas, con cómo elegirla y sacarla."""
         ctl_o = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         ctl_o.set_valign(Gtk.Align.CENTER)
         self._lab_obsidian = Gtk.Label(label="")
@@ -9548,209 +11037,927 @@ class Ventana(Adw.ApplicationWindow):
             tx.OBSIDIAN_CARPETA, tx.OBSIDIAN_CARPETA_DET,
             icono="folder-symbolic", control=ctl_o,
         )
-        btn_arr = _boton(tx.ARRANQUE_REABRIR, "boton-vidrio", self._reabrir_arranque)
-        fila_arr = self._fila_ajustes(
-            tx.ARRANQUE_TIT, tx.RECORRIDO_DET,
-            icono="help-about-symbolic", control=btn_arr,
-        )
-        fila_a, _sw_a = self._fila_sw(
-            tx.ACT_SW, tx.ACT_SW_DET, ajustes.avisar_actualizacion(),
-            self._al_avisar_actualizacion, icono="software-update-available-symbolic",
-        )
-        self._btn_buscar_act = _boton(tx.ACT_BUSCAR, "boton-vidrio", self._al_buscar_actualizacion)
-        fila_buscar = self._fila_ajustes(
-            tx.ACT_TIT, tx.ACT_VERSION.format(v=actualizar.version_instalada()),
-            icono="view-refresh-symbolic", control=self._btn_buscar_act,
-        )
-        self._grupo_ajustes(box, tx.AJUSTES_GRUPO_APP, (fila_o, fila_arr, fila_a, fila_buscar))
         self._refrescar_obsidian()
-        return box
+        return fila_o
 
-    def _ajustes_lexa_voz(self):
-        box = self._ajustes_caja()
-        box.append(_lab(tx.AJUSTES_CAT_LEXA, "titulo-pagina"))
-        kcard = _tarjeta()
-        for i, (tecla, desc) in enumerate(lexa.ATAJOS):
-            if i:
-                kcard.append(_sep())
-            fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-            fila.add_css_class("fila-atajo")
-            lab = _lab(desc, "fila-ajustes-tit")
-            lab.set_hexpand(True)
-            fila.append(lab)
-            if desc == "Lexa":
-                kbd = self._boton_keycap(
-                    tecla_lexa.etiqueta(), lambda: self._cambiar_tecla_lexa())
-                self._btn_tecla_lexa = kbd
-            elif desc == tx.DICTADO_TIPO:
-                kbd = self._boton_keycap(
-                    arranque.teclas_dictado()[0],
-                    lambda: self._cambiar_tecla_dictar())
-                self._btn_tecla_dictar = kbd
-            else:
-                kbd = Gtk.Label(label=self._keycap_label(tecla))
-                kbd.add_css_class("keycap")
-                kbd.set_valign(Gtk.Align.CENTER)
-            fila.append(kbd)
-            kcard.append(fila)
-        box.append(kcard)
-        box.append(_lab(
-            tx.TECLA_LEXA_NOTA,
-            "meta", wrap=True))
-        bcard = _tarjeta()
-        bcard.set_visible(paths.cerebro_activo())
-        self._card_confirmar_cerebro = bcard
-        fila_c, sw_c = self._fila_sw(
-            tx.CEREBRO_CONF,
-            tx.CEREBRO_CONF_DET2,
-            ajustes.confirmar_cerebro(), self._al_confirmar_cerebro,
-            icono="object-select-symbolic",
-        )
-        bcard.append(fila_c)
-        self._sw_confirmar_cerebro = sw_c
-        box.append(bcard)
-        return box
+    def _faltan_conexiones(self):
+        """Lo que hace falta y todavía no está, en orden."""
+        return [t for t, _i, _n, _d, hace_falta in self._servicios() if hace_falta and not self._conexion(t)]
 
-    def _ajustes_dictado(self):
-        box = self._ajustes_caja()
-        box.append(_lab(tx.AJUSTES_CAT_DICTADO, "titulo-pagina"))
-        dcfg = dictado.leer()
-        dcard = _tarjeta()
-        fila_esc, sw_esc = self._fila_sw(
-            tx.ESC_CANCELA, tx.ESC_DET2,
-            dcfg.get("DICTADO_ESC") != "0",
-            lambda sw, *_: self._al_dictado_sw("DICTADO_ESC", sw),
-            icono="edit-undo-symbolic",
-        )
-        dcard.append(fila_esc)
-        dcard.append(_sep())
-        fila_ml, sw_ml = self._fila_sw(
-            tx.MANOS_LIBRES, tx.MANOS_LIBRES_DET2,
-            dcfg.get("DICTADO_MANOS_LIBRES") != "0",
-            lambda sw, *_: self._al_dictado_sw("DICTADO_MANOS_LIBRES", sw),
-            icono="input-touchpad-symbolic",
-        )
-        dcard.append(fila_ml)
-        dcard.append(_sep())
-        tope_box, max_e = self._ctrl_unidad(
-            dcfg.get("DICTADO_MAX_SEGUNDOS") or "300", "s",
-            lambda e: self._guardar_dictado_max(e.get_text()),
-            ancho=4,
-        )
-        dcard.append(self._fila_ajustes(
-            tx.TOPE_GRAB_TIT,
-            tx.TOPE_GRAB_DET2,
-            icono="media-playback-stop-symbolic", control=tope_box,
-        ))
-        self._sw_dictado_esc = sw_esc
-        self._sw_dictado_ml = sw_ml
-        self._entry_dictado_max = max_e
-        box.append(dcard)
-        idioma = gasto.leer_idioma()
-        nombres = {"auto": tx.IDIOMA_AUTO, "es": tx.IDIOMA_ES, "en": tx.IDIOMA_EN}
-        icard = _tarjeta()
-        icard.append(self._fila_ajustes(
-            tx.IDIOMA_FILA,
-            nombres.get(idioma, idioma) or tx.DEL_SISTEMA,
-            icono="preferences-desktop-locale-symbolic",
-        ))
-        box.append(icard)
-        # Diccionario / atajos de texto / estilos: ahora son pestañas de Dictado
-        mcard = _tarjeta()
-        mcard.append(self._fila_ajustes(
-            tx.DICT_HUB_MOVIDO_TIT, tx.DICT_HUB_MOVIDO_DET,
-            icono="accessories-dictionary-symbolic",
-            control=_boton(tx.DICT_HUB_IR, "boton-vidrio",
-                           lambda: self.mostrar("dictado", pestana="diccionario")),
-        ))
-        box.append(mcard)
-        return box
+    def _tarjeta_empezar(self):
+        """Para quien recién llega: qué hace falta, cuánto cuesta y un solo botón que lo lleva de la mano."""
+        card = _tarjeta()
+        card.append(_lab(tx.CON_EMPEZAR_TIT, "titulo-bloque"))
+        card.append(_lab(tx.CON_EMPEZAR_DET, "meta", wrap=True))
+        btn = _boton(tx.CON_EMPEZAR, "boton-principal", self._empezar_gratis)
+        btn.set_halign(Gtk.Align.START)
+        card.append(btn)
+        self._btn_empezar = btn
+        return card
 
-    def _unir_ajustes(self, base, otra, titulo, despues_de=None):
-        """Mueve el contenido de otra sección (sin su título) dentro de base, bajo un subtítulo."""
-        hijos = []
-        h = otra.get_first_child()
-        while h is not None:
-            hijos.append(h)
-            h = h.get_next_sibling()
-        sub = _lab(titulo, "titulo-seccion")
-        sub.set_halign(Gtk.Align.START)
-        sub.set_margin_top(4)
-        ancla = despues_de if despues_de is not None else base.get_last_child()
-        base.insert_child_after(sub, ancla)
-        ancla = sub
-        for hijo in hijos[1:]:
-            otra.remove(hijo)
-            base.insert_child_after(hijo, ancla)
-            ancla = hijo
+    def _empezar_gratis(self):
+        faltan = self._faltan_conexiones()
+        if faltan:
+            return self._abrir_conectar(faltan[0], seguir=True)
+        return None
 
-    def _ajustes_dictado_grab(self):
-        """Dictado y grabaciones en una sola página: lo básico arriba, el diccionario al final."""
-        box = self._ajustes_dictado()
-        box.get_first_child().set_label(tx.AJUSTES_CAT_DICTADO_GRAB)
-        primera = box.get_first_child().get_next_sibling()
-        self._unir_ajustes(box, self._ajustes_notas(), tx.AJUSTES_CAT_GRABACIONES, primera)
-        return box
+    def _dialogo_que_es_clave(self):
+        dlg = Adw.AlertDialog(heading=tx.CON_QUE_ES)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(14))
+        col.set_size_request(px(430), -1)
+        for titulo, texto in tx.CON_QUE_ES_PARTES:
+            parte = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            parte.append(_lab(titulo, "cuerpo"))
+            parte.append(_lab(texto, "meta", wrap=True))
+            col.append(parte)
+        dlg.set_extra_child(col)
+        dlg.add_response("cerrar", tx.CON_ENTENDIDO)
+        dlg.set_close_response("cerrar")
+        dlg.present(self)
+        return dlg
 
-    def _ajustes_voz_atajos(self):
-        """Voz de Lexa y atajos de teclado en una sola página."""
-        box = self._ajustes_lexa_voz()
-        box.get_first_child().set_label(tx.AJUSTES_CAT_VOZ_ATAJOS)
-        self._unir_ajustes(box, self._ajustes_atajos(), tx.AJUSTES_CAT_ATAJOS)
-        return box
+    def _problema(self, tipo):
+        """'clave', 'saldo', 'limite' o '': qué le pasa a algo que ya está conectado."""
+        try:
+            if not self._conexion(tipo):
+                return ""
+            prob = getattr(self, "_claves_mal", {}).get(tipo, "")
+            return prob or (claves.estado_cuenta_ia().get("motivo", "") if tipo == "ia" else "")
+        except Exception:
+            return ""
 
-    def _ajustes_notas(self):
-        box = self._ajustes_caja()
-        box.append(_lab(tx.AJUSTES_CAT_GRABACIONES, "titulo-pagina"))
-        lcard = _tarjeta()
-        refs = {"max": None, "aviso": None}
+    def _texto_problema(self, tipo, prob):
+        nombre = self._conexion(tipo)
+        return {"clave": tx.CON_PROB_CLAVE, "saldo": tx.CON_PROB_SALDO, "limite": tx.CON_PROB_LIMITE}[prob].format(nombre=nombre)
 
-        def _save_h(_e=None):
-            if refs["max"] is None or refs["aviso"] is None:
+    def _olvidar_problema(self, tipo):
+        getattr(self, "_claves_mal", {}).pop(tipo, None)
+        if tipo == "ia":
+            try:
+                claves.olvidar_estado_cuenta()
+            except OSError:
+                pass
+
+    def _revisar_claves(self, forzar=False):
+        """Al abrir Conexiones prueba lo guardado (no gasta nada), como mucho cada 10 minutos: una clave
+        borrada o vencida se ve acá, y no recién cuando Lexa no contesta."""
+        ahora = time.monotonic()
+        if not forzar and (paths.es_test() or ahora - getattr(self, "_claves_vistas", -1e9) < 600):
+            return
+        self._claves_vistas = ahora
+
+        def trabajo():
+            mal = {}
+            for tipo in ("ia", "groq", "xai"):
+                try:
+                    r = claves.probar_guardada(tipo)
+                except Exception:
+                    continue
+                if r in (claves.INVALIDA, claves.SIN_SALDO):
+                    mal[tipo] = "clave" if r == claves.INVALIDA else "saldo"
+
+            def listo():
+                if mal != getattr(self, "_claves_mal", {}):
+                    self._claves_mal = mal
+                    self._refrescar_conexiones()
+                return False
+            GLib.idle_add(listo)
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def _bloque_conexion(self, tipo, icono, nombre, detalle, hace_falta, con):
+        card = _tarjeta()
+        card.add_css_class("bloque-conexion")
+        arriba = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        img = Gtk.Image.new_from_icon_name(icono)
+        img.add_css_class("fila-ajustes-icono")
+        img.set_pixel_size(px(22))
+        img.set_halign(Gtk.Align.START)
+        img.set_hexpand(True)
+        arriba.append(img)
+        punto = Gtk.Box()
+        punto.add_css_class("punto-estado")
+        prob = self._problema(tipo)
+        if prob:
+            punto.add_css_class("amarillo" if prob == "limite" else "rojo")
+        elif con:
+            punto.add_css_class("verde")
+        elif hace_falta:
+            punto.add_css_class("amarillo")
+        punto.set_valign(Gtk.Align.CENTER)
+        arriba.append(punto)
+        estado = self._estado_conexion(con, prob, hace_falta)
+        arriba.append(_lab(estado, "estado-conexion"))
+        card.append(arriba)
+        card.append(_lab(nombre, "titulo-bloque"))
+        det = _lab(self._texto_problema(tipo, prob) if prob else detalle, "meta", wrap=True)
+        det.set_vexpand(True)
+        det.set_valign(Gtk.Align.START)
+        card.append(det)
+        arreglar = prob in ("clave", "saldo")
+        btn = _boton(tx.ARREGLAR if arreglar else tx.CON_CAMBIAR if con else tx.CAL_WIZ_CONECTAR,
+                     "boton-principal" if arreglar else "boton-vidrio",
+                     lambda: self._abrir_conectar(tipo))
+        btn.set_valign(Gtk.Align.END)
+        # Cuatro botones dicen lo mismo: el lector de pantalla necesita saber de cuál es cada uno.
+        try:
+            btn.update_property([Gtk.AccessibleProperty.LABEL], [f"{btn.get_label()}: {nombre}. {estado}"])
+        except Exception:
+            pass
+        card.append(btn)
+        self._botones_conexion[tipo] = btn
+        return card
+
+    def _estado_conexion(self, con, prob, hace_falta):
+        if prob:
+            return {"clave": tx.CON_EST_CLAVE, "saldo": tx.CON_EST_SALDO, "limite": tx.CON_EST_LIMITE}[prob]
+        return tx.CON_CONECTADO.format(con=con) if con else tx.CON_FALTA if hace_falta else tx.CON_OPCIONAL
+
+    def _paso_conectar(self, n, titulo, *hijos):
+        fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(12))
+        num = Gtk.Label(label=str(n))
+        num.add_css_class("paso-num")
+        num.set_valign(Gtk.Align.START)
+        fila.append(num)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(8))
+        col.set_hexpand(True)
+        col.append(_lab(titulo, "cuerpo", wrap=True))
+        for h in hijos:
+            col.append(h)
+        fila.append(col)
+        return fila
+
+    def _opciones_conectar(self, tipo):
+        """{id: (nombre, dato corto, explicación, pasos, url)}. Los pasos salen de la ayuda «?» de siempre."""
+        def de_ayuda(texto):
+            intro, _s, lista = texto.partition("\n\n")
+            pasos = [l.partition(". ")[2] for l in lista.splitlines() if l.strip()]
+            return intro, pasos[:-1] if len(pasos) > 1 else pasos   # el último es «pegala en Lexa»: tiene su propio paso
+        if tipo == "cal":
+            return {
+                "google": ("Google", "", "", tx.CAL_PASOS_GOOGLE, tx.CAL_URL_GCAL),
+                "outlook": ("Outlook", "", "", tx.CAL_PASOS_OUTLOOK, "https://outlook.live.com/calendar/0/options/calendar/SharedCalendars"),
+                "icloud": ("iCloud", "", "", tx.CAL_PASOS_ICLOUD, "https://www.icloud.com/calendar"),
+                "otro": (tx.CAL_OTRO, "", "", tx.CAL_PASOS_OTRO, ""),
+            }
+        compu = {"compu": (tx.CON_COMPU, "", "", (), "")}      # sin clave: ver _pasos_compu
+        if tipo == "groq":
+            return {"groq": ("Groq", "", *de_ayuda(tx.CLAVE_PASOS_GROQ), arranque.URL_CLAVE_GROQ),
+                    "openai": ("OpenAI", "", *de_ayuda(tx.CLAVE_PASOS_OPENAI), claves.URL_CLAVE_IA["openai"]),
+                    "eleven": ("ElevenLabs", "", *de_ayuda(tx.OIDO_PASOS_ELEVEN), claves.URL_CLAVE_ELEVEN), **compu}
+        if tipo == "xai":
+            return {"xai": ("xAI", "", *de_ayuda(tx.CLAVE_PASOS_XAI), arranque.URL_CLAVE_XAI),
+                    "eleven": ("ElevenLabs", "", *de_ayuda(tx.CLAVE_PASOS_ELEVEN), claves.URL_CLAVE_ELEVEN), **compu}
+        # Solo el nombre, sin «recomendada» ni «muy buena calidad»: Lexa no empuja hacia ninguna.
+        textos = {"gemini": (tx.CLAVE_PASOS_GEMINI, ""),
+                  "openai": (tx.CLAVE_PASOS_OPENAI, ""),
+                  "anthropic": (tx.CLAVE_PASOS_CLAUDE, ""),
+                  "openrouter": (tx.CLAVE_PASOS_OPENROUTER, "")}
+        return {**{p: (tx.IA_PROVEEDORES[claves.PROVEEDORES_IA.index(p)], dato, *de_ayuda(ayuda), claves.URL_CLAVE_IA[p])
+                   for p, (ayuda, dato) in textos.items()}, **compu}
+
+    def _opcion_en_uso(self, tipo):
+        """Cuál de las opciones de ese servicio está andando ahora, o ''."""
+        if tipo == "cal" or not self._conexion(tipo):
+            return ""
+        if tipo == "groq":
+            return oido.conectado()
+        if tipo == "xai":
+            return (claves.motor_en_uso() if claves.voz_premium_activa() else "") or "compu"
+        p = claves.leer_ia()["proveedor"]
+        return "compu" if p == "ollama" else p
+
+    def _clave_a_mano(self, tipo, op):
+        """La clave de ese servicio que Lexa ya tiene (de otro bloque, o de antes): no hace falta pegarla de nuevo."""
+        try:
+            if tipo == "groq":
+                return oido.clave(op)
+            if tipo == "xai":
+                return claves._valor_env(claves.xai_env_path(), claves.MOTORES_VOZ[op][1]) or (oido.clave(op) if op == "eleven" else "")
+            return oido.clave("openai") if op == "openai" else ""
+        except Exception:
+            return ""
+
+    def _pasos_compu(self, tipo, n, decir, listo):
+        """«Tu compu»: sin clave. Qué gana la persona, qué falta (si falta algo) y un solo botón."""
+        det = {"ia": tx.COMPU_IA_DET, "groq": tx.COMPU_OIDO_DET, "xai": tx.COMPU_VOZ_DET}[tipo]
+        caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(8))
+        paso = self._paso_conectar(n, tx.CON_COMPU, _lab(det, "meta", wrap=True), caja)
+
+        def boton(texto, accion):
+            b = _boton(texto, "boton-principal", accion)
+            b.set_halign(Gtk.Align.START)
+            caja.append(b)
+            return b
+
+        def guardar(fn):
+            try:
+                fn()
+            except Exception as err:
+                decir(error_humano(err), True)
                 return
-            self._guardar_llamada_horas(refs["max"], refs["aviso"])
+            listo(tx.CON_LISTO.format(nombre=tx.CON_COMPU))
 
-        max_box, max_h = self._ctrl_unidad(
-            ajustes.leer("llamada_max_horas") or "4", "h", _save_h, ancho=3,
+        def bajar():
+            """Baja lo que falta y, si salió bien, la deja elegida."""
+            b.set_sensitive(False)
+            decir(tx.COMPU_BAJANDO)
+
+            def trabajo():
+                ok, msg = arreglar.ejecutar("modelo_local")
+
+                def fin():
+                    b.set_sensitive(True)
+                    if ok:
+                        guardar(lambda: oido.usar("compu"))
+                    else:
+                        decir(msg, True)
+                    return False
+                GLib.idle_add(fin)
+            threading.Thread(target=trabajo, daemon=True).start()
+
+        def falta(texto):
+            caja.append(_lab(texto, "meta", wrap=True))
+            if not self._en_guia():
+                boton(tx.COMPU_IR_ESTADO, self._ir_a_estado)
+
+        if tipo == "ia":
+            self._elegir_ollama(caja, boton, guardar)
+        elif tipo == "xai":
+            if self._voz_compu_lista():
+                boton(tx.COMPU_USAR, lambda: guardar(lambda: claves.poner_voz_premium(False)))
+            else:
+                falta(tx.COMPU_SIN_VOZ)
+        else:
+            est = oido.local_estado()
+            if est == "ok":
+                boton(tx.COMPU_USAR, lambda: guardar(lambda: oido.usar("compu")))
+            elif est == "sin_modelo":
+                b = boton(tx.COMPU_BAJAR_OIDO, bajar)
+            else:
+                falta(tx.COMPU_SIN_DICTADO)
+        return paso
+
+    def _elegir_ollama(self, caja, boton, guardar):
+        """Busca Ollama sola: si está, se elige el modelo; si no, cómo instalarlo y «Buscar de nuevo»."""
+        self._vaciar(caja)
+        caja.append(_lab(tx.OLLAMA_BUSCANDO, "meta"))
+
+        def mostrar(modelos):
+            self._vaciar(caja)
+            if not modelos:
+                cerrado = modelos is None
+                caja.append(_lab(tx.OLLAMA_CERRADO if cerrado else tx.OLLAMA_SIN_MODELO, "meta", wrap=True))
+                fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+                fila.append(_boton(tx.CON_ABRIR.format(nombre="Ollama"), "boton-vidrio", lambda: self._abrir_web(
+                    "https://ollama.com/download" if cerrado else "https://ollama.com/search")))
+                fila.append(_boton(tx.OLLAMA_BUSCAR, "boton-principal", lambda: self._elegir_ollama(caja, boton, guardar)))
+                caja.append(fila)
+                return False
+            combo = Gtk.DropDown.new_from_strings(modelos)
+            combo.add_css_class("combo-vidrio")
+            actual = claves.leer_ia()
+            if actual["proveedor"] == "ollama" and actual["modelo"] in modelos:
+                combo.set_selected(modelos.index(actual["modelo"]))
+            caja.append(_lab(tx.OLLAMA_MODELO, "meta"))
+            caja.append(combo)
+            boton(tx.COMPU_USAR, lambda: guardar(
+                lambda: claves.guardar_ia("ollama", "", modelos[combo.get_selected()], claves.URL_DEFECTO_LOCAL)))
+            return False
+        threading.Thread(target=lambda: GLib.idle_add(mostrar, oido.modelos_ollama()), daemon=True).start()
+
+    def _ir_a_estado(self):
+        """Cierra la ventanita y lleva a donde se instala lo que falta."""
+        dlg = getattr(self, "_dlg_conectar", None)
+        if dlg is not None:
+            dlg.force_close()
+        self._ajustes_ir("sistema")
+
+    def _cuerpo_conectar(self, tipo, al_ok=None, elegida=""):
+        """Los pasos para conectar un servicio: elegir, abrir la página y pegar. Al pegar se prueba sola."""
+        opciones = self._opciones_conectar(tipo)
+        cal = tipo == "cal"
+        caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(16))
+        caja.set_size_request(px(430), -1)
+        varias = len(opciones) > 1
+        st = {"op": "" if varias else next(iter(opciones)), "ocupado": False, "largo": 0, "reloj": 0}
+        en_uso = self._opcion_en_uso(tipo)
+        if en_uso in opciones:
+            st["op"] = en_uso
+        elif elegida in opciones:
+            st["op"] = elegida
+        botones = {}
+        pasos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(16))
+        entry = self._entry_secreto(tx.CON_PEGA_LINK if cal else tx.IA_CAMPO_CLAVE)
+        estado = _lab(tx.CON_CAL_SOLA if cal else tx.CON_SE_PRUEBA, "meta", wrap=True)
+        btn = _boton(tx.CAL_WIZ_CONECTAR, "boton-principal", lambda: conectar())
+        btn.set_visible(False)      # con «Pegar» alcanza; aparece si alguien escribe la clave a mano
+        campo = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+        campo.append(entry)
+        btn_pegar = _boton(tx.CON_PEGAR, "boton-principal", lambda: pegar())
+        campo.append(btn_pegar)
+
+        def decir(msg, mal=False):
+            estado.set_texto(msg)
+            (estado.add_css_class if mal else estado.remove_css_class)("estado-mal")
+
+        def pegar():
+            def leido(portapapeles, res):
+                try:
+                    texto = portapapeles.read_text_finish(res)
+                except Exception:
+                    texto = None
+                recibir(texto)
+            self.get_clipboard().read_text_async(None, leido)
+
+        def recibir(texto):
+            if st["ocupado"]:
+                return
+            if not (texto or "").strip():
+                decir(tx.CON_NADA_LINK if cal else tx.CON_NADA_COPIADO, True)
+                return
+            entry.set_text(texto.strip())
+            conectar()
+
+        def listo_compu(msg):
+            self._olvidar_problema(tipo)
+            decir(msg)
+            self.aviso(msg, check=True)
+            if al_ok is not None:
+                al_ok()
+
+        def pintar(pegar_otra=False):
+            """pegar_otra: mostrar el campo aunque Lexa ya tenga una clave de ese servicio."""
+            for op, b in botones.items():
+                (b.add_css_class if op == st["op"] else b.remove_css_class)("elegida")
+            for w in (campo, estado, btn):
+                if w.get_parent() is not None:
+                    w.get_parent().remove(w)
+            self._vaciar(pasos)
+            if not st["op"]:
+                return
+            if st["op"] == "compu":
+                pasos.append(self._pasos_compu(tipo, 2, decir, listo_compu))
+                pasos.append(estado)
+                return
+            a_mano = "" if cal or pegar_otra or st["op"] == en_uso else self._clave_a_mano(tipo, st["op"])
+            if a_mano:
+                fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+                fila.append(_boton(tx.CON_USAR_ESA, "boton-principal", lambda: recibir(a_mano)))
+                fila.append(_boton(tx.CON_OTRA_CLAVE, "boton-vidrio", lambda: pintar(True)))
+                pasos.append(self._paso_conectar(2, tx.CON_YA_TENES.format(nombre=opciones[st["op"]][0]), fila, estado))
+                return
+            nombre, _dato, intro, lista, url = opciones[st["op"]]
+            n = 2 if varias else 1
+            if not cal:
+                entry.set_placeholder_text(tx.CON_CLAVE_DE.format(nombre=nombre))   # la clave que se pide es la de ese
+            hijos = [_lab(f"• {p}", "meta", wrap=True) for p in lista]
+            if intro:
+                hijos.insert(0, _lab(intro, "meta", wrap=True))
+            abrir = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+            if url:
+                abrir.append(_boton(tx.CON_ABRIR.format(nombre=nombre), "boton-vidrio", lambda: self._abrir_web(url)))
+            pago = claves.URL_SALDO.get(st["op"])
+            if pago:
+                abrir.append(_boton(tx.CON_CARGAR_SALDO, "boton-vidrio", lambda: self._abrir_web(pago)))
+            if abrir.get_first_child() is not None:
+                hijos.append(abrir)
+            pasos.append(self._paso_conectar(
+                n, (tx.CAL_PASO_OTRO if st["op"] == "otro" else tx.CON_PASO_LINK if cal else tx.CON_PASO_CLAVE).format(nombre=nombre), *hijos))
+            pasos.append(self._paso_conectar(
+                n + 1, tx.CON_PASO_PEGAR_LINK if cal else tx.CON_PASO_PEGAR, campo, estado, btn))
+
+        def elegir(op):
+            if st["ocupado"] or op == st["op"]:
+                return
+            st["op"] = op
+            decir("" if op == "compu" else tx.CON_CAL_SOLA if cal else tx.CON_SE_PRUEBA)
+            pintar()
+
+        def probar(op, valor):
+            """(ok, mensaje). Corre en un hilo: usa la red."""
+            nombre = opciones[op][0]
+            if cal:
+                ok, msg, _n = (agenda.probar_otro if op == "otro" else agenda.probar_url)(valor)
+                return ok, msg
+            if tipo == "ia":
+                r = claves.probar_ia(op, valor, "")
+                if r in claves.SIRVEN:
+                    previa = claves.leer_ia()
+                    claves.guardar_ia(op, valor, previa["modelo"] if previa["proveedor"] == op else "", "")
+            else:
+                r = arranque.probar_clave(op, valor) if tipo == "xai" or op == "groq" else oido.probar(op, valor)
+                if r in claves.SIRVEN and tipo == "groq":
+                    oido.usar(op, valor)
+                elif r in claves.SIRVEN:
+                    (claves.guardar_eleven if op == "eleven" else claves.guardar_xai)(valor)
+                    claves.poner_voz_premium(True, motor=op)
+            if r == claves.SIN_SALDO:
+                return True, tx.CON_LISTO_SALDO.format(nombre=nombre)
+            return (True, tx.CON_LISTO.format(nombre=nombre)) if r in claves.SIRVEN else (False, self._msg_clave_mal(r))
+
+        def objecion(valor):
+            """Lo que se ve mal sin preguntarle a nadie: la clave de otro servicio o una copiada a medias."""
+            if cal:
+                return ""
+            if claves.parece_recortada(valor):
+                return tx.CON_RECORTADA
+            de = claves.servicio_de(valor)
+            donde = {"groq": ("Groq", tx.CON_GROQ), "xai": ("xAI", tx.CON_XAI), "eleven": ("ElevenLabs", tx.CON_XAI)}.get(de)
+            if donde is None and de:
+                donde = (tx.IA_PROVEEDORES[claves.PROVEEDORES_IA.index(de)], tx.CON_IA)
+            if donde and de not in opciones:
+                return tx.CON_ES_DE_OTRO.format(nombre=donde[0], bloque=donde[1])
+            if " " in valor or len(valor) < 16:
+                return tx.CON_NO_PARECE
+            return ""
+
+        def conectar():
+            crudo = (entry.get_text() or "").strip()
+            valor = crudo if cal else claves.limpiar_pegado(crudo)
+            if st["ocupado"]:
+                return
+            if st["reloj"]:
+                GLib.source_remove(st["reloj"])
+                st["reloj"] = 0
+            if not valor:
+                decir(tx.CON_PEGA_LINK if cal else tx.CLAVES_FALTA)
+                entry.grab_focus()
+                return
+            # Una frase entera copiada por error: limpiar_pegado le saca los espacios, así que se mira lo crudo.
+            pero = objecion(crudo if len(crudo.split()) > 3 else valor)
+            if pero:
+                decir(pero, True)
+                return
+            op = st["op"]
+            st["ocupado"] = True
+            decir(tx.CLAVES_PROBANDO)
+            btn_pegar.set_sensitive(False)
+            btn.set_sensitive(False)
+            entry.set_sensitive(False)
+
+            def trabajo():
+                try:
+                    ok, msg = probar(op, valor)
+                except Exception as err:
+                    ok, msg = False, error_humano(err)
+
+                def listo():
+                    st["ocupado"] = False
+                    btn.set_sensitive(True)
+                    btn_pegar.set_sensitive(True)
+                    entry.set_sensitive(True)
+                    if ok:
+                        entry.set_text("")
+                        self._olvidar_problema(tipo)
+                    decir(msg, not ok)
+                    self.aviso(msg, check=ok)
+                    if ok and al_ok is not None:
+                        al_ok()
+                    return False
+                GLib.idle_add(listo)
+            threading.Thread(target=trabajo, daemon=True).start()
+
+        def al_escribir(e):
+            texto = (e.get_text() or "").strip()
+            btn.set_visible(bool(texto))
+            pegado = len(texto) - st["largo"] >= 12      # entró de golpe: es un pegado, no alguien tipeando
+            st["largo"] = len(texto)
+            if not cal:
+                d = claves.servicio_de(claves.limpiar_pegado(texto))
+                if d in opciones and d != st["op"]:
+                    st["op"] = d
+                    GLib.idle_add(lambda: pintar(True) and False)
+            if st["reloj"]:
+                GLib.source_remove(st["reloj"])
+                st["reloj"] = 0
+            if pegado:
+                def ya():
+                    st["reloj"] = 0
+                    if e.get_root() is not None or paths.es_test():
+                        conectar()
+                    return False
+                st["reloj"] = GLib.timeout_add(350, ya)
+
+        entry.connect("changed", al_escribir)
+        entry.connect("activate", lambda *_: conectar())
+        if cal:
+            # Copiás el link en el navegador, volvés a Lexa y se conecta sola: sin buscar dónde pegarlo.
+            def al_volver(win, _p):
+                if caja.get_root() is None:
+                    win.disconnect(st["volver"])
+                    return
+                if not win.is_active() or st["ocupado"] or (entry.get_text() or "").strip():
+                    return
+
+                def leido(portapapeles, res):
+                    try:
+                        texto = (portapapeles.read_text_finish(res) or "").strip()
+                    except Exception:
+                        return
+                    if agenda.parece_link_calendario(texto) and texto != st.get("visto"):
+                        st["visto"] = texto        # un link que ya falló no se reintenta cada vez que volvés
+                        recibir(texto)
+                self.get_clipboard().read_text_async(None, leido)
+            st["volver"] = self.connect("notify::is-active", al_volver)
+        if varias:
+            grilla = Gtk.Grid(column_homogeneous=True, column_spacing=px(8), row_spacing=px(8))
+            for i, (op, (nombre, dato, *_r)) in enumerate(opciones.items()):
+                b = _boton("", "boton-vidrio opcion-ia", lambda o=op: elegir(o))
+                col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+                col.set_valign(Gtk.Align.CENTER)
+                tit_op = _lab(nombre, "cuerpo")
+                tit_op.set_halign(Gtk.Align.CENTER)
+                col.append(tit_op)
+                if dato:
+                    col.append(_lab(dato, "meta"))
+                b.set_child(col)
+                b.set_halign(Gtk.Align.FILL)
+                b.set_hexpand(True)
+                try:
+                    b.update_property([Gtk.AccessibleProperty.LABEL], [f"{nombre}. {dato}" if dato else nombre])
+                except Exception:
+                    pass
+                botones[op] = b
+                ancho = 3 if len(opciones) in (3, 5, 6) else 2
+                grilla.attach(b, i % ancho, i // ancho, 1, 1)
+            caja.append(self._paso_conectar(1, tx.CON_PASO_CAL if cal else tx.CON_PASO_VOZ if tipo == "xai" else tx.CON_PASO_OIDO if tipo == "groq" else tx.CON_PASO_IA, grilla))
+        caja.append(pasos)
+        pintar()
+        self._conectar = {"recibir": recibir, "pegar": btn_pegar, "entry": entry, "btn": btn, "estado": estado, "opciones": botones, "st": st}
+        return caja
+
+    def _abrir_conectar(self, tipo, seguir=False):
+        """Ventanita para conectar, cambiar o desconectar un servicio. Con seguir, al terminar pasa sola
+        a lo próximo que falte (así «Empezar gratis» deja todo andando)."""
+        if tipo == "cal" and gcal.logueado():
+            self._ajustes_ir("calendario")        # con cuenta de Google se maneja desde su página
+            return None
+        servicio = next(s for s in self._servicios() if s[0] == tipo)
+        hecho = {"cambio": False}
+        prob = self._problema(tipo)
+        dlg = Adw.AlertDialog(heading=servicio[2], body=self._texto_problema(tipo, prob) if prob else servicio[3])
+
+        def quedo():
+            """Anduvo: se lee «conectado» un momento y se cierra sola."""
+            hecho["cambio"] = True
+            GLib.timeout_add(1400, lambda: dlg.close() and False)
+
+        dlg.set_extra_child(self._cuerpo_conectar(tipo, al_ok=quedo, elegida={"ia": "gemini", "groq": "groq"}.get(tipo, "") if seguir else ""))
+        self._dlg_conectar = dlg
+        en_guia = self._en_guia()
+        if tipo == "cal" and not en_guia:
+            dlg.add_response("mas", tx.CON_CAL_MAS)
+        if self._conexion(tipo) and not (tipo == "xai" and self._opcion_en_uso("xai") == "compu"):   # la voz de la compu está siempre
+            dlg.add_response("quitar", tx.CON_DESCONECTAR)
+            dlg.set_response_appearance("quitar", Adw.ResponseAppearance.DESTRUCTIVE)
+        if prob in ("saldo", "limite"):
+            dlg.add_response("ya", tx.CON_YA_CARGUE if prob == "saldo" else tx.CON_ENTENDIDO)
+        dlg.add_response("cerrar", tx.CON_DESPUES if seguir else tx.BTN_CERRAR)
+        dlg.set_close_response("cerrar")
+
+        def fin(d, res):
+            try:
+                r = d.choose_finish(res)
+            except Exception:
+                r = "cerrar"
+            if r == "ya":
+                self._olvidar_problema(tipo)
+            if hecho["cambio"] or r == "ya":
+                self._refrescar_conexiones(tipo)
+                if tipo == "cal" and self._pagina == "agenda":
+                    self._recargar()        # se conectó desde la Agenda: que aparezcan los eventos
+            if hecho["cambio"] and seguir:
+                faltan = self._faltan_conexiones()
+                if faltan:
+                    GLib.timeout_add(350, lambda: self._abrir_conectar(faltan[0], seguir=True) and False)
+                else:
+                    self.aviso(tx.CON_TODO_LISTO, check=True)
+            elif r == "quitar":
+                self._confirmar_desconectar(tipo, servicio[2])
+            elif r == "mas":
+                self._ajustes_ir("calendario")
+
+        dlg.choose(self, None, fin)
+        return dlg
+
+    def _confirmar_desconectar(self, tipo, nombre):
+        dlg = Adw.AlertDialog(heading=tx.CON_QUITAR_TIT.format(nombre=nombre),
+                              body=tx.CON_QUITAR_CAL if tipo == "cal" else tx.CON_QUITAR_CLAVE)
+        dlg.add_response("cancel", tx.BTN_CANCELAR)
+        dlg.add_response("quitar", tx.CON_DESCONECTAR)
+        dlg.set_response_appearance("quitar", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+        dlg.set_default_response("cancel")
+
+        def fin(d, res):
+            try:
+                if d.choose_finish(res) != "quitar":
+                    return
+            except Exception:
+                return
+            self._desconectar(tipo)
+
+        dlg.choose(self, None, fin)
+
+    def _desconectar(self, tipo):
+        antes = self._conexion(tipo)
+        try:
+            if tipo == "cal":
+                agenda.guardar_url_secreta("")
+            else:
+                {"ia": claves.quitar_ia, "groq": oido.quitar, "xai": claves.quitar_xai}[tipo]()
+        except Exception as err:
+            self.aviso(error_humano(err))
+            return
+        self._olvidar_problema(tipo)
+        ahora = self._conexion(tipo)
+        if tipo != "cal" and ahora and ahora != antes:      # queda otro andando: Groq, o la voz de la compu
+            self.aviso(tx.CON_QUEDA.format(nombre=ahora), check=True)
+        else:                # si sigue el mismo, por ejemplo, la clave viene de una variable del sistema
+            self.aviso(tx.CON_SIGUE if ahora else tx.CON_DESCONECTADO, check=not ahora)
+        self._refrescar_conexiones(tipo)
+
+    def _refrescar_conexiones(self, tipo=None):
+        """Vuelve a armar las páginas que muestran si algo está conectado, sin perder el foco."""
+        if self._en_guia():
+            self._pintar_arranque()
+        if getattr(self, "_ajustes_rearmar", None) is None:     # todavía no se abrió Ajustes
+            return
+        foco = self.get_focus()
+        if foco is not None and foco.is_ancestor(self._ajustes_stack):
+            self.set_focus(None)    # se va a borrar: que GTK no elija otro (caía en el menú y cambiaba de página)
+        for clave in ("claves", "dictado", "lexa_voz", "privacidad", "sistema", "calendario"):
+            self._ajustes_rearmar(clave)
+        btn = getattr(self, "_botones_conexion", {}).get(tipo)
+        if btn is not None and self._pestana.get("ajustes") == "claves":
+            GLib.idle_add(lambda: btn.grab_focus() and False)
+
+    def _fila_presupuesto(self):
+        """Tope mensual de la API (USD) y cuánto se gastó este mes."""
+        pres = presupuesto.leer()
+
+        def guardar(v):
+            try:
+                presupuesto.guardar(f"{v:g}")
+            except Exception as err:
+                self.aviso(str(err) if isinstance(err, ValueError) else error_humano(err))
+                return False
+            self.aviso(tx.PRESU_GUARDADO.format(v=f"{v:g}"), check=True)
+
+        control = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+        control.append(self._segmento_num((5, 10, 20), pres["presupuesto"], lambda v: f"{v:g} USD", guardar))
+        control.append(_boton(tx.PRESU_OTRO, "boton-vidrio", lambda: self._dialogo_tope(pres["presupuesto"])))
+        return self._fila_ajustes(
+            tx.PRESU_API,
+            tx.PRESU_LLEVAS.format(usd=formatear_usd(pres['gastado'], 2)),
+            icono="security-high-symbolic",
+            control=control,
         )
-        aviso_box, aviso_h = self._ctrl_unidad(
-            ajustes.leer("llamada_aviso_horas") or "2", "h", _save_h, ancho=3,
-        )
-        refs["max"] = max_h
-        refs["aviso"] = aviso_h
-        lcard.append(self._fila_ajustes(
-            tx.MAX_HORAS,
-            tx.MAX_HORAS_DET,
-            icono="media-record-symbolic", control=max_box,
+
+    def _dialogo_tope(self, actual):
+        """Un tope que no está entre los de la lista: se escribe el monto."""
+        dlg = Adw.AlertDialog(heading=tx.PRESU_OTRO_TIT, body=tx.PRESU_OTRO_DET)
+        campo = Gtk.Entry()
+        campo.set_input_purpose(Gtk.InputPurpose.NUMBER)
+        campo.set_placeholder_text(tx.PRESU_OTRO_CAMPO)
+        campo.set_text(f"{float(actual):g}")
+        campo.set_size_request(px(220), -1)
+        dlg.set_extra_child(campo)
+        dlg.add_response("cancel", tx.BTN_CANCELAR)
+        dlg.add_response("guardar", tx.BTN_GUARDAR)
+        dlg.set_response_appearance("guardar", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_close_response("cancel")
+        dlg.set_default_response("guardar")
+        campo.set_activates_default(True)
+
+        def fin(d, res):
+            try:
+                if d.choose_finish(res) != "guardar":
+                    return
+            except Exception:
+                return
+            self._guardar_tope(campo.get_text())
+
+        dlg.choose(self, None, fin)
+        self._dlg_tope = {"dlg": dlg, "campo": campo}
+        return dlg
+
+    def _guardar_tope(self, texto):
+        try:
+            v = presupuesto.guardar(texto)
+        except Exception as err:
+            self.aviso(str(err) if isinstance(err, ValueError) else error_humano(err))
+            return False
+        self.aviso(tx.PRESU_GUARDADO.format(v=f"{v:g}"), check=True)
+        self._refrescar_conexiones("ia")     # el monto nuevo aparece como una opción más, ya elegida
+        return True
+
+    def _ajustes_atajos(self):
+        """Todas las teclas a la vista: las que se pueden cambiar son botones; las fijas, texto."""
+        box = self._ajustes_caja()
+        box.append(self._titulo_ajustes(tx.AJUSTES_CAT_ATAJOS, tx.ATAJOS_SUB))
+        self._btn_tecla_lexa = self._boton_keycap(tecla_lexa.etiqueta(), self._cambiar_tecla_lexa)
+        self._btn_tecla_dictar = self._boton_keycap(arranque.teclas_dictado()[0], self._cambiar_tecla_dictar)
+
+        def fija(tecla):
+            return _lab(self._keycap_label(tecla), "meta")
+        fijas = {desc: tecla for tecla, desc in lexa.ATAJOS}
+        self._grupo_ajustes(box, "", (
+            self._fila_ajustes(tx.ATAJO_HABLAR, tx.ATAJO_HABLAR_DET,
+                               icono="audio-input-microphone-symbolic", control=self._btn_tecla_lexa),
+            self._fila_ajustes(tx.ATAJO_DICTAR, tx.ATAJO_DICTAR_DET,
+                               icono="document-edit-symbolic", control=self._btn_tecla_dictar),
+            self._fila_ajustes(tx.MANOS_LIBRES, tx.MANOS_LIBRES_DET2,
+                               icono="input-touchpad-symbolic", control=_lab(fijas[tx.MANOS_LIBRES], "meta")),
+            self._fila_ajustes(tx.BTN_CANCELAR, "", icono="edit-undo-symbolic", control=fija("Esc")),
         ))
-        lcard.append(_sep())
-        lcard.append(self._fila_ajustes(
-            tx.AVISO_PILDORA,
-            tx.AVISO_PILDORA_DET,
-            icono="alarm-symbolic", control=aviso_box,
+        self._grupo_ajustes(box, tx.ATAJOS_GLOBALES, (
+            self._fila_ajustes(tx.AT_MODO_COMANDO, tx.ATAJO_COMANDO_DET,
+                               icono="document-send-symbolic", control=fija(fijas[tx.AT_MODO_COMANDO])),
+            self._fila_ajustes(tx.AT_HISTORIAL, "", icono="document-open-recent-symbolic",
+                               control=fija(fijas[tx.AT_HISTORIAL_CORTO])),
         ))
-        self._entry_llamada_max = max_h
-        self._entry_llamada_aviso = aviso_h
-        box.append(lcard)
-        rcard = _tarjeta()
-        fila_r, _sw_r = self._fila_sw(
-            tx.RESUMIR_AUTO_SW, tx.RESUMIR_AUTO_DET, ajustes.resumir_llamadas_auto(),
-            self._al_resumir_auto, icono="document-edit-symbolic",
-        )
-        rcard.append(fila_r)
-        box.append(rcard)
-        from flow_lexa import detector_llamadas as det
-        acard = _tarjeta()
-        fila_a, _sw_a = self._fila_sw(
-            tx.AVISO_LLAMADA_SW, tx.AVISO_LLAMADA_SW_DET, det.activo(),
-            self._al_aviso_llamada, icono="call-start-symbolic",
-        )
-        acard.append(fila_a)
-        self._aviso_mudas_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        acard.append(self._aviso_mudas_box)
-        self._pintar_apps_mudas()
-        box.append(acard)
+        mapa = atajos.mapa_actual()
+        filas = []
+        for clave, tecla_def, desc in atajos.EDITABLES:
+            btn = self._boton_keycap(mapa.get(clave) or tecla_def, lambda c=clave: self._capturar_atajo_keycap(c))
+            btn._atajo_clave = clave
+            filas.append(self._fila_ajustes(desc, "", icono="input-keyboard-symbolic", control=btn))
+        self._atajos_card = self._grupo_ajustes(box, tx.ATAJOS_TAREAS, filas)
         return box
+
+    def _ajustes_privacidad(self):
+        box = self._ajustes_caja()
+        box.append(self._titulo_ajustes(tx.AJUSTES_CAT_PRIV, tx.PRIV_SUB))
+        # Lo que anda en la compu no sale.
+        ia, oye = ("" if c == tx.CON_COMPU else c for c in (self._conexion("ia"), self._conexion("groq")))
+        xai = claves.voz_natural_conectada()
+
+        def fila(titulo, det, estado, icono):
+            return self._fila_ajustes(titulo, det, icono=icono, control=_lab(estado, "estado-conexion"))
+        filas = [
+            fila(tx.PRIV_VOZ, tx.PRIV_VOZ_DET, tx.PRIV_SALE.format(a=oye) if oye else tx.PRIV_NO_SALE,
+                 "audio-input-microphone-symbolic"),
+            fila(tx.PRIV_TEXTO, tx.PRIV_TEXTO_DET, tx.PRIV_SALE.format(a=ia) if ia else tx.PRIV_NO_SALE,
+                 "document-send-symbolic"),
+            fila(tx.PRIV_PEDIDO, tx.PRIV_PEDIDO_DET, tx.PRIV_SI_PEDIS, "computer-symbolic"),
+        ]
+        if xai:
+            filas.append(fila(tx.CON_XAI, tx.PRIV_XAI_DET,
+                              tx.PRIV_SALE.format(a=xai) if claves.voz_premium_activa() else tx.PRIV_NO_SALE,
+                              "audio-speakers-symbolic"))
+        filas.append(fila(tx.PRIV_VERSION, tx.PRIV_VERSION_DET,
+                          tx.PRIV_SALE.format(a="GitHub") if ajustes.avisar_actualizacion() else tx.PRIV_NO_SALE,
+                          "view-refresh-symbolic"))
+        self._grupo_ajustes(box, "", filas)
+        self._grupo_ajustes(box, tx.PRIV_BORRAR, (
+            self._fila_ajustes(
+                tx.MEMORIA_TIT, tx.PRIV_APRENDE_DET, icono="user-info-symbolic",
+                control=_boton(tx.ABRIR, "boton-vidrio", lambda: self._ajustes_ir("aprende"))),
+            self._fila_ajustes(
+                tx.AJUSTES_CAT_PAPELERA, tx.PAPELERA_SUB.format(n=papelera.dias_retencion()),
+                icono="edit-undo-symbolic",
+                control=_boton(tx.ABRIR, "boton-vidrio", lambda: self._ajustes_ir("papelera"))),
+            self._fila_ajustes(
+                tx.BORRAR_DATOS, tx.BORRAR_DATOS_DET2, icono="user-trash-symbolic",
+                control=_boton(tx.BORRAR_DATOS, "boton-vidrio boton-peligro", self._confirmar_borrar_datos)),
+        ))
+        return box
+
+    def _ajustes_aprende(self):
+        """Todo lo que Lexa aprendió sola, junto y con cómo borrarlo."""
+        box = self._ajustes_caja()
+        box.append(self._titulo_ajustes(tx.AJUSTES_CAT_APRENDE, tx.APRENDE_SUB))
+        self._caja_memoria, self._caja_corrigio, self._caja_palabras = (_tarjeta() for _ in range(3))
+        for caja in (self._caja_memoria, self._caja_corrigio, self._caja_palabras):
+            caja.add_css_class("grupo-ajustes")   # mismo aire arriba y abajo que los demás grupos
+            box.append(caja)
+        self._llenar_memoria()
+        self._llenar_corregido(None)
+        self._cargar_corregido()
+        self._llenar_palabras()
+        self._grupo_ajustes(box, tx.APRENDE_ENSENAR, (self._fila_ajustes(
+            tx.TITULO_PAGINA["diccionario"], tx.DICC_AJ_DET, icono="document-edit-symbolic",
+            control=_boton(tx.ABRIR, "boton-vidrio", lambda: self.mostrar("dictado", pestana="diccionario"))),))
+        return box
+
+    def _llenar_aprendido(self, caja, titulo, detalle, icono, vacio, filas, control=None):
+        """Una tarjeta con lo aprendido. filas: (texto, detalle, botón, acción)."""
+        self._vaciar(caja)
+        caja.append(self._fila_ajustes(titulo, detalle, icono=icono, control=control))
+        if not filas:
+            nada = _lab(vacio, "meta", wrap=True)
+            nada.set_margin_start(px(33))    # empieza donde el título de la fila, no bajo el ícono
+            nada.set_margin_bottom(px(13))
+            caja.append(nada)
+        for texto, det, rotulo, accion in filas:
+            caja.append(_sep())
+            caja.append(self._fila_ajustes(texto, det, control=_boton(rotulo, "boton-vidrio", accion)))
+
+    def _llenar_corregido(self, cambios):
+        """cambios None: todavía se está leyendo."""
+        filas = [(tx.AHORA_ES.format(mala=c.get("mala"), buena=c.get("buena")) if c.get("tipo") == "correccion"
+                  else tx.OLVIDO_FRASE.format(frase=c.get("frase")), c.get("motivo") or "", tx.LEXA_REPASO_DESHACER,
+                  lambda cid=c.get("id"): self._deshacer_corregido(cid)) for c in cambios or ()]
+        self._llenar_aprendido(self._caja_corrigio, tx.APRENDE_CORRIGIO, tx.APRENDE_CORRIGIO_DET, "view-refresh-symbolic",
+                               tx.LEXA_REPASO_VACIO if cambios is not None else tx.APRENDE_LEYENDO, filas)
+
+    def _cargar_corregido(self):
+        caja = self._caja_corrigio
+
+        def fin(cambios):
+            if caja is self._caja_corrigio:       # la página pudo rearmarse mientras leía
+                self._llenar_corregido(cambios)
+            return False
+        threading.Thread(target=lambda: GLib.idle_add(fin, lexa.repaso_cambios(8)), daemon=True).start()
+
+    def _deshacer_corregido(self, cid):
+        def fin(ok):
+            self.aviso(tx.LISTO_DESHICE if ok else tx.NO_PUDE, check=ok)
+            self._cargar_corregido()
+            return False
+        threading.Thread(target=lambda: GLib.idle_add(fin, lexa.repaso_deshacer(cid)), daemon=True).start()
+
+    def _llenar_palabras(self):
+        def borrar(p):
+            try:
+                palabras.borrar(p)
+            except Exception as err:
+                self.aviso(error_humano(err))
+                return
+            self._llenar_palabras()
+        self._llenar_aprendido(
+            self._caja_palabras, tx.APRENDE_PALABRAS, tx.APRENDE_PALABRAS_DET, "document-open-recent-symbolic", tx.APRENDE_PALABRAS_VACIO,
+            [(p, "", tx.MEMORIA_BORRAR, lambda p=p: borrar(p)) for p in palabras.leer()])
+
+    def _ajustes_sistema(self):
+        box = self._ajustes_caja()
+        box.append(self._titulo_ajustes(tx.AJUSTES_CAT_SIST, tx.AVANZADO_SUB))
+        card = self._tarjeta_estado_sistema()
+
+        def revisar():
+            self._llenar_estado_sistema(card)
+            self.aviso(tx.REVISADO, check=True)
+        self._grupo_ajustes(box, "", (self._fila_ajustes(
+            tx.REVISAR_TIT, tx.REVISAR_DET, icono="view-refresh-symbolic",
+            control=_boton(tx.REVISAR, "boton-vidrio", revisar)),))
+        box.append(card)
+        self._grupo_ajustes(box, tx.TECNICAS, (
+            self._fila_ajustes(
+                tx.TEC_IA, tx.TEC_IA_DET, icono="applications-science-symbolic",
+                control=_boton(tx.CONFIGURAR, "boton-vidrio", self._dialogo_ia_tecnica)),
+            self._fila_ajustes(
+                tx.TEC_CAL, tx.TEC_CAL_DET, icono="x-office-calendar-symbolic",
+                control=_boton(tx.CONFIGURAR, "boton-vidrio", lambda: self._ajustes_ir("calendario"))),
+        ))
+        return box
+
+    def _dialogo_ia_tecnica(self):
+        """Modelo, IA local o cualquier servicio compatible: el bloque completo de siempre."""
+        cuerpo = self._bloque_ia()
+        cuerpo.set_size_request(px(430), -1)
+        dlg = Adw.AlertDialog(heading=tx.TEC_IA, body=tx.TEC_IA_DET)
+        dlg.set_extra_child(cuerpo)
+        dlg.add_response("cerrar", tx.BTN_CERRAR)
+        dlg.set_close_response("cerrar")
+
+        def fin(d, res):
+            try:
+                d.choose_finish(res)
+            except Exception:
+                pass
+            self._refrescar_conexiones()
+        dlg.choose(self, None, fin)
+
+    def _ajustes_papelera(self):
+        box = self._ajustes_caja()
+        box.append(self._titulo_ajustes(tx.AJUSTES_CAT_PAPELERA, volver="privacidad"))
+        self._grupo_ajustes(box, "", (self._fila_ajustes(
+            tx.RETENCION, tx.PAPELERA_DIAS_DET, icono="user-trash-symbolic",
+            control=self._segmento_num(
+                (7, 15, 30), papelera.dias_retencion(), lambda v: f"{v:g} {tx.UNIDAD_DIAS}",
+                lambda v: self._guardar_papelera_dias(f"{v:g}"))),))
+        box.append(self._cuerpo_papelera(con_titulo=False))
+        return box
+
+    def _tarjeta_link_calendario(self):
+        """Estado del calendario por link; se conecta con los mismos pasos que en Conexiones."""
+        card = _tarjeta()
+        con = bool(agenda.leer_url_secreta())
+        card.append(self._fila_ajustes(
+            tx.CAL_LINK_TITULO, tx.CLAVES_GCAL_SI if con else tx.CAL_LINK_DET,
+            icono="x-office-calendar-symbolic",
+            control=_boton(tx.CON_CAMBIAR if con else tx.CAL_WIZ_CONECTAR, "boton-vidrio",
+                           lambda: self._abrir_conectar("cal")),
+        ))
+        return card
+
+    def _ir_cargar_clave(self, tipo="ia"):
+        self.mostrar("ajustes", pestana="claves")
+        if tipo == "gcal":
+            self._dialogo_gcal_client()
+            return
+        self._abrir_conectar(tipo if tipo in ("groq", "xai", "cal") else "ia")
 
     def _pintar_apps_mudas(self):
         """Apps con «No preguntar más»: una fila cada una, con el botón para deshacerlo."""
@@ -9791,48 +11998,11 @@ class Ventana(Adw.ApplicationWindow):
         except Exception as err:
             self.aviso(error_humano(err))
 
-    def _ajustes_calendario(self):
-        # Reusa el bloque largo vía legado filtrado: construye con helper interno
-        box = self._ajustes_caja()
-        box.append(_lab(tx.AJUSTES_CAT_CAL, "titulo-pagina"))
-        box.append(self._bloque_ajustes_calendario())
-        return box
-
-    def _ajustes_claves(self):
-        box = self._ajustes_caja()
-        box.append(_lab(tx.AJUSTES_CAT_CLAVES, "titulo-pagina"))
-        box.append(self._tarjeta_claves())
-        box.append(self._tarjeta_presupuesto())
-        return box
-
-    def _tarjeta_presupuesto(self):
-        """Tope mensual de la API (USD) y cuánto se gastó este mes."""
-        pres = presupuesto.leer()
-        card = _tarjeta()
-        refs = {"ultimo": f"{pres['presupuesto']:g}"}
-
-        def guardar(*_a):
-            if refs["e"].get_text().strip() == refs["ultimo"]:
-                return
-            try:
-                v = presupuesto.guardar(refs["e"].get_text())
-            except ValueError as err:
-                self.aviso(str(err))
-                return
-            except Exception as err:
-                self.aviso(error_humano(err))
-                return
-            refs["ultimo"] = f"{v:g}"
-            self.aviso(tx.PRESU_GUARDADO.format(v=f"{v:g}"), check=True)
-
-        ctrl, ent = self._ctrl_unidad(f"{pres['presupuesto']:g}", "USD", guardar, ancho=5)
-        refs["e"] = ent
-        card.append(self._fila_ajustes(
-            tx.PRESU_API,
-            tx.PRESU_LLEVAS.format(usd=formatear_usd(pres['gastado'], 2)),
-            control=ctrl,
-        ))
-        return card
+    def _al_transcripcion_viva(self, sw, *_a):
+        try:
+            ajustes.guardar("transcripcion_viva", "1" if sw.get_active() else "0")
+        except Exception as err:
+            self.aviso(error_humano(err))
 
     def _keycap_label(self, tecla):
         """Dibuja la tecla como keycap (⌘/Ctrl, ↑, ↓, Supr, ?…)."""
@@ -9868,29 +12038,6 @@ class Ventana(Adw.ApplicationWindow):
         b.connect("clicked", lambda *_: al_clic())
         return b
 
-    def _ajustes_atajos(self):
-        box = self._ajustes_caja()
-        box.append(_lab(tx.AJUSTES_CAT_ATAJOS, "titulo-pagina"))
-        tcard = _tarjeta()
-        mapa = atajos.mapa_actual()
-        for i, (clave, tecla_def, desc) in enumerate(atajos.EDITABLES):
-            if i:
-                tcard.append(_sep())
-            actual = mapa.get(clave) or tecla_def
-            btn = self._boton_keycap(
-                actual, lambda c=clave: self._capturar_atajo_keycap(c),
-            )
-            btn._atajo_clave = clave
-            fila = self._fila_ajustes(
-                desc, tx.CLIC_TECLA,
-                icono="input-keyboard-symbolic", control=btn,
-            )
-            fila.add_css_class("fila-atajo")
-            tcard.append(fila)
-        self._atajos_card = tcard
-        box.append(tcard)
-        return box
-
     def _capturar_atajo_keycap(self, accion):
         """Igual que _capturar_atajo pero actualiza el botón keycap."""
         btn_ref = {"btn": None}
@@ -9921,10 +12068,8 @@ class Ventana(Adw.ApplicationWindow):
         box.set_hexpand(True)
         box.set_size_request(0, -1)
         k = lexa.kpis()
-        g = gasto.leer_gasto_mes()
         u = gasto.unificado()
         busq = lexa.leer_busquedas()
-        serie = gasto.serie_dias(14)
         kpis = Gtk.Grid()
         kpis.set_column_homogeneous(True)
         kpis.set_column_spacing(14)
@@ -9938,23 +12083,30 @@ class Ventana(Adw.ApplicationWindow):
             card.set_hexpand(True)
             kpis.attach(card, i % 2, i // 2, 1, 1)
         box.append(kpis)
-        gcard = _tarjeta()
-        gcard.append(_lab(tx.GASTO_CLAUDE, "titulo-seccion"))
+        gcard = self._bloque_lexa(tx.GASTO_TIT, alto=0)
+
         def _usd(n):
-            n = float(n or 0)
-            return formatear_usd(n, 2 if abs(n) < 0.00005 else 4)
-        gcard.append(_lab(tx.CLAUDE_HOY.format(usd=_usd(g["usd"]), n=g.get("llamadas") or 0), "cuerpo", wrap=True))
-        frac_m = (g["usd_mes"] / g["tope_mes"]) if g.get("tope_mes") else 0
-        gcard.append(self._barra_frac(frac_m, alerta=frac_m >= gasto.AVISO_FRAC))
-        gcard.append(_lab(tx.GASTO_MES_PRESU.format(mes=_usd(g["usd_mes"]), tope=formatear_usd(g["tope_mes"], 0)), "cuerpo", wrap=True))
-        mes_u = u.get("mes_p") or {}
-        groq_mes = float(mes_u.get("groq") or 0)
-        gcard.append(_sep())
-        gcard.append(_lab(tx.GASTOS_GROQ, "etiqueta"))
-        gcard.append(_lab(tx.USD_ESTE_MES.format(usd=formatear_usd(groq_mes, 2)), "cuerpo", wrap=True))
+            return tx.GASTO_MENOS if 0 < n < 0.005 else formatear_usd(n, 2) + " USD"
+        mes_u, hoy_u = u["mes_p"], u["hoy"]
+        gcard.append(_lab(tx.GASTO_DE_TOPE.format(usd=_usd(mes_u["total"]), tope=formatear_usd(u["presupuesto"], 0)), "cuerpo", wrap=True))
+        gcard.append(self._barra_frac(min(1.0, u["fraccion"]), alerta=u["fraccion"] >= gasto.AVISO_FRAC))
+        gcard.append(_lab(tx.GASTO_RITMO.format(hoy=_usd(hoy_u["total"]), proy=_usd(u["proyeccion"])), "meta", wrap=True))
         for a in u.get("avisos") or []:
             gcard.append(_lab(a, "alerta", wrap=True))
-        graf_g = grafico_barras(Gtk, serie.get("serie") or [], formato="usd")
+        filas = [(nom, usd, tx.GASTO_IA_DET) for nom, usd in mes_u["modelos"]]
+        if mes_u["groq"]:
+            filas.append((tx.GASTO_GROQ, mes_u["groq"], tx.GASTO_GROQ_DET))
+        if u["xai_desde"]:
+            filas.append((tx.GASTO_XAI, mes_u["xai"], tx.GASTO_XAI_DET.format(dia=tx.fecha_corta(u["xai_desde"]))))
+        if u["eleven_desde"]:
+            filas.append((tx.GASTO_ELEVEN, mes_u["eleven"], tx.GASTO_XAI_DET.format(dia=tx.fecha_corta(u["eleven_desde"]))))
+        for m, nom in (("oido_openai", tx.GASTO_OIDO_OPENAI), ("oido_eleven", tx.GASTO_OIDO_ELEVEN)):
+            if u[m + "_desde"]:
+                filas.append((nom, mes_u[m], tx.GASTO_OIDO_DET.format(dia=tx.fecha_corta(u[m + "_desde"]))))
+        for nom, usd, det in filas:
+            gcard.append(_sep())
+            gcard.append(self._fila_ajustes(nom, det, control=_lab(_usd(usd), "cuerpo")))
+        graf_g = grafico_barras(Gtk, u["serie"], formato="usd")
         self._graf_gasto = graf_g
         gcard.append(graf_g)
         box.append(gcard)
@@ -9976,45 +12128,16 @@ class Ventana(Adw.ApplicationWindow):
         col_g.append(_lab(tx.USD_HORA_TOPE_VAL.format(hora=hora, tope=tope), "fila-ajustes-sub"))
         fila_g.append(col_g)
         groq_c.append(fila_g)
-        groq_c.append(_lab(tx.GASTOS_ESTIM, "meta", wrap=True))
+        groq_c.append(_lab(tx.GROQ_GRATIS, "meta", wrap=True))
         box.append(groq_c)
         return box
 
-    def _ajustes_privacidad(self):
-        box = self._ajustes_caja()
-        box.append(_lab(tx.AJUSTES_CAT_PRIV, "titulo-pagina"))
-        priv = _tarjeta()
-        priv.append(_lab(tx.PRIVACIDAD, "cuerpo", wrap=True))
-        box.append(priv)
-        self._caja_memoria = _tarjeta()
-        self._llenar_memoria()
-        box.append(self._caja_memoria)
-        borrar = _tarjeta()
-        borrar.append(self._fila_ajustes(
-            tx.BORRAR_DATOS, tx.BORRAR_DATOS_DET2,
-            icono="user-trash-symbolic",
-            control=_boton(tx.BORRAR_DATOS, "boton-vidrio boton-peligro", self._confirmar_borrar_datos),
-        ))
-        box.append(borrar)
-        return box
-
     def _llenar_memoria(self):
-        caja = self._caja_memoria
-        while (hijo := caja.get_first_child()) is not None:
-            caja.remove(hijo)
         datos = memoria.leer()
-        control = None
-        if datos:
-            control = _boton(tx.MEMORIA_BORRAR_TODO, "boton-vidrio boton-peligro", lambda *_: self._borrar_memoria())
-        caja.append(self._fila_ajustes(tx.MEMORIA_TIT, tx.MEMORIA_DET, icono="user-info-symbolic", control=control))
-        if not datos:
-            caja.append(_lab(tx.MEMORIA_VACIA, "meta", wrap=True))
-        for d in datos:
-            caja.append(_sep())
-            texto = d["texto"]
-            caja.append(self._fila_ajustes(
-                texto, d.get("fecha", ""),
-                control=_boton(tx.MEMORIA_BORRAR, "boton-vidrio", lambda *_, t=texto: self._borrar_memoria(t))))
+        control = _boton(tx.MEMORIA_BORRAR_TODO, "boton-vidrio boton-peligro", lambda *_: self._borrar_memoria()) if datos else None
+        self._llenar_aprendido(
+            self._caja_memoria, tx.MEMORIA_TIT, tx.MEMORIA_DET, "user-info-symbolic", tx.MEMORIA_VACIA,
+            [(d["texto"], d.get("fecha", ""), tx.MEMORIA_BORRAR, lambda t=d["texto"]: self._borrar_memoria(t)) for d in datos], control)
 
     def _borrar_memoria(self, texto=None):
         memoria.borrar(texto)
@@ -10022,18 +12145,33 @@ class Ventana(Adw.ApplicationWindow):
 
     def _confirmar_borrar_datos(self):
         def cuerpo(claves):
-            lista = "\n".join(borrar_datos.rutas(claves=claves)) or "-"
+            """En palabras comunes: qué se va. Las rutas quedan aparte, en «Ver archivos»."""
             n2, t2 = borrar_datos.resumen(claves=claves)
             k2 = t2 / 1024.0
             tam2 = f"{k2 / 1024.0:.1f} MB" if k2 >= 1024 else f"{k2:.0f} KB"
+            que = tx.BORRAR_QUE + (" " + tx.BORRAR_QUE_CLAVES if claves else "")
             return (tx.BORRAR_DATOS_CUERPO.format(n=n2, tam=tam2) + "\n\n"
-                    + tx.BORRAR_DATOS_LISTA.format(rutas=lista))
+                    + tx.BORRAR_DATOS_LISTA.format(rutas=que))
 
         dlg = Adw.AlertDialog(heading=tx.BORRAR_DATOS_TIT, body=cuerpo(False))
         chk = Gtk.CheckButton(label=tx.BORRAR_DATOS_CLAVES)   # por defecto NO: claves y ajustes se conservan
         chk.set_tooltip_text(tx.BORRAR_DATOS_CLAVES_DET)
-        chk.connect("toggled", lambda c: dlg.set_body(cuerpo(c.get_active())))
-        dlg.set_extra_child(chk)
+        archivos = _lab("\n".join(borrar_datos.rutas(claves=False)) or "-", "meta", wrap=True)
+        ver = Gtk.Expander(label=tx.BORRAR_VER_ARCHIVOS)
+        ver.add_css_class("mas-opciones")
+        ver.set_child(archivos)
+
+        def al_marcar(c):
+            dlg.set_body(cuerpo(c.get_active()))
+            archivos.set_texto("\n".join(borrar_datos.rutas(claves=c.get_active())) or "-")
+
+        chk.connect("toggled", al_marcar)
+        extra = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(10))
+        extra.set_size_request(px(430), -1)
+        extra.append(chk)
+        extra.append(ver)
+        dlg.set_extra_child(extra)
+        self._dlg_borrar = {"dlg": dlg, "chk": chk, "ver": ver, "archivos": archivos}
         dlg.add_response("cancel", tx.BTN_CANCELAR)
         dlg.add_response("borrar", tx.BORRAR_DATOS)
         dlg.set_response_appearance("borrar", Adw.ResponseAppearance.DESTRUCTIVE)
@@ -10055,80 +12193,6 @@ class Ventana(Adw.ApplicationWindow):
 
         dlg.choose(self, None, done)
 
-    def _ajustes_sistema(self):
-        box = self._ajustes_caja()
-        box.append(_lab(tx.AJUSTES_CAT_SIST, "titulo-pagina"))
-        box.append(self._tarjeta_estado_sistema())
-        return box
-
-    def _ajustes_papelera(self):
-        box = self._ajustes_caja()
-        box.append(_lab(tx.AJUSTES_CAT_PAPELERA, "titulo-pagina"))
-        pcard = _tarjeta()
-        dias_box, dias = self._ctrl_unidad(
-            str(papelera.dias_retencion()), tx.UNIDAD_DIAS,
-            lambda e: self._guardar_papelera_dias(e.get_text()),
-            ancho=3,
-        )
-        pcard.append(self._fila_ajustes(
-            tx.RETENCION,
-            tx.PAPELERA_DIAS_DET,
-            icono="user-trash-symbolic", control=dias_box,
-        ))
-        box.append(pcard)
-        box.append(self._cuerpo_papelera(con_titulo=False))
-        return box
-
-    def _tarjeta_link_calendario(self):
-        """Opción principal: link secreto iCal (Google, Outlook, iCloud). Solo lectura, sin Google Cloud."""
-        card = _tarjeta()
-        url_e = Gtk.Entry()
-        url_e.add_css_class("campo")
-        url_e.set_placeholder_text(tx.CAL_LINK_EJEMPLO)
-        url_e.set_visibility(False)
-        url_e.set_input_purpose(Gtk.InputPurpose.PASSWORD)
-        try:
-            url_e.set_text(agenda.leer_url_secreta())
-        except Exception:
-            pass
-        url_e.set_hexpand(True)
-        url_e.set_size_request(-1, px(34))
-        vis = {"on": False}
-
-        def toggle_url():
-            vis["on"] = not vis["on"]
-            url_e.set_visibility(vis["on"])
-            btn_v.set_label(tx.OCULTAR if vis["on"] else tx.MOSTRAR)
-
-        btn_v = _boton(tx.MOSTRAR, "boton-vidrio", toggle_url)
-        fila_u = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        fila_u.set_hexpand(True)
-        fila_u.append(url_e)
-        fila_u.append(btn_v)
-        url_e.connect("activate", lambda *_: self._guardar_ics_url(url_e.get_text()))
-        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        col.set_hexpand(True)
-        col.append(fila_u)
-        btn_g = _boton(tx.CAL_LINK_CONECTAR, "boton-principal",
-                       lambda: self._guardar_ics_url(url_e.get_text()))
-        fila_u.append(btn_g)
-        # Título arriba y el campo debajo, a todo el ancho: al lado, con la ventana chica,
-        # el texto quedaba en una columna angosta y se cortaba.
-        card.append(self._fila_ajustes(
-            tx.CAL_LINK_TITULO, tx.CAL_LINK_DET,
-            icono="x-office-calendar-symbolic",
-        ))
-        col.set_margin_start(px(2))
-        col.set_margin_end(px(2))
-        col.set_margin_bottom(px(8))
-        card.append(col)
-        ayuda = _lab(tx.CAL_LINK_AYUDA, "meta", wrap=True)
-        ayuda.set_margin_start(px(2))
-        ayuda.set_margin_end(px(2))
-        ayuda.set_margin_bottom(px(12))
-        card.append(ayuda)
-        return card
-
     def _bloque_ajustes_calendario(self):
         """Calendario Google + .ics + tareas→cal (filas macOS)."""
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SEPARACION_PAGINA)
@@ -10146,7 +12210,8 @@ class Ventana(Adw.ApplicationWindow):
 
         gcal_c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         estado = gcal.frase_estado()
-        conectado = bool(agenda.conectado() or gcal.logueado())
+        # «Salir» solo si entró con su cuenta de Google: con el calendario por link no hay sesión que cerrar.
+        conectado = bool(gcal.logueado())
         btn_salir = _boton(tx.SALIR, "boton-vidrio", self._al_gcal_logout)
         btn_entrar = _boton(tx.ENTRAR, "boton-principal", self._al_gcal_login)
         ctrl_cta = btn_salir if conectado else btn_entrar
@@ -10228,18 +12293,21 @@ class Ventana(Adw.ApplicationWindow):
             fila_rs.append(sw_rs)
         except Exception:
             fila_rs.append(btn_hora)
-        gcal_c.append(_sep())
-        gcal_c.append(fila_rs)
+        # A la vista, en su propia tarjeta: no depende de entrar con Google y antes estaba escondido adentro.
+        rcard = _tarjeta()
+        rcard.add_css_class("grupo-ajustes")
+        rcard.append(fila_rs)
         self._sw_gcal_resumen = sw_rs
-        gcal_c.append(_sep())
+        rcard.append(_sep())
         fila_vz, sw_vz = self._fila_sw(
             tx.LEER_EL_RESUMEN,
             tx.LEER_EL_RESUMEN_DET,
             ajustes.gcal_resumen_voz(), self._al_gcal_resumen_voz,
             icono="audio-speakers-symbolic",
         )
-        gcal_c.append(fila_vz)
+        rcard.append(fila_vz)
         self._sw_gcal_voz = sw_vz
+        box.append(rcard)
 
         # Avanzado: credenciales + .ics local + URL secreta
         try:
@@ -10271,7 +12339,7 @@ class Ventana(Adw.ApplicationWindow):
         adv_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         adv_box.add_css_class("cuerpo-avanzado")
         adv_box.append(self._fila_ajustes(
-            "Client ID", tx.SOLO_TU_MAQUINA,
+            tx.CAL_ID_CORTO, tx.SOLO_TU_MAQUINA,
             icono="dialog-password-symbolic", control=cid_e,
         ))
         adv_box.append(_sep())
@@ -10283,8 +12351,11 @@ class Ventana(Adw.ApplicationWindow):
             tx.GUARDAR_CREDENCIALES, "boton-vidrio",
             lambda: self._guardar_gcal_client(cid_e.get_text(), sec_e.get_text()),
         )
-        btn_cred.set_halign(Gtk.Align.END)
-        adv_box.append(btn_cred)
+        fila_cred = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        fila_cred.set_halign(Gtk.Align.END)
+        fila_cred.append(self._ayuda_gcal())
+        fila_cred.append(btn_cred)
+        adv_box.append(fila_cred)
         if conectado:
             btn_re = _boton(tx.ENTRAR_DE_NUEVO, "boton-ghost", self._al_gcal_login)
             btn_re.set_halign(Gtk.Align.END)
@@ -10334,27 +12405,121 @@ class Ventana(Adw.ApplicationWindow):
 
     def _arreglar_en_hilo(self, card, arreglo_id=None, filas=None):
         """Corre un arreglo (o todos) fuera del hilo de GTK y refresca la tarjeta al volver."""
+        self._correr_arreglo(arreglo_id, lambda: self._llenar_estado_sistema(card), filas)
+
+    def _correr_arreglo(self, arreglo_id, al_fin, filas=None):
+        """Arregla en un hilo. Si hace falta instalar algo (contraseña), lo explica y ofrece hacerlo."""
         self.aviso(tx.ARREGLANDO)
 
         def trabajo():
+            falta = None
             try:
                 if arreglo_id:
                     ok, msg = arreglar.ejecutar(arreglo_id)
+                    if not ok:
+                        falta = instalar.pendiente(arreglo_id)
                 else:
-                    n_ok, n_mal, msg = arreglar.ejecutar_todo(filas or [])
+                    _n_ok, n_mal, msg = arreglar.ejecutar_todo(filas or [])
                     ok = n_mal == 0
             except Exception:
                 ok, msg = False, tx.ARR_ERROR.format(err="")
-            GLib.idle_add(fin, ok, msg)
+            GLib.idle_add(fin, ok, msg, falta)
 
-        def fin(ok, msg):
-            self.aviso(msg, check=ok)
-            self._llenar_estado_sistema(card)
+        def fin(ok, msg, falta):
+            if falta:
+                # Sin repintar: borraría el botón con el foco y, al cerrar el diálogo, el foco caía en el menú
+                # y Lexa saltaba a Inicio.
+                self._dialogo_instalar(falta, al_fin)
+            else:
+                self.aviso(msg, check=ok)
+                al_fin()
             return False
 
         threading.Thread(target=trabajo, daemon=True).start()
 
+    def _dialogo_instalar(self, falta, al_fin):
+        """Explica qué falta y, si la persona acepta, abre la ventana que lo instala (o la página)."""
+        cmd, url = falta.get("comando"), falta.get("url")
+        dlg = Adw.AlertDialog(heading=falta["titulo"], body=falta["detalle"])
+        if cmd:
+            exp = Gtk.Expander()
+            exp.add_css_class("mas-opciones")
+            exp.set_label_widget(_lab(tx.INST_QUE_HACE, "cuerpo"))
+            lab = _lab(cmd, "meta", wrap=True)
+            exp.set_child(lab)
+            dlg.set_extra_child(exp)
+        dlg.add_response("cancel", tx.INST_AHORA_NO)
+        dlg.add_response("ok", falta.get("boton") or (tx.INST_BOTON if cmd else tx.CLAVE_ABRIR_PAGINA))
+        dlg.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_close_response("cancel")
+
+        def done(d, res):
+            try:
+                if d.choose_finish(res) != "ok":
+                    return
+            except Exception:
+                return
+            if cmd:
+                self._instalar_en_ventana(falta, al_fin)
+            else:
+                self._abrir_web(url)
+
+        dlg.choose(self, None, done)
+        return dlg
+
+    def _instalar_en_ventana(self, falta, al_fin):
+        cmd = falta["comando"]
+        try:
+            abierta = instalar.abrir(cmd, ventanas=True) if falta.get("ventanas") else instalar.abrir(cmd)
+        except OSError:
+            abierta = None
+        if abierta is None:
+            try:
+                clipboard.copiar(cmd)
+            except Exception:
+                pass
+            self.aviso(tx.INST_SIN_VENTANA)
+            return
+        self.aviso(tx.INST_SEGUI)
+
+        def esperar():
+            ok = instalar.esperar(abierta)
+            if ok is None:      # cerraron la ventana antes de terminar
+                return
+
+            def listo():
+                if ok and falta.get("sigue"):
+                    self._correr_arreglo(falta["id"], al_fin)   # termina lo que falte: encender, permisos
+                else:
+                    self.aviso(tx.INST_REENTRAR if ok else tx.INST_NO_TERMINO, check=ok)
+                    al_fin()
+                return False
+            GLib.idle_add(listo)
+
+        threading.Thread(target=esperar, daemon=True).start()
+
+    def _dialogo_atajo_manual(self):
+        """Escritorio que Lexa no conoce: los pasos para poner la tecla a mano, con el texto para copiar."""
+        dlg = Adw.AlertDialog(heading=tx.ATAJO_MANUAL_TIT, body=tx.ATAJO_MANUAL_PASOS)
+        dlg.add_response("cancel", tx.BTN_CANCELAR)
+        dlg.add_response("ok", tx.ATAJO_MANUAL_COPIAR)
+        dlg.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_close_response("cancel")
+
+        def done(d, res):
+            try:
+                if d.choose_finish(res) == "ok":
+                    clipboard.copiar("voz --f12")
+                    self.aviso(tx.ATAJO_MANUAL_COPIADO, check=True)
+            except Exception as err:
+                self.aviso(error_humano(err))
+
+        dlg.choose(self, None, done)
+
     def _llenar_estado_sistema(self, card):
+        foco = self.get_focus()
+        if foco is not None and foco.is_ancestor(card):
+            self.set_focus(None)    # se va a borrar: que GTK no elija otro (caía en el menú y cambiaba de página)
         h = card.get_first_child()
         while h is not None:
             sig = h.get_next_sibling()
@@ -10395,7 +12560,7 @@ class Ventana(Adw.ApplicationWindow):
             fila.append(punto)
             fila.append(col)
             if est in (estado_sistema.AVISO, estado_sistema.MAL):
-                if f.get("auto") and f.get("arreglo"):
+                if f.get("arreglo"):
                     fila.append(_boton(
                         tx.ARREGLAR, "boton-vidrio",
                         lambda c=card, a=f["arreglo"]: self._arreglar_en_hilo(c, arreglo_id=a),
@@ -10406,11 +12571,12 @@ class Ventana(Adw.ApplicationWindow):
                         f.get("accion_label") or tx.CARGAR_CLAVE, "boton-vidrio",
                         lambda t=tipo: self._ir_cargar_clave(t),
                     ))
-                elif f.get("comando"):
-                    cmd = f.get("comando")
+                elif f.get("id") == "atajos":
+                    fila.append(_boton(tx.COMO_ARREGLAR, "boton-vidrio", self._dialogo_atajo_manual))
+                elif f.get("id") == "gcal":
                     fila.append(_boton(
-                        tx.COMO_ARREGLAR, "boton-vidrio",
-                        lambda c=cmd: self._copiar_comando_arreglo(c),
+                        tx.CAL_WIZ_CONECTAR, "boton-vidrio",
+                        lambda: self._abrir_conectar("cal"),
                     ))
             card.append(fila)
 
@@ -10490,6 +12656,8 @@ class Ventana(Adw.ApplicationWindow):
         def al_proveedor(*_a):
             u = claves.URL_CLAVE_IA.get(prov())
             link.set_visible(bool(u))
+            for pid, a in ayudas.items():
+                a.set_visible(pid == prov())
             if u:
                 link.set_uri(u)
                 link.set_label(tx.IA_CONSEGUIR_CLAVE.format(nombre=nombre(prov())))
@@ -10514,8 +12682,11 @@ class Ventana(Adw.ApplicationWindow):
                     v = c["key"]
             return v
 
-        def probar():
+        def conectar(*_a):
+            """Prueba y, si anda, guarda. Un servicio propio («compatible») se guarda igual:
+            algunos no tienen la lista de modelos con la que se prueba."""
             p, k, u = prov(), clave_efectiva(), (url.get_text() or "").strip()
+            m = modelo.get_text()
             if not p:
                 set_lab(tx.IA_ELEGI_PROVEEDOR)
                 self.aviso(tx.IA_ELEGI_PROVEEDOR)
@@ -10525,38 +12696,45 @@ class Ventana(Adw.ApplicationWindow):
                 self.aviso(tx.CLAVES_FALTA)
                 return
             set_lab(tx.CLAVES_PROBANDO)
+            btn.set_sensitive(False)
 
             def work():
+                err = info = None
                 try:
                     r = claves.probar_ia(p, k, u)
-                except Exception:
-                    r = claves.SIN_RED
-                msg = claves.mensaje_prueba(r)
-                GLib.idle_add(lambda: (set_lab(msg), self.aviso(msg, check=(r == claves.OK))) or False)
+                    if r == claves.OK or p == "compatible":
+                        info = claves.guardar_ia(p, k, m, u)
+                except ValueError as e:
+                    r, err = claves.INVALIDA, str(e)
+                except Exception as e:
+                    r, err = claves.SIN_RED, error_humano(e)
+
+                def listo():
+                    btn.set_sensitive(True)
+                    if info is None:
+                        msg = err or (tx.IA_LOCAL_CERRADA if p == "ollama" else self._msg_clave_mal(r))
+                        set_lab(msg)
+                        self.aviso(msg)
+                        return False
+                    clave.set_text("")
+                    masc = info.get("mascara") or ""
+                    msg = (tx.IA_CONFIGURADO.format(nombre=nombre(p), mascara=masc) if masc
+                           else tx.IA_CONFIGURADO_SIN.format(nombre=nombre(p)))
+                    if r != claves.OK:
+                        msg = tx.IA_GUARDADO_SIN_PROBAR
+                    set_lab(msg)
+                    self.aviso(msg, check=(r == claves.OK))
+                    arr = getattr(self, "_arr", None)
+                    if isinstance(arr, dict):
+                        arr["ok"]["ia"] = True
+                    return False
+                GLib.idle_add(listo)
 
             threading.Thread(target=work, daemon=True).start()
 
-        def guardar():
-            p = prov()
-            try:
-                info = claves.guardar_ia(
-                    p, clave.get_text(), modelo.get_text(), url.get_text())
-            except ValueError as err:
-                set_lab(str(err))
-                self.aviso(str(err))
-                return
-            except Exception as err:
-                self.aviso(error_humano(err))
-                return
-            clave.set_text("")
-            m = info.get("mascara") or ""
-            msg = (tx.IA_CONFIGURADO.format(nombre=nombre(p), mascara=m) if m
-                   else tx.IA_CONFIGURADO_SIN.format(nombre=nombre(p)))
-            set_lab(msg)
-            self.aviso(msg, check=True)
-            arr = getattr(self, "_arr", None)
-            if isinstance(arr, dict):
-                arr["ok"]["ia"] = True
+        btn = _boton(tx.CAL_WIZ_CONECTAR, "boton-principal", conectar)
+        clave.connect("activate", conectar)
+        ayudas = {pid: self._ayuda_clave(pid) for pid in claves.URL_CLAVE_IA}
 
         # estado inicial: lo ya guardado (incluye la vieja LEXA_ANTHROPIC_KEY → Claude); sin nada guardado queda «Elegí un proveedor…»
         c = claves.leer_ia()
@@ -10573,126 +12751,39 @@ class Ventana(Adw.ApplicationWindow):
 
         caja.append(_lab(tx.IA_SUGERENCIA, "meta", wrap=True))
         caja.append(drop)
-        caja.append(link)
+        fila_l = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        fila_l.append(link)
+        for a in ayudas.values():
+            fila_l.append(a)
+        caja.append(fila_l)
         caja.append(clave)
         caja.append(fila_url)
         caja.append(avanzado)
-        fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        fila.append(_boton(tx.CLAVES_PROBAR, "boton-vidrio", probar))
-        fila.append(_boton(tx.CLAVES_GUARDAR, "boton-principal", guardar))
-        caja.append(fila)
+        caja.append(btn)
         caja.append(lab)
         caja.append(_lab(tx.CLAVES_ANTHROPIC_DESBLOQUEA, "meta", wrap=True))
         caja.append(_lab(tx.IA_SIN_CLAVE, "meta", wrap=True))
         self._entry_clave_ia = clave
         return caja
 
-    def _tarjeta_claves(self):
-        card = _tarjeta()
-        card.add_css_class("tarjeta-claves")
-        ayuda = _lab(tx.CLAVES_AYUDA, "meta", wrap=True)
-        card.append(ayuda)
-
-        def _estado_cifrado():   # en hilo: el primer sondeo del llavero puede tardar
-            try:
-                modo = claves.estado_cifrado()
-            except Exception:
-                return
-            txt = {"cifrado": tx.CLAVES_CIFRADAS, "sin_llavero": tx.CLAVES_SIN_LLAVERO}.get(modo)
-            if txt:
-                GLib.idle_add(lambda: (ayuda.set_texto(txt), False)[1])
-        threading.Thread(target=_estado_cifrado, daemon=True).start()
-        card.append(self._bloque_ia())
-
-        card.append(_sep())
-        # Groq (transcripción)
-        card.append(_lab(tx.CLAVES_GROQ, "cuerpo"))
-        groq = self._entry_secreto(tx.CLAVES_CAMPO_GROQ)
-        try:
-            ya_groq = claves.tiene_groq()
-        except Exception:
-            ya_groq = False
-        lab_q = _lab(tx.CLAVES_GCAL_SI if ya_groq else "", "meta", wrap=True)
-        fila_q = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        fila_q.append(_boton(
-            tx.CLAVES_PROBAR, "boton-vidrio",
-            lambda: self._probar_clave("groq", groq, lab_q),
-        ))
-        fila_q.append(_boton(
-            tx.CLAVES_GUARDAR, "boton-principal",
-            lambda: self._guardar_clave("groq", groq, lab_q),
-        ))
-        link_q = Gtk.LinkButton.new_with_label(arranque.URL_CLAVE_GROQ, tx.CLAVES_CONSEGUIR)
-        link_q.set_halign(Gtk.Align.START)
-        fila_q.append(link_q)
-        card.append(groq)
-        card.append(fila_q)
-        card.append(lab_q)
-        card.append(_lab(tx.CLAVES_GROQ_DESBLOQUEA, "meta", wrap=True))
-        self._entry_clave_groq = groq
-        self._lab_clave_groq = lab_q
-
-        card.append(_sep())
-        # Voz premium (xAI «Eve»): opcional; por defecto habla la voz local (Piper).
-        card.append(_lab(tx.CLAVES_XAI, "cuerpo"))
-        xai = self._entry_secreto(tx.CLAVES_CAMPO_XAI)
-        try:
-            ya_xai = claves.tiene_xai()
-        except Exception:
-            ya_xai = False
-        lab_x = _lab(tx.CLAVES_GCAL_SI if ya_xai else "", "meta", wrap=True)
-        fila_x = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        fila_x.append(_boton(
-            tx.CLAVES_PROBAR, "boton-vidrio",
-            lambda: self._probar_clave("xai", xai, lab_x),
-        ))
-        fila_x.append(_boton(
-            tx.CLAVES_GUARDAR, "boton-principal",
-            lambda: self._guardar_clave("xai", xai, lab_x),
-        ))
-        card.append(xai)
-        card.append(fila_x)
-        card.append(lab_x)
-
-        def al_voz(sw, _p=None):
-            try:
-                if sw.get_active() and not claves.tiene_xai():
-                    sw.set_active(False)
-                    self.aviso(tx.CLAVES_FALTA)
-                    return
-                claves.poner_voz_premium(sw.get_active())
-            except Exception as err:
-                self.aviso(error_humano(err))
-
-        try:
-            activa = claves.voz_premium_activa() and ya_xai
-        except Exception:
-            activa = False
-        fila_sw, _sw = self._fila_sw(tx.CLAVES_XAI_SWITCH, tx.CLAVES_XAI_DESBLOQUEA, activa, al_voz)
-        card.append(fila_sw)
-        self._entry_clave_xai = xai
-        self._lab_clave_xai = lab_x
-
-        # Google Calendar no usa clave: se conecta con la cuenta en Ajustes › Calendario.
-        return card
-
     def _dialogo_gcal_client(self):
-        """Client ID y Secret de Google en un diálogo con pasos cortos."""
+        """Crear y mover eventos necesita una cuenta de Google propia: los pasos, uno por uno, con su link."""
         try:
             cl = gcal.leer_client() or {}
         except Exception:
             cl = {}
-        dlg = Adw.AlertDialog(
-            heading=tx.CLAVES_GCAL,
-            body="\n".join(tx.CLAVES_GCAL_PASOS),
-        )
-        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        dlg = Adw.AlertDialog(heading=tx.CAL_VACIO_EDITAR, body=tx.CAL_WIZ_EDITAR_INTRO)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(14))
+        col.set_size_request(px(430), -1)
+        pasos = ((tx.CAL_WIZ_E1, tx.CAL_URL_PROYECTO), (tx.CAL_WIZ_E2, tx.CAL_URL_API), (tx.CAL_WIZ_E3, tx.CAL_URL_APP),
+                 (tx.CAL_WIZ_E3B, tx.CAL_URL_PUBLICAR), (tx.CAL_WIZ_E4, tx.CAL_URL_CLIENTE))
+        for n, (texto, url) in enumerate(pasos, 1):
+            col.append(self._paso_conectar(n, texto, _boton(
+                tx.CAL_ABRIR, "boton-vidrio", lambda u=url: self._abrir_web(u))))
         cid = self._entry_secreto(tx.CAL_WIZ_ID, cl.get("client_id") or "")
         cid.set_visibility(True)
         sec = self._entry_secreto(tx.CAL_WIZ_SECRETO, cl.get("client_secret") or "")
-        col.append(cid)
-        col.append(sec)
-        col.append(_boton(tx.CAL_WIZ_ABRIR_CLOUD, "boton-vidrio", self._al_abrir_cloud))
+        col.append(self._paso_conectar(len(pasos) + 1, tx.CAL_WIZ_E5, cid, sec))
         dlg.set_extra_child(col)
         dlg.add_response("cancel", tx.BTN_CANCELAR)
         dlg.add_response("conectar", tx.CAL_WIZ_CONECTAR)
@@ -10700,138 +12791,34 @@ class Ventana(Adw.ApplicationWindow):
         dlg.set_close_response("cancel")
         dlg.set_default_response("conectar")
 
+        def completo(*_a):       # sin los dos datos no hay nada para conectar: no se cierra perdiendo lo escrito
+            dlg.set_response_enabled("conectar", bool(cid.get_text().strip() and sec.get_text().strip()))
+        cid.connect("changed", completo)
+        sec.connect("changed", completo)
+        completo()
+
         def done(d, res):
             try:
                 r = d.choose_finish(res)
             except Exception:
                 return
-            if r != "conectar":
-                return
-            c, sc = (cid.get_text() or "").strip(), (sec.get_text() or "").strip()
-            if not c or not sc:
-                self.aviso(tx.CLAVES_FALTA)
-                return
-            self._al_conectar_gcal(c, sc)
+            if r == "conectar":
+                self._al_conectar_gcal(cid.get_text().strip(), sec.get_text().strip())
 
         dlg.choose(self, None, done)
+        return dlg
 
-    def _ir_cargar_clave(self, tipo="ia"):
-        self.mostrar("ajustes", pestana="claves")
-        entry = None
-        if tipo == "groq":
-            entry = getattr(self, "_entry_clave_groq", None)
-        elif tipo == "xai":
-            entry = getattr(self, "_entry_clave_xai", None)
-        elif tipo == "gcal":
-            self._dialogo_gcal_client()
-            return
-        else:
-            entry = getattr(self, "_entry_clave_ia", None)
-        if entry is not None:
-            try:
-                entry.grab_focus()
-            except Exception:
-                pass
-        self.aviso(tx.CLAVES_FALTA)
+    def _ayuda_clave(self, tipo):
+        """«?» con los pasos para conseguir la clave de ese servicio."""
+        textos = {"gemini": tx.CLAVE_PASOS_GEMINI, "anthropic": tx.CLAVE_PASOS_CLAUDE,
+                  "openai": tx.CLAVE_PASOS_OPENAI, "openrouter": tx.CLAVE_PASOS_OPENROUTER,
+                  "groq": tx.CLAVE_PASOS_GROQ, "xai": tx.CLAVE_PASOS_XAI, "eleven": tx.CLAVE_PASOS_ELEVEN}
+        urls = {**claves.URL_CLAVE_IA, "groq": arranque.URL_CLAVE_GROQ, "xai": arranque.URL_CLAVE_XAI, "eleven": claves.URL_CLAVE_ELEVEN}
+        return self._boton_ayuda(textos[tipo], tx.CLAVE_ABRIR_PAGINA, urls[tipo])
 
-    def _probar_clave(self, tipo, entry, lab):
-        def set_lab(msg):
-            try:
-                if hasattr(lab, "set_texto"):
-                    lab.set_texto(msg)
-                else:
-                    lab.set_text(msg)
-            except Exception:
-                pass
-
-        if tipo == "gcal":
-            cid_e, sec_e = entry
-            cid = (cid_e.get_text() or "").strip()
-            sec = (sec_e.get_text() or "").strip()
-            if not cid or not sec:
-                set_lab(tx.CLAVES_FALTA)
-                self.aviso(tx.CLAVES_FALTA)
-                return
-
-            def work():
-                try:
-                    r = claves.probar_gcal_client(cid, sec)
-                except Exception:
-                    r = claves.SIN_RED
-                msg = claves.mensaje_prueba(r)
-                GLib.idle_add(lambda: (set_lab(msg), self.aviso(msg, check=(r == claves.OK))) or False)
-        else:
-            valor = (entry.get_text() or "").strip()
-            if not valor:
-                set_lab(tx.CLAVES_FALTA)
-                self.aviso(tx.CLAVES_FALTA)
-                return
-
-            def work():
-                try:
-                    if tipo == "groq":
-                        r = claves.probar_groq(valor)
-                    elif tipo == "xai":
-                        r = claves.probar_xai(valor)
-                    else:
-                        r = claves.probar_anthropic(valor)
-                except Exception:
-                    r = claves.SIN_RED
-                msg = claves.mensaje_prueba(r)
-                GLib.idle_add(lambda: (set_lab(msg), self.aviso(msg, check=(r == claves.OK))) or False)
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _guardar_clave(self, tipo, entry, lab):
-        def set_lab(msg):
-            try:
-                if hasattr(lab, "set_texto"):
-                    lab.set_texto(msg)
-                else:
-                    lab.set_text(msg)
-            except Exception:
-                pass
-
-        try:
-            if tipo == "gcal":
-                cid_e, sec_e = entry
-                cid = (cid_e.get_text() or "").strip()
-                sec = (sec_e.get_text() or "").strip()
-                if not cid or not sec:
-                    set_lab(tx.CLAVES_FALTA)
-                    self.aviso(tx.CLAVES_FALTA)
-                    return
-                claves.guardar_gcal(cid, sec)
-                mascara = claves.enmascarar(sec)
-                msg = tx.CLAVES_GUARDADA.format(mascara=mascara)
-            else:
-                valor = (entry.get_text() or "").strip()
-                if not valor:
-                    set_lab(tx.CLAVES_FALTA)
-                    self.aviso(tx.CLAVES_FALTA)
-                    return
-                if tipo == "groq":
-                    info = claves.guardar_groq(valor)
-                elif tipo == "xai":
-                    info = claves.guardar_xai(valor)
-                else:
-                    info = claves.guardar_anthropic(valor)
-                msg = tx.CLAVES_GUARDADA.format(mascara=info.get("mascara") or claves.enmascarar(valor))
-                try:
-                    entry.set_text("")
-                except Exception:
-                    pass
-            set_lab(msg)
-            self.aviso(msg, check=True)
-        except Exception as err:
-            self.aviso(error_humano(err))
-
-    def _copiar_comando_arreglo(self, cmd):
-        try:
-            clipboard.copiar(cmd)
-            self.aviso(tx.COMANDO_COPIADO, check=True)
-        except Exception as err:
-            self.aviso(error_humano(err))
+    def _msg_clave_mal(self, r):
+        return {claves.SIN_RED: tx.CLAVES_SIN_RED, claves.SIN_SALDO: tx.CON_EST_SALDO,
+                claves.LIMITE: tx.CON_EST_LIMITE}.get(r, tx.CLAVES_MALA_AYUDA)
 
     def _reabrir_arranque(self):
         try:
@@ -10896,8 +12883,10 @@ class Ventana(Adw.ApplicationWindow):
         card.set_valign(Gtk.Align.CENTER)
         card.set_halign(Gtk.Align.FILL)
         card.append(_lab(tx.ARRANQUE_TIT, "titulo-seccion"))
-        card.append(_lab(tx.ARRANQUE_SUB, "meta", wrap=True))
-        card.append(_lab(tx.PRIVACIDAD, "meta", wrap=True))
+        # Solo en el primer paso: repetido en los ocho tapaba lo que hay que hacer en cada uno.
+        self._arranque_intro = [_lab(tx.ARRANQUE_SUB, "meta", wrap=True), _lab(tx.PRIVACIDAD, "meta", wrap=True)]
+        for lab in self._arranque_intro:
+            card.append(lab)
         cuerpo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self._arranque_cuerpo = cuerpo
         # En pantallas bajas (768 px) el paso se desplaza y los botones quedan siempre a la vista.
@@ -10936,6 +12925,8 @@ class Ventana(Adw.ApplicationWindow):
         paso = max(0, min(int(self._arranque_paso or 0), len(arranque.PASOS)))
         total = len(arranque.PASOS)
         resumen = paso >= total
+        for lab in getattr(self, "_arranque_intro", None) or ():
+            lab.set_visible(paso == 0)
         if resumen:
             self._arranque_paso_resumen(cuerpo)
         else:
@@ -11038,99 +13029,29 @@ class Ventana(Adw.ApplicationWindow):
         except Exception as err:
             self.aviso(error_humano(err))
 
+    def _en_guia(self):
+        rev = getattr(self, "_arranque_rev", None)
+        return bool(rev is not None and rev.get_reveal_child())
+
+    def _fila_conexion(self, tipo):
+        """Una conexión en un renglón (la guía): qué hace, cómo está y el botón."""
+        _t, icono, nombre, detalle, hace_falta = next(x for x in self._servicios() if x[0] == tipo)
+        con, prob = self._conexion(tipo), self._problema(tipo)
+        txt = f"{self._estado_conexion(con, prob, hace_falta)}. {detalle}" if not con or prob else tx.CON_CONECTADO.format(con=con)
+        btn = _boton(tx.ARREGLAR if prob in ("clave", "saldo") else tx.CON_CAMBIAR if con else tx.CAL_WIZ_CONECTAR,
+                     "boton-vidrio", lambda: self._abrir_conectar(tipo))
+        return self._fila_ajustes(nombre, txt, icono=icono, control=btn)
+
     def _arranque_paso_claves(self, cuerpo):
         cuerpo.append(_lab(tx.ARRANQUE_P_CLAVES, "etiqueta"))
         cuerpo.append(_lab(tx.ARRANQUE_CLAVES_DET, "cuerpo", wrap=True))
-        cuerpo.append(self._bloque_ia())   # el mismo bloque que Ajustes
-        try:
-            con_ia = claves.tiene_ia() or claves.tiene_anthropic()
-        except Exception:
-            con_ia = False
-        if not con_ia:
-            cuerpo.append(_lab(tx.DICTADO_LIMPIEZA_BASICA, "meta", wrap=True))
-        cuerpo.append(_sep())
-        tipo = "groq"
-        cuerpo.append(_lab(tx.ARRANQUE_GROQ_VS_LOCAL, "meta", wrap=True))
-        cuerpo.append(_lab(tx.CLAVES_GROQ, "cuerpo"))
-        e = self._entry_secreto(tx.CLAVES_CAMPO_GROQ, self._arr["txt"].get(tipo, ""))
-        e.connect("changed", lambda w, t=tipo: self._arr["txt"].__setitem__(t, w.get_text()))
-        est = _lab(self._arranque_estado_clave(tipo), "meta", wrap=True)
         fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        fila.append(_boton(tx.CLAVES_PROBAR, "boton-vidrio",
-                           lambda en=e, lb=est: self._arranque_probar(tipo, en, lb)))
-        link = Gtk.LinkButton.new_with_label(arranque.URL_CLAVE_GROQ, tx.CLAVES_CONSEGUIR)
-        link.set_halign(Gtk.Align.START)
-        fila.append(link)
-        cuerpo.append(e)
+        if self._faltan_conexiones():
+            fila.append(_boton(tx.CON_EMPEZAR, "boton-principal", self._empezar_gratis))
+        fila.append(_boton(tx.CON_QUE_ES, "boton-vidrio", self._dialogo_que_es_clave))
         cuerpo.append(fila)
-        cuerpo.append(est)
-
-        # Voz premium (xAI «Eve»): opcional; sin clave habla la voz local.
-        cuerpo.append(_sep())
-        tipo = "xai"
-        cuerpo.append(_lab(tx.CLAVES_XAI, "cuerpo"))
-        cuerpo.append(_lab(tx.ARRANQUE_XAI_DET, "meta", wrap=True))
-        ex = self._entry_secreto(tx.CLAVES_CAMPO_XAI, self._arr["txt"].get(tipo, ""))
-        ex.connect("changed", lambda w, t=tipo: self._arr["txt"].__setitem__(t, w.get_text()))
-        est_x = _lab(self._arranque_estado_clave(tipo), "meta", wrap=True)
-        fila_x = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        fila_x.append(_boton(tx.CLAVES_PROBAR, "boton-vidrio",
-                             lambda en=ex, lb=est_x: self._arranque_probar(tipo, en, lb)))
-        link_x = Gtk.LinkButton.new_with_label(arranque.URL_CLAVE_XAI, tx.CLAVES_CONSEGUIR)
-        link_x.set_halign(Gtk.Align.START)
-        fila_x.append(link_x)
-        cuerpo.append(ex)
-        cuerpo.append(fila_x)
-        cuerpo.append(est_x)
-
-    def _arranque_estado_clave(self, tipo):
-        if self._arr["ok"].get(tipo):
-            return tx.CLAVES_VALIDA
-        try:
-            if tipo == "xai":
-                ya = claves.tiene_xai()
-            else:
-                ya = claves.tiene_anthropic() if tipo == "anthropic" else claves.tiene_groq()
-        except Exception:
-            ya = False
-        return tx.CLAVES_GCAL_SI if ya else ""
-
-    def _arranque_probar(self, tipo, entry, lab):
-        valor = (entry.get_text() or "").strip()
-        if not valor:
-            lab.set_text(tx.CLAVES_FALTA)
-            return
-        lab.set_text(tx.CLAVES_PROBANDO)
-
-        def work():
-            r = arranque.probar_clave(tipo, valor)   # red: solo en este hilo
-            msg = tx.CLAVES_VALIDA if r == claves.OK else (
-                tx.CLAVES_INVALIDA if r == claves.INVALIDA else tx.CLAVES_SIN_RED)
-            err = None
-            if r == claves.OK:
-                try:
-                    if tipo == "groq":
-                        claves.guardar_groq(valor)
-                    elif tipo == "xai":
-                        claves.guardar_xai(valor)
-                        claves.poner_voz_premium(True)
-                    else:
-                        claves.guardar_anthropic(valor)
-                except Exception as e:
-                    err = e
-
-            def listo():
-                if err is not None:
-                    lab.set_text(tx.CLAVES_SIN_CLAVE)
-                    self.aviso(error_humano(err))
-                    return False
-                self._arr["ok"][tipo] = (r == claves.OK)
-                lab.set_text(msg if r != claves.OK
-                             else tx.CLAVES_GUARDADA.format(mascara=claves.enmascarar(valor)))
-                return False
-            GLib.idle_add(listo)
-
-        threading.Thread(target=work, daemon=True).start()
+        for tipo in ("ia", "groq", "xai"):
+            cuerpo.append(self._fila_conexion(tipo))
 
     def _arranque_gcal_conectado(self):
         try:
@@ -11145,9 +13066,6 @@ class Ventana(Adw.ApplicationWindow):
             tx.CLAVES_GCAL_SI if self._arranque_gcal_conectado() else tx.CLAVES_GCAL_NO,
             "meta"))
         cuerpo.append(self._tarjeta_link_calendario())
-        cuerpo.append(_lab(tx.CAL_LINK_O_GOOGLE, "meta", wrap=True))
-        cuerpo.append(_boton(tx.CAL_WIZ_CONECTAR, "boton-vidrio", self._dialogo_gcal_client))
-        cuerpo.append(_lab(tx.CLAVES_GCAL_DESBLOQUEA, "meta", wrap=True))
 
     def _arranque_paso_obsidian(self, cuerpo):
         cuerpo.append(_lab(tx.ARRANQUE_P_OBSIDIAN, "etiqueta"))
@@ -11166,10 +13084,8 @@ class Ventana(Adw.ApplicationWindow):
             return
         cuerpo.append(_lab(d.get("mic_mensaje") or "", "meta", wrap=True))
         if not d.get("microfono"):
-            cuerpo.append(_boton(
-                tx.COMO_ARREGLAR, "boton-vidrio",
-                lambda: self._copiar_comando_arreglo("pactl list short sources | head"),
-            ))
+            cuerpo.append(_boton(tx.ARREGLAR, "boton-vidrio",
+                                 lambda: self._arranque_arreglar("microfono")))
 
     def _arranque_paso_teclas(self, cuerpo):
         cuerpo.append(_lab(tx.ARRANQUE_P_TECLAS, "etiqueta"))
@@ -11208,16 +13124,12 @@ class Ventana(Adw.ApplicationWindow):
             cuerpo.append(_lab(tx.DICTADO_HW_OK, "meta", wrap=True))
         elif est == "falta":
             cuerpo.append(_lab(tx.DICTADO_HW_FALTA, "cuerpo", wrap=True))
-            cmd = _lab(arranque.COMANDO_HYPRWHSPR, "meta", wrap=True)
-            cmd.set_selectable(True)
-            cuerpo.append(cmd)
-            cuerpo.append(_boton(
-                tx.DICTADO_COPIAR_CMD, "boton-vidrio",
-                lambda: self._copiar_comando_arreglo(arranque.COMANDO_HYPRWHSPR)))
+            cuerpo.append(_boton(tx.INST_BOTON, "boton-principal",
+                                 lambda: self._arranque_arreglar("hyprwhspr")))
         else:
             cuerpo.append(_lab(tx.DICTADO_HW_APAGADO, "cuerpo", wrap=True))
-            cuerpo.append(_boton(tx.DICTADO_ARREGLAR, "boton-vidrio",
-                                 self._arranque_arreglar_dictado))
+            cuerpo.append(_boton(tx.ARREGLAR, "boton-vidrio",
+                                 lambda: self._arranque_arreglar("hyprwhspr")))
         # Las grabaciones se transcriben en local aunque dictes con Groq.
         from flow_lexa import transcribir
         if transcribir.modelo_local_estado() == "sin_modelo":
@@ -11254,25 +13166,16 @@ class Ventana(Adw.ApplicationWindow):
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _arranque_arreglar_dictado(self):
-        self.aviso(tx.ARREGLANDO)
+    def _arranque_arreglar(self, arreglo_id):
+        paso = int(self._arranque_paso or 0)
 
-        def work():
-            try:
-                ok, msg = arreglar.ejecutar("hyprwhspr")
-            except Exception:
-                ok, msg = False, tx.ARR_ERROR.format(err="")
+        def al_fin():
+            if self._arr is not None:
+                self._arr["sistema"] = None   # re-detecta
+            if int(self._arranque_paso or 0) == paso:
+                self._pintar_arranque()
 
-            def listo():
-                self.aviso(msg, check=ok)
-                if self._arr is not None:
-                    self._arr["sistema"] = None   # re-detecta
-                if int(self._arranque_paso or 0) == len(arranque.PASOS) - 1:
-                    self._pintar_arranque()
-                return False
-            GLib.idle_add(listo)
-
-        threading.Thread(target=work, daemon=True).start()
+        self._correr_arreglo(arreglo_id, al_fin)
 
     def _arranque_paso_resumen(self, cuerpo):
         cuerpo.append(_lab(tx.ARRANQUE_RESUMEN_TIT, "etiqueta"))
@@ -11282,7 +13185,7 @@ class Ventana(Adw.ApplicationWindow):
         est = {
             "idioma": self._arr.get("idioma"),
             "ia": self._arr["ok"].get("ia") or claves.tiene_ia(),
-            "groq": self._arr["ok"].get("groq") or claves.tiene_groq(),
+            "groq": self._arr["ok"].get("groq") or bool(oido.conectado()),
             "gcal": self._arranque_gcal_conectado(),
             "obsidian": str(raiz) if raiz else "",
             "microfono": d.get("microfono"),
@@ -11316,46 +13219,20 @@ class Ventana(Adw.ApplicationWindow):
             dictado.guardar({"DICTADO_MAX_SEGUNDOS": bruto})
         except ValueError:
             self.aviso(tx.ERR_SEGUNDOS)
-            return
+            return False
         except Exception as err:
             self.aviso(error_humano(err))
-            return
+            return False
         self.aviso(tx.OK_DICTADO, check=True)
 
-    def _guardar_llamada_horas(self, max_e, aviso_e):
-        def _n(bruto, nombre):
-            s = str(bruto or "").strip().replace(",", ".")
-            try:
-                n = float(s)
-            except (TypeError, ValueError):
-                raise ValueError(nombre)
-            if n < 0:
-                raise ValueError(nombre)
-            if abs(n - int(n)) < 1e-9:
-                return str(int(n))
-            return str(n)
-
+    def _al_animaciones(self, nivel):
         try:
-            mx = _n(max_e.get_text(), tx.MAXIMA)
-            av = _n(aviso_e.get_text(), "aviso")
-        except ValueError:
-            self.aviso(tx.ERR_HORAS)
-            return
-        try:
-            ajustes.guardar("llamada_max_horas", mx)
-            ajustes.guardar("llamada_aviso_horas", av)
+            ajustes.guardar_animaciones(nivel)
         except Exception as err:
             self.aviso(error_humano(err))
-            return
-        self.aviso(tx.OK_LLAMADA_HORAS, check=True)
-
-    def _al_reducir(self, sw, *_a):
-        try:
-            ajustes.guardar("reducir_movimiento", "1" if sw.get_active() else "0")
-        except Exception as err:
-            self.aviso(error_humano(err))
-            return
+            return False
         self._aplicar_reducir()
+        self._avisar_guardado()
 
     def _al_modo_silencio(self, sw, *_a):
         try:
@@ -11409,6 +13286,7 @@ class Ventana(Adw.ApplicationWindow):
         except Exception as err:
             self.aviso(error_humano(err))
             return
+        css_mod.cambio_parejo(self)
         css_mod.sync_clase_oscuro(self, css_mod.oscuro_activo(Adw), transparente=activo)
 
     def _al_tema(self, clave):
@@ -11431,6 +13309,7 @@ class Ventana(Adw.ApplicationWindow):
                 b.add_css_class("activo")
             else:
                 b.remove_css_class("activo")
+        css_mod.cambio_parejo(self)     # antes de tocar el esquema: libadwaita cambia sus colores ahí
         oscuro = css_mod.aplicar_esquema(Adw, clave)
         css_mod.sync_clase_oscuro(self, oscuro, transparente=transparente)
         self._conectar_tema_sistema(clave)
@@ -11481,6 +13360,7 @@ class Ventana(Adw.ApplicationWindow):
         def al_dark(_sm, _pspec=None):
             if ajustes.tema() != "sistema":
                 return
+            css_mod.cambio_parejo(self)
             css_mod.sync_clase_oscuro(self, css_mod.oscuro_activo(Adw), transparente=ajustes.transparente())
 
         try:
@@ -11520,6 +13400,8 @@ class Ventana(Adw.ApplicationWindow):
                 except Exception:
                     pass
                 self.aviso(tx.ATAJO_AVISO.format(nom=nom), check=True)
+            else:
+                self.aviso(tx.TECLA_REPETIDA)
             try:
                 dlg.close()
             except Exception:
@@ -11682,23 +13564,34 @@ class Ventana(Adw.ApplicationWindow):
         self.aviso(tx.CREDS_GUARDADAS, check=True)
 
     def _al_gcal_login(self):
+        # Se puede tocar de nuevo si se cerró el navegador: un intento viejo que
+        # vence no debe avisar error encima del nuevo.
+        self._gcal_intento = intento = getattr(self, "_gcal_intento", 0) + 1
+
         def trabajo():
             err = []
             est = {}
             try:
-                est = gcal.login()
+                est = gcal.login(timeout=600)
             except Exception as e:
                 err.append(error_humano(e))
+            else:
+                try:
+                    gcal.sincronizar(forzar=True)
+                except Exception:
+                    pass  # ya entró; el estado de la Agenda muestra si falta sincronizar
             def done():
                 if err:
-                    self.aviso(err[0])
+                    if intento == self._gcal_intento:
+                        self.aviso(err[0])
                 else:
+                    self._gcal_intento += 1
                     self.aviso(tx.ENTRASTE_COMO + (est.get("cuenta") or "Google"), check=True)
                     self._recargar()
                 return False
             GLib.idle_add(done)
         threading.Thread(target=trabajo, daemon=True).start()
-        self.aviso(tx.ABRE_NAVEGADOR)
+        self.aviso(tx.GCAL_ABRE)
 
     def _al_gcal_logout(self):
         try:
@@ -11795,18 +13688,6 @@ class Ventana(Adw.ApplicationWindow):
             return
         self.aviso(tx.OK_CAL_GUARDADO if ruta else tx.OK_CAL_QUITADO, check=True)
 
-    def _guardar_ics_url(self, url):
-        url = (url or "").strip()
-        if url and not agenda.url_permitida(url):
-            self.aviso(tx.SOLO_HTTPS)
-            return
-        try:
-            agenda.guardar_url_secreta(url)
-        except Exception as err:
-            self.aviso(error_humano(err))
-            return
-        self.aviso(tx.URL_GUARDADA if url else tx.URL_QUITADA, check=True)
-
     def _guardar_ics_hosts(self, bruto):
         try:
             ajustes.guardar("ics_hosts", (bruto or "").strip())
@@ -11814,6 +13695,12 @@ class Ventana(Adw.ApplicationWindow):
             self.aviso(error_humano(err))
             return
         self.aviso(tx.HOSTS_GUARDADOS, check=True)
+
+    def _al_avisos_auto(self, sw, *_a):
+        try:
+            ajustes.guardar("avisos_automaticos", "1" if sw.get_active() else "0")
+        except Exception as err:
+            self.aviso(error_humano(err))
 
     def _al_sonido(self, sw, *_a):
         if getattr(self, "_sonido_sync", False):
@@ -11829,16 +13716,33 @@ class Ventana(Adw.ApplicationWindow):
             n = int(str(bruto or "").strip())
         except (TypeError, ValueError):
             self.aviso(tx.ERR_NUMERO_DIAS)
-            return
+            return False
         if n < 1:
             self.aviso(tx.ERR_MIN_DIA)
-            return
+            return False
         try:
             ajustes.guardar("papelera_dias", str(n))
         except Exception as err:
             self.aviso(error_humano(err))
-            return
+            return False
         self.aviso(tx.papelera_se_guarda(n), check=True)
+        self._rearmar_luego("privacidad", "papelera")
+
+    def _rearmar_luego(self, *claves_pag):
+        """Otras páginas de Ajustes muestran este valor: se rearman cuando termina el clic, no en el medio."""
+        def hacer():
+            rearmar = getattr(self, "_ajustes_rearmar", None)
+            foco = self.get_focus()
+            if rearmar is not None and foco is not None and foco.is_ancestor(self._ajustes_stack):
+                self.set_focus(None)
+            for c in claves_pag:
+                try:
+                    if rearmar is not None:
+                        rearmar(c)
+                except Exception:
+                    pass
+            return False
+        GLib.idle_add(hacer)
 
 
 perf.instrumentar_clase(Ventana)  # no-op sin FLOW_LEXA_PERF=1

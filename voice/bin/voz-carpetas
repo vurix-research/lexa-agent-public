@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Borrar y mover carpetas o archivos por voz, todo local (0 tokens).
+  voz-carpetas borrar NOMBRE            la manda a la Papelera (se recupera desde ahí)
+  voz-carpetas mover NOMBRE DESTINO     la mueve adentro de la carpeta DESTINO
+  voz-carpetas crear NOMBRE [DONDE]     carpeta nueva en DONDE (si no, en la que está abierta en Dolphin, o en la personal)
+  voz-carpetas renombrar NOMBRE NUEVO   le cambia el nombre (nunca pisa una que ya existe)
+  voz-carpetas copiar NOMBRE DESTINO    la copia adentro de la carpeta DESTINO (nunca pisa nada)
+  voz-carpetas comprimir NOMBRE         un zip al lado: NOMBRE.zip (si ya existe, no lo pisa)
+Regla del usuario (2026-12-18): puede borrar y mover lo que quiera; la Papelera NO se vacía ni se borra nunca. Por eso nada se
+borra de verdad: todo va a la Papelera con `gio trash`. Solo adentro de la carpeta personal, nunca la personal entera.
+VOZ_CARPETAS_PRUEBA=1: no toca nada ni habla; imprime lo que haría. VOZ_CARPETAS_MUDO=1: hace todo pero sin hablar (pruebas)."""
+import os
+import shutil
+import subprocess
+import sys
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+import voz_path  # noqa: F401,E402
+import voz_apps  # noqa: E402
+
+PRUEBA = os.environ.get("VOZ_CARPETAS_PRUEBA") == "1"
+MUDO = PRUEBA or os.environ.get("VOZ_CARPETAS_MUDO") == "1"
+CASA = os.path.realpath(os.path.expanduser("~"))
+PAPELERA = os.path.realpath(os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(CASA, ".local", "share"), "Trash"))
+
+
+def decir(msg):
+    print(msg)
+    if not MUDO:
+        subprocess.Popen([shutil.which("voz-hablar") or os.path.join(BIN, "voz-hablar"), msg], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def bases():
+    out = [CASA] + [voz_apps._xdg(c) for c in ("DOCUMENTS", "DOWNLOAD", "DESKTOP", "PICTURES", "VIDEOS", "MUSIC")]
+    out += [os.path.join(CASA, n) for n in ("proyectos", "Projects")]
+    return [b for i, b in enumerate(out) if b and os.path.isdir(b) and b not in out[:i]]
+
+
+def buscar(q):
+    """Todas las carpetas o archivos a la vista que se llaman q (dicho en voz: "mac veintidós treinta y tres")."""
+    q = voz_apps.norm(q)
+    for art in ("la ", "el ", "las ", "los ", "mi ", "mis ", "carpeta ", "archivo ", "de ", "del "):
+        while q.startswith(art):
+            q = q[len(art):]
+    junto = q.replace(" ", "")
+    if not junto:
+        return []
+    std = voz_apps.carpeta(q)
+    hallados = []
+    for b in bases():
+        try:
+            nombres = sorted(n for n in os.listdir(b) if not n.startswith("."))
+        except OSError:
+            continue
+        for n in nombres:
+            caras = voz_apps.dichos(os.path.splitext(n)[0]) | voz_apps.dichos(n)
+            if junto in caras:
+                hallados.append(os.path.join(b, n))
+    if not hallados and std:
+        hallados = [std]
+    return list(dict.fromkeys(os.path.realpath(h) for h in hallados))
+
+
+def dolphin_abierta():
+    """Nombre de la carpeta de la ventana de Dolphin activa ("mac2233 — Dolphin"), o ""."""
+    try:
+        import json
+        r = subprocess.run(["hyprctl", "-j", "activewindow"], capture_output=True, text=True, timeout=2)
+        v = json.loads(r.stdout or "{}")
+    except Exception:
+        return ""
+    if "dolphin" not in str(v.get("class", "")).lower():
+        return ""
+    return str(v.get("title", "")).rsplit(" — ", 1)[0].strip()
+
+
+def elegir(q, sin_zip=False):
+    """(ruta, None) o (None, mensaje para decir). sin_zip: ignora los .zip si hay otra con el mismo nombre."""
+    if any(w in voz_apps.norm(q).split() for w in ("papelera", "trash", "reciclaje", "basura")):
+        return None, "La Papelera no la toco nunca."
+    if voz_apps.norm(q) in ("esta", "esta carpeta", "esto", "la que tengo abierta", "la abierta"):
+        q = dolphin_abierta() or q
+    rutas = buscar(q)
+    if sin_zip and any(not r.lower().endswith(".zip") for r in rutas):
+        rutas = [r for r in rutas if not r.lower().endswith(".zip")]
+    if not rutas:
+        return None, f"No encontré {q}."
+    if len(rutas) > 1:
+        abierta = voz_apps.norm(dolphin_abierta())
+        cual = [r for r in rutas if abierta and voz_apps.norm(os.path.basename(r)) == abierta]
+        if len(cual) != 1:
+            donde = " y otra en ".join(os.path.basename(os.path.dirname(r)) or r for r in rutas[:2])
+            return None, f"Hay más de una {q}: una en {donde}. Decime cuál."
+        rutas = cual
+    return rutas[0], None
+
+
+def prohibida(ruta):
+    """La Papelera, la personal entera y todo lo de afuera de la personal: nunca."""
+    r = os.path.realpath(ruta)
+    if r == PAPELERA or r.startswith(PAPELERA + os.sep) or PAPELERA.startswith(r + os.sep):
+        return "La Papelera no la toco nunca."
+    if r == CASA or not r.startswith(CASA + os.sep):
+        return "Esa no la puedo tocar."
+    return None
+
+
+def borrar(q):
+    ruta, msg = elegir(q)
+    if msg:
+        return decir(msg) or 1
+    no = prohibida(ruta)
+    if no:
+        return decir(no) or 1
+    if PRUEBA:
+        print("papelera", ruta)
+        return 0
+    r = subprocess.run(["gio", "trash", "--", ruta], capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        decir(f"No pude mandar {os.path.basename(ruta)} a la Papelera.")
+        return 1
+    decir(f"Listo, mandé {os.path.basename(ruta)} a la Papelera.")
+    return 0
+
+
+def mover(q, destino):
+    ruta, msg = elegir(q)
+    if msg:
+        return decir(msg) or 1
+    dest, msg = elegir(destino)
+    if msg:
+        return decir(msg.replace("No encontré", "No encontré la carpeta")) or 1
+    for p in (ruta, dest):
+        no = prohibida(p)
+        if no:
+            return decir(no) or 1
+    if not os.path.isdir(dest) or os.path.realpath(dest).startswith(os.path.realpath(ruta) + os.sep) or dest == ruta:
+        return decir(f"No puedo meter {os.path.basename(ruta)} ahí.") or 1
+    final = os.path.join(dest, os.path.basename(ruta))
+    if os.path.exists(final):
+        return decir(f"En {os.path.basename(dest)} ya hay una que se llama {os.path.basename(ruta)}.") or 1
+    if PRUEBA:
+        print("mover", ruta, "->", final)
+        return 0
+    try:
+        shutil.move(ruta, final)
+    except OSError:
+        decir(f"No pude mover {os.path.basename(ruta)}.")
+        return 1
+    decir(f"Listo, moví {os.path.basename(ruta)} a {os.path.basename(dest)}.")
+    return 0
+
+
+def crear(nombre, donde=None):
+    nombre = " ".join((nombre or "").split()).strip(" .")
+    if not nombre or "/" in nombre or nombre.startswith(".") or len(nombre) > 80:
+        return decir("Ese nombre no me sirve para una carpeta.") or 1
+    std = voz_apps.carpeta(donde) if donde else None  # "Descargas" = la del sistema (~/Downloads), no una vacía con ese nombre
+    if std and os.path.isdir(std):
+        dest = std
+    elif donde:
+        dest, msg = elegir(donde)
+        if msg:
+            return decir(msg.replace("No encontré", "No encontré la carpeta")) or 1
+    else:
+        abierta = dolphin_abierta()
+        dest = (buscar(abierta) or [CASA])[0] if abierta else CASA
+    no = prohibida(os.path.join(dest, nombre))
+    if no or not os.path.isdir(dest):
+        return decir(no or "Ahí no puedo crear una carpeta.") or 1
+    final = os.path.join(dest, nombre)
+    es = {"DOWNLOAD": "Descargas", "DOCUMENTS": "Documentos", "DESKTOP": "el Escritorio", "PICTURES": "Imágenes",
+          "VIDEOS": "Videos", "MUSIC": "Música"}
+    lugar = next((v for k, v in es.items() if voz_apps._xdg(k) and os.path.realpath(voz_apps._xdg(k)) == os.path.realpath(dest)),
+                 "tu carpeta personal" if os.path.realpath(dest) == CASA else os.path.basename(dest))
+    if os.path.exists(final):
+        return decir(f"En {lugar} ya hay una que se llama {nombre}.") or 1
+    if PRUEBA:
+        print("crear", final)
+        return 0
+    try:
+        os.mkdir(final)
+    except OSError:
+        return decir(f"No pude crear {nombre}.") or 1
+    decir(f"Listo, creé {nombre} en {lugar}.")
+    return 0
+
+
+def _nombre_valido(nombre):
+    return bool(nombre) and "/" not in nombre and not nombre.startswith(".") and len(nombre) <= 80
+
+
+def renombrar(q, nuevo):
+    nuevo = " ".join((nuevo or "").split()).strip(" .")
+    ruta, msg = elegir(q)
+    if msg:
+        return decir(msg) or 1
+    no = prohibida(ruta)
+    if no:
+        return decir(no) or 1
+    if not _nombre_valido(nuevo):
+        return decir("Ese nombre no me sirve.") or 1
+    if any(voz_apps._xdg(k) and os.path.realpath(voz_apps._xdg(k)) == ruta for k in ("DOCUMENTS", "DOWNLOAD", "DESKTOP", "PICTURES", "VIDEOS", "MUSIC")):
+        return decir(f"{os.path.basename(ruta)} es una carpeta del sistema: no le cambio el nombre.") or 1
+    viejo = os.path.basename(ruta)
+    final = os.path.join(os.path.dirname(ruta), nuevo)
+    if nuevo == viejo:
+        return decir(f"Ya se llama {viejo}.") or 1
+    no = prohibida(final)
+    if no:
+        return decir(no) or 1
+    if os.path.lexists(final):
+        return decir(f"Ya hay una que se llama {nuevo}.") or 1
+    if PRUEBA:
+        print("renombrar", ruta, "->", final)
+        return 0
+    try:
+        os.rename(ruta, final)
+    except OSError:
+        return decir(f"No pude renombrar {viejo}.") or 1
+    decir(f"Listo, renombré {viejo} a {nuevo}.")
+    return 0
+
+
+def copiar(q, destino):
+    ruta, msg = elegir(q)
+    if msg:
+        return decir(msg) or 1
+    dest, msg = elegir(destino)
+    if msg:
+        return decir(msg.replace("No encontré", "No encontré la carpeta")) or 1
+    for p in (ruta, dest):
+        no = prohibida(p)
+        if no:
+            return decir(no) or 1
+    nombre = os.path.basename(ruta)
+    if not os.path.isdir(dest) or os.path.realpath(dest).startswith(os.path.realpath(ruta) + os.sep) or dest == ruta:
+        return decir(f"No puedo copiar {nombre} ahí.") or 1
+    final = os.path.join(dest, nombre)
+    if os.path.lexists(final):
+        return decir(f"En {os.path.basename(dest)} ya hay una que se llama {nombre}.") or 1
+    if PRUEBA:
+        print("copiar", ruta, "->", final)
+        return 0
+    try:
+        if os.path.isdir(ruta):
+            shutil.copytree(ruta, final, symlinks=True)
+        else:
+            shutil.copy2(ruta, final)
+    except (OSError, shutil.Error):
+        decir(f"No pude copiar {nombre}.")
+        return 1
+    decir(f"Listo, copié {nombre} a {os.path.basename(dest)}.")
+    return 0
+
+
+def comprimir(q):
+    ruta, msg = elegir(q, sin_zip=True)
+    if msg:
+        return decir(msg) or 1
+    no = prohibida(ruta)
+    if no:
+        return decir(no) or 1
+    nombre = os.path.basename(ruta)
+    final = ruta + ".zip"
+    if os.path.lexists(final):
+        return decir(f"Ya hay un {nombre}.zip.") or 1
+    if PRUEBA:
+        print("comprimir", ruta, "->", final)
+        return 0
+    base = os.path.join(os.path.dirname(ruta), f".{nombre}.parcial")
+    try:
+        shutil.make_archive(base, "zip", os.path.dirname(ruta), nombre)  # escribe base + ".zip"
+        os.link(base + ".zip", final)  # falla si ya existe: nunca pisa
+    except (OSError, shutil.Error):
+        decir(f"No pude comprimir {nombre}.")
+        return 1
+    finally:
+        try:
+            os.unlink(base + ".zip")
+        except OSError:
+            pass
+    decir(f"Listo, comprimí {nombre}: quedó {nombre}.zip.")
+    return 0
+
+
+def contar(donde=None, que="carpetas"):
+    """«¿Cuántas carpetas hay en Documentos?»: lo cuenta y lo dice, sin abrir nada (solo lo visible, sin ocultas)."""
+    std = voz_apps.carpeta(donde) if donde else None
+    if std and os.path.isdir(std):
+        dest = std
+    elif donde:
+        dest, msg = elegir(donde)
+        if msg:
+            return decir(msg.replace("No encontré", "No encontré la carpeta")) or 1
+    else:
+        abierta = dolphin_abierta()
+        dest = (buscar(abierta) or [CASA])[0] if abierta else CASA
+    if not dest or not os.path.isdir(dest):
+        return decir("Eso no es una carpeta.") or 1
+    try:
+        nombres = [n for n in os.listdir(dest) if not n.startswith(".")]
+    except OSError:
+        return decir("No pude mirar esa carpeta.") or 1
+    carpetas = sum(os.path.isdir(os.path.join(dest, n)) for n in nombres)
+    archivos = len(nombres) - carpetas
+    es = {"DOWNLOAD": "Descargas", "DOCUMENTS": "Documentos", "DESKTOP": "el Escritorio", "PICTURES": "Imágenes",
+          "VIDEOS": "Videos", "MUSIC": "Música"}
+    lugar = next((v for k, v in es.items() if voz_apps._xdg(k) and os.path.realpath(voz_apps._xdg(k)) == os.path.realpath(dest)),
+                 "tu carpeta personal" if os.path.realpath(dest) == CASA else os.path.basename(dest))
+
+    def cuantos(n, uno, varios):
+        return f"{n} {uno if n == 1 else varios}" if n else f"ningún {uno}" if uno == "archivo" else f"ninguna {uno}"
+    # "no hay ninguna carpeta", pero "hay ninguna" no existe
+    hay = "no hay" if not (archivos if que == "archivos" else carpetas) and (que != "todo" or not archivos) else "hay"
+    if que == "archivos":
+        return decir(f"En {lugar} {hay} {cuantos(archivos, 'archivo', 'archivos')}.") or 0
+    if que == "todo":
+        partes = [cuantos(n, *w) for n, w in ((carpetas, ("carpeta", "carpetas")), (archivos, ("archivo", "archivos"))) if n]
+        return decir(f"En {lugar} {hay} {' y '.join(partes) or 'nada'}.") or 0
+    return decir(f"En {lugar} {hay} {cuantos(carpetas, 'carpeta', 'carpetas')}.") or 0
+
+
+def main(a):
+    if a[:1] == ["contar"] and 1 <= len(a) <= 3:
+        return contar(a[1] if len(a) > 1 and a[1] != "-" else None, a[2] if len(a) == 3 else "carpetas")
+    if a[:1] == ["crear"] and len(a) in (2, 3):
+        return crear(a[1], a[2] if len(a) == 3 else None)
+    if a[:1] == ["borrar"] and len(a) == 2:
+        return borrar(a[1])
+    if a[:1] == ["mover"] and len(a) == 3:
+        return mover(a[1], a[2])
+    if a[:1] == ["renombrar"] and len(a) == 3:
+        return renombrar(a[1], a[2])
+    if a[:1] == ["copiar"] and len(a) == 3:
+        return copiar(a[1], a[2])
+    if a[:1] == ["comprimir"] and len(a) == 2:
+        return comprimir(a[1])
+    if a[:1] == ["vaciar-papelera"]:
+        return decir("La Papelera no la vacío nunca: así podés recuperar lo que borro.") or 1
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

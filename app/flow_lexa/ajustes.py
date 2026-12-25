@@ -8,6 +8,7 @@ DEFAULTS = {
     "plantilla_default": "reunion",
     "papelera_dias": "7",
     "reducir_movimiento": "0",
+    "animaciones_suaves": "0",
     "llamada_max_horas": "4",
     "llamada_aviso_horas": "2",
     "ics_hosts": "",
@@ -32,7 +33,7 @@ DEFAULTS = {
     "gcal_resumen_voz": "0",
     "tareas_calendario_auto": "1",
     "avisar_actualizacion": "1",
-    "resumir_llamadas_auto": "0",
+    "resumir_llamadas_auto": "1",
     "aviso_llamada": "1",
     "aviso_llamada_silenciadas": "[]",
 }
@@ -102,6 +103,20 @@ def reducir_movimiento(path=None):
     else:
         v = leer("reducir_movimiento", path=path) or "0"
     return str(v).strip().lower() in ("1", "true", "si", "sí", "yes", "on")
+
+
+def animaciones(path=None):
+    """'todas' | 'suaves' (solo el paso entre páginas) | 'ninguna'."""
+    if reducir_movimiento(path=path):
+        return "ninguna"
+    return "suaves" if leer("animaciones_suaves", path=path) == "1" else "todas"
+
+
+def guardar_animaciones(nivel, path=None):
+    if nivel not in ("todas", "suaves", "ninguna"):
+        raise ValueError(f"nivel de animación desconocido: {nivel}")
+    guardar("reducir_movimiento", "1" if nivel == "ninguna" else "0", path=path)
+    guardar("animaciones_suaves", "1" if nivel == "suaves" else "0", path=path)
 
 
 def _horas(clave, default, env_clave, path=None):
@@ -217,15 +232,21 @@ def tareas_calendario_auto(path=None):
 
 
 def resumir_llamadas_auto(path=None):
-    """Mandar la transcripción a la IA apenas termina la llamada. Apagado por defecto:
-    la llamada queda transcripta y el resumen se pide con «Resumir con Lexa»."""
-    return _flag("resumir_llamadas_auto", "FLOW_LEXA_RESUMIR_AUTO", "0", path=path)
+    """Mandar la transcripción (solo texto) a la IA apenas termina la conversación. Prendido por defecto
+    (pedido del usuario, 2026-12-21); sin clave de IA no sale nada. Apagado: se pide con un botón."""
+    return _flag("resumir_llamadas_auto", "FLOW_LEXA_RESUMIR_AUTO", "1", path=path)
 
 
 def separar_voces(path=None):
     """Separar las voces de cada pista al transcribir (en local; ver voces.py). Prendido por defecto:
     sin el modelo de voces no hace nada."""
     return _flag("separar_voces", "FLOW_LEXA_SEPARAR_VOCES", "1", path=path)
+
+
+def transcripcion_viva(path=None):
+    """Transcribir en vivo los trozos de la llamada mientras se graba (ver vivo.py). Apagado por defecto:
+    mide ~1,7 GB de RAM en el pico y ~0,25 núcleos mientras hay voz (medido 2026-12-20)."""
+    return _flag("transcripcion_viva", "FLOW_LEXA_TRANSCRIPCION_VIVA", "0", path=path)
 
 
 def avisar_actualizacion(path=None):

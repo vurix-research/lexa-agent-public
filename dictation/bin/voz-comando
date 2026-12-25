@@ -231,8 +231,10 @@ def grabar_y_transcribir():
         _escribir_wav(wav, _normalizar_pico(a))
     except OSError:
         pass
-    r = subprocess.run(["hyprwhspr", "transcribe", wav], capture_output=True, text=True, timeout=30)
-    lines = [ln for ln in (r.stdout or "").splitlines() if "Configuration loaded" not in ln]
+    # PASTILLA: que respete el Oído elegido en Ajustes (respaldo_dictado), como el dictado.
+    r = subprocess.run(["hyprwhspr", "transcribe", wav], capture_output=True, text=True, timeout=30,
+                       env={**os.environ, "PYTHONPATH": os.path.expanduser("~/.local/share/voz-lexa/pastilla")})
+    lines = [ln for ln in (r.stdout or "").splitlines() if "Configuration loaded" not in ln and not ln.startswith("[Lexa]")]
     return "\n".join(lines).strip()
 
 
@@ -283,7 +285,7 @@ def main():
     else:
         key = voz_key.leer_key()
         if not key:
-            avisar("No hay proveedor de IA configurado. Elegí uno en Ajustes → Claves (sugerido: Google Gemini; también Claude, OpenAI, OpenRouter u Ollama)")
+            avisar("Me falta una IA para eso. Conectala en Lexa, en Ajustes › Conexiones: Google Gemini es gratis para empezar.")
             return 1
         if not voz_gasto.permitir("comando", voz=False):
             avisar("Llegué al presupuesto mensual de la API")

@@ -6,7 +6,12 @@
 #   voz-manos escribir TEXTO_BASE64
 #   voz-manos tecla NOMBRE
 #   voz-manos esperar SEGUNDOS
+#   voz-manos controles      mueve apenas el mouse para que el video muestre sus botones
 #   voz-manos dictar
+#   voz-manos claude-abrir [CARPETA] [pegar] | claude-pedir CARPETA|- PEDIDO_BASE64 | claude-ultima DÓNDE   (voz_claude.py)
+# Escribir y Enter comprueban la ventana: si cambió, no siguen. En una app de mensajes un renglón nuevo es Shift+Enter y
+# Enter pregunta antes de mandar. VOZ_MANOS_ESPERA (lo pone voz_clave.marcar_espera) espera la ventana recién abierta.
+# Adaptado de Opensky (app/controls/guard.js y cost.js) y Freefall (brain/loop.py), MIT: ver THIRD_PARTY_NOTICES.md.
 # VOZ_MANOS_PRUEBA=1 no ejecuta wtype/hyprctl/librewolf/xdg-open/voz-indicador: anota en
 # VOZ_MANOS_LOG (o stdout). VOZ_MANOS_VENTANA='{"class":..,"title":..}' fija la ventana.
 # VOZ_MANOS_DOCS=carpeta reemplaza Documents/Desktop/Downloads.
@@ -27,6 +32,7 @@ import voz_path  # noqa: F401 — ~/.local/bin real (voz_aviso)
 import voz_aviso
 import voz_portapapeles
 import voz_extension
+import voz_ventanas
 
 # Misma idea que hypr-dicta/voz_dictado.TERMINALES, más xterm.
 TERMINALES = ("kitty", "alacritty", "foot", "konsole", "ghostty", "wezterm", "terminal", "term", "xterm")
@@ -48,13 +54,32 @@ TECLAS = {
     "escape": ["-k", "Escape"],
     "nueva-pestana": ["-M", "ctrl", "-k", "t", "-m", "ctrl"],
     "buscar": ["-M", "ctrl", "-k", "f", "-m", "ctrl"],
+    "direccion": ["-M", "ctrl", "-k", "l", "-m", "ctrl"],
     "inicio": ["-k", "Home"],
     "fin": ["-k", "End"],
     "arriba": ["-k", "Page_Up"],
     "abajo": ["-k", "Page_Down"],
+    "cerrar-pestana": ["-M", "ctrl", "-k", "w", "-m", "ctrl"],
+    "reabrir-pestana": ["-M", "ctrl", "-M", "shift", "-k", "t", "-m", "shift", "-m", "ctrl"],
+    "pestana-siguiente": ["-M", "ctrl", "-k", "Tab", "-m", "ctrl"],
+    "pestana-anterior": ["-M", "ctrl", "-M", "shift", "-k", "Tab", "-m", "shift", "-m", "ctrl"],
+    "recargar": ["-k", "F5"],
+    "nueva-carpeta": ["-k", "F10"],  # Dolphin
+    "atras": ["-M", "alt", "-k", "Left", "-m", "alt"],
+    "adelante": ["-M", "alt", "-k", "Right", "-m", "alt"],
+    "principio": ["-M", "ctrl", "-k", "Home", "-m", "ctrl"],
+    "final": ["-M", "ctrl", "-k", "End", "-m", "ctrl"],
+    "subtitulos": ["-k", "c"],      # YouTube
+    "saltar-intro": ["-k", "s"],    # Netflix
+    "silenciar-video": ["-k", "m"],
+    # YouTube: un paso de 0,25. Va como Mayúsculas+punto: mira la tecla y no el carácter, y ">" escrito no le hace nada.
+    "video-rapido": ["-M", "shift", "-k", "period", "-m", "shift"],
+    "video-lento": ["-M", "shift", "-k", "comma", "-m", "shift"],
+    "video-normal": ["-M", "shift", *["-k", "comma"] * 8, *["-k", "period"] * 3, "-m", "shift"],   # baja hasta 0,25 y sube tres pasos: 1x desde cualquier velocidad
+    "pantalla-completa": ["-k", "f"],   # YouTube, Netflix y casi todos los reproductores web
 }
 # enter/cortar en terminal: no. pegar: solo con confirmación (puede ejecutar lo copiado).
-TECLAS_NO_TERMINAL = {"enter", "cortar"}
+TECLAS_NO_TERMINAL = {"pantalla-completa", "subtitulos", "saltar-intro", "silenciar-video", "video-rapido", "video-lento", "video-normal", "nueva-carpeta", "enter", "cortar", "cerrar-pestana", "reabrir-pestana", "recargar", "atras", "adelante"}
 PREGUNTA_PEGAR = "¿Pego lo copiado en la terminal?"
 DETALLE_PEGAR = "En una terminal eso puede ejecutar comandos."
 STATUS_DICTADO = os.path.expanduser("~/.config/hyprwhspr/recording_status")
@@ -326,32 +351,144 @@ def abrir_doc(q):
     return 1
 
 
+ESCRITO = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache/voz/run"), "voz", "escribi.json")
+MSG_CAMBIO = "Cambió la ventana, así que paré."
+
+
+def recordar_escrito(ventana, texto):
+    """Lo último que escribió Lexa y dónde, para mostrarlo en "¿Mando este mensaje?". Con dos textos seguidos no se sabe
+    si el último es todo el mensaje: se borra. Queda en memoria (carpeta de la sesión, solo tuya) y dura 5 minutos."""
+    try:
+        previo = escrito_en(ventana)
+        with os.fdopen(os.open(ESCRITO, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            json.dump({"ventana": ventana, "texto": "" if previo is not None else texto, "t": time.time()}, f)
+    except OSError:
+        pass
+
+
+def escrito_en(ventana, borrar=False):
+    """Texto que Lexa escribió en esa ventana ("" si fueron varios), o None."""
+    try:
+        with open(ESCRITO, encoding="utf-8") as f:
+            d = json.load(f)
+        if borrar:
+            os.remove(ESCRITO)
+        return d["texto"] if d["ventana"] == ventana and time.time() - d["t"] < 300 else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def misma_ventana(address, espera=0.0):
+    fin = time.time() + espera
+    while (ventana_activa().get("address") or "") != address:
+        if prueba() or time.time() >= fin:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def esperar_abierta(app, timeout=10, gracia=2.5):
+    """La ventana que acaba de abrir la orden anterior, ya enfocada, o None. Una app que ya estaba abierta puede no
+    abrir otra: pasada la gracia sirve la que tenga ese nombre."""
+    import voz_apps
+    try:
+        with open(os.environ.get("VOZ_FOTO_VENTANAS") or "", encoding="utf-8") as f:
+            antes = {c.get("address"): c.get("title") for c in json.load(f)}
+    except (OSError, ValueError, AttributeError):
+        antes = None
+    apps, t0 = None, time.time()
+    while True:
+        ahora = [c for c in clientes() if c.get("mapped", True) and not voz_ventanas.es_lexa(c)]
+        pasado = time.time() - t0
+        nueva = None
+        if antes is not None:
+            nueva = next((c for c in ahora if c.get("address") not in antes), None)
+            if not nueva and not app and pasado > 0.8:  # una página en el navegador abierto: cambia el título
+                nueva = next((c for c in ahora if antes.get(c.get("address")) != c.get("title") and not en_terminal(str(c.get("class") or ""))), None)
+        if not nueva and app and (pasado > gracia or prueba()):
+            apps = apps or voz_apps.indice()
+            try:
+                nueva = voz_ventanas.elegir(app, ahora, apps, por_titulo=False)
+            except voz_ventanas.Dudoso:
+                nueva = None
+        if nueva:
+            enfocar(nueva["address"])
+            if misma_ventana(nueva["address"], 1.5):
+                if not prueba():
+                    time.sleep(0.7)  # que termine de armarse y ponga el cursor en su lugar
+                return nueva
+        if prueba() or pasado > timeout:
+            return None
+        time.sleep(0.15)
+
+
+def lista_para_escribir():
+    """False si la orden anterior abrió una ventana y no apareció: no se escribe en otra."""
+    espera = os.environ.pop("VOZ_MANOS_ESPERA", "")
+    if not espera or esperar_abierta("" if espera == "1" else decodificar(espera)):
+        return True
+    avisar("No apareció la ventana, así que no escribí nada.")
+    return False
+
+
 def escribir(b64):
     try:
         texto = decodificar(b64)
     except Exception:
         print("voz-manos escribir: texto inválido", file=sys.stderr)
         return 2
-    clase = str(ventana_activa().get("class") or "").strip()
+    if not lista_para_escribir():
+        return 1
+    ventana = ventana_activa()
+    clase = str(ventana.get("class") or "").strip()
     if not clase:  # sin saber la ventana no se tipea: en una terminal cada Return ejecutaría
         avisar("No sé en qué ventana estoy")
         return 1
     if en_terminal(clase):
         avisar("No escribo en una terminal")
         return 1
+    address = ventana.get("address") or ""
+    renglon = ["-M", "shift", "-k", "Return", "-m", "shift"] if voz_ventanas.es_mensajes(ventana) else ["-k", "Return"]
     partes = texto.split("\n")
     for i, linea in enumerate(partes):
+        if i and not misma_ventana(address):
+            avisar(MSG_CAMBIO)
+            return 1
+        if i:
+            wtype_args(renglon)
         if linea:
             wtype_args(["-"], stdin=linea)
-        if i < len(partes) - 1:
-            wtype_args(["-k", "Return"])
+    recordar_escrito(address, texto)
     return 0
+
+
+def enter_manda(ventana):
+    """En una app de mensajes Enter manda: pregunta, y con el Sí comprueba que la ventana siga siendo la misma."""
+    if not voz_ventanas.es_mensajes(ventana):
+        return True
+    address = ventana.get("address") or ""
+    texto = escrito_en(address, borrar=True)
+    pregunta, detalle = "¿Mando el mensaje?", f"«{texto[:200]}»" if texto else "Lo que está escrito en esa ventana."
+    if prueba():
+        anotar(f"voz-tarjeta confirmar {pregunta} {detalle}")
+        si = (os.environ.get("VOZ_TARJETA_RESPUESTA") or "").strip().lower() in ("si", "sí", "yes", "1")
+    else:
+        si = voz_aviso.pregunta(pregunta, detalle=detalle, si="Sí", no="No", segundos=20, id="lexa-enter")
+    if not si:
+        avisar("No mandé nada")
+        return False
+    if not misma_ventana(address, 1.5):
+        avisar(MSG_CAMBIO)
+        return False
+    return True
 
 
 def tecla(nombre):
     nombre = nombre.strip().lower()
     if nombre not in TECLAS:
         avisar(f"No hay tecla «{nombre}»")
+        return 1
+    if not lista_para_escribir():
         return 1
     if nombre == "pegar" and pegar_va_a_terminal():
         if not confirmar_pegar_terminal():
@@ -360,7 +497,27 @@ def tecla(nombre):
     elif nombre in TECLAS_NO_TERMINAL and en_terminal():
         avisar("Esa tecla no se usa en una terminal")
         return 1
+    elif nombre == "enter" and not enter_manda(ventana_activa()):
+        return 1
     wtype_args(TECLAS[nombre])
+    return 0
+
+
+def controles():
+    """Mueve apenas el mouse sobre la ventana activa: Netflix esconde sus botones hasta que el mouse se mueve."""
+    v = ventana_activa()
+    try:
+        (x, y), (ancho, alto) = v["at"], v["size"]
+    except (KeyError, TypeError, ValueError):
+        avisar("No veo la ventana del video")
+        return 1
+    for d in (0, 12):
+        orden = f"hl.dsp.cursor.move({{ x = {int(x + ancho / 2) + d}, y = {int(y + alto / 2) + d} }})"
+        if prueba():
+            anotar(f"hyprctl dispatch {orden}")
+            continue
+        subprocess.run(["hyprctl", "dispatch", orden], capture_output=True, timeout=2)
+        time.sleep(0.15)
     return 0
 
 
@@ -490,10 +647,17 @@ def main():
         return tecla(sys.argv[2])
     if cmd == "esperar" and len(sys.argv) == 3:
         return esperar(sys.argv[2])
+    if cmd == "controles" and len(sys.argv) == 2:
+        return controles()
     if cmd == "dictar" and len(sys.argv) == 2:
         return dictar()
     if cmd == "mover-terminal" and len(sys.argv) == 4:
         return mover_terminal(sys.argv[2], sys.argv[3])
+    if cmd.startswith("claude-"):
+        import voz_claude
+        r = voz_claude.comando(types.SimpleNamespace(**globals()), cmd, sys.argv[2:])
+        if r is not None:
+            return r
     # órdenes extra de la extensión local opcional (voz_local.comando_manos); sin ella no existen
     extra = voz_extension.gancho("comando_manos")
     if extra:

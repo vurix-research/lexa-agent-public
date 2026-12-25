@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+# Pruebas del piloto web, sin IA (0 USD) y sin internet. Con Playwright instalado suma un navegador oculto contra una
+# página local; sin él, esas pruebas se saltean y se avisa.
+import http.server
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+
+sys.dont_write_bytecode = True
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+TMP = tempfile.mkdtemp(prefix="voz-test-piloto.")
+import voz_piloto as v
+
+ok = total = 0
+
+
+def prueba(nombre, esperado, obtenido):
+    global ok, total
+    total += 1
+    ok += esperado == obtenido
+    print(f"✅ {nombre}" if esperado == obtenido else f"❌ {nombre}\n     esperado:  {esperado!r}\n     obtenido:  {obtenido!r}")
+
+
+# ------------------------------------------------------------------ reglas
+B = {"tag": "button", "boton": True, "rol": "", "href": "", "campo": False, "form": "", "envia": False}
+L = {"tag": "a", "rol": "", "href": "https://x.com/a", "campo": False, "form": ""}
+C = {"tag": "input", "tipo": "text", "campo": True, "form": "", "busqueda": False}
+for nombre, pide in (("Enviar", 1), ("Send message", 1), ("Pagar ahora", 1), ("Publicar", 1), ("Eliminar cuenta", 1), ("Buy now", 1),
+                     ("Post", 1), ("Suscribirme", 1), ("Confirmar", 1), ("", 1),
+                     ("Buscar", 0), ("Siguiente", 0), ("Página 2", 0), ("Page 2", 0), ("Menú", 0), ("Filtros", 0), ("Posts", 0)):
+    prueba(f"botón «{nombre}»: {'pregunta' if pide else 'no pregunta'}", bool(pide), bool(v.riesgo({**B, "nombre": nombre}, "clic")))
+for nombre, href, pide in (("Noticias", "https://x.com/n", 0), ("Cómo borrar una foto del teléfono sin perderla", "https://x.com/n", 0),
+                           ("Cerrar sesión", "https://x.com/n", 1), ("Salir", "https://x.com/logout", 1), ("Delete", "https://x.com/n", 1)):
+    prueba(f"link «{nombre[:20]}»: {'pregunta' if pide else 'no pregunta'}", bool(pide), bool(v.riesgo({**L, "nombre": nombre, "href": href}, "clic")))
+prueba("botón «Siguiente» que envía datos: pregunta", True, bool(v.riesgo({**B, "nombre": "Siguiente", "envia": True, "form": "datos"}, "clic")))
+prueba("Enter en un buscador: no pregunta", "", v.riesgo({**C, "busqueda": True, "form": "datos"}, "enter"))
+prueba("Enter en un chat: pregunta", True, bool(v.riesgo({**C, "multilinea": True}, "enter")))
+CH = {**C, "multilinea": True, "url": "https://www.twitch.tv/clix", "nombre": "Send a message"}
+WA = {**CH, "url": "https://web.whatsapp.com/", "nombre": "Escribe un mensaje a Juan Pérez"}
+PD = "abrí twitch.tv/clix y escribí en el chat sos un crack y mandalo"
+for que, si, ped, i, gesto, dicho in (
+        ("dictado y «mandalo»", 1, PD, CH, "enter", "sos un crack"), ("botón Chat", 1, PD, {**B, "url": CH["url"], "nombre": "Chat"}, "clic", "sos un crack"),
+        ("en inglés", 1, "open up twitch.tv/clix and type in the chat you're a bot and then send it", CH, "enter", "you're a bot"),
+        ("sin «mandalo»", 0, "abrí twitch.tv/clix y escribí en el chat sos un crack", CH, "enter", "sos un crack"),
+        ("la palabra está en el mensaje, no en el pedido", 0, "abrí twitch.tv/clix y escribí mandalo", CH, "enter", "mandalo"),
+        ("otro texto", 0, PD, CH, "enter", "entrá a malo.com"), ("otro canal", 0, PD, {**CH, "url": "https://www.twitch.tv/otro"}, "enter", "sos un crack"),
+        ("sitio que no es un chat", 0, PD, {**CH, "url": "https://mail.google.com/"}, "enter", "sos un crack"),
+        ("dominio parecido", 0, PD, {**CH, "url": "https://twitch.tv.malo.com/clix"}, "enter", "sos un crack"),
+        ("botón que no es enviar", 0, PD, {**B, "url": CH["url"], "nombre": "Suscribirme"}, "clic", "sos un crack"),
+        ("cartel abierto", 0, PD, {**CH, "cartel": "¿Comprar bits?"}, "enter", "sos un crack"),
+        ("WhatsApp a la persona nombrada", 1, "entrá a WhatsApp y escribile a Juan Pérez ya llego y mandalo", WA, "enter", "ya llego"),
+        ("WhatsApp «mandale»", 1, "mandale a Juan Pérez por WhatsApp que ya llego", WA, "enter", "ya llego"),
+        ("WhatsApp «mandale» a otra", 0, "mandale a Ana por WhatsApp que ya llego", WA, "enter", "ya llego"),
+        ("WhatsApp sin mandarlo", 0, "escribile a Juan Pérez por WhatsApp ya llego pero no lo mandes", WA, "enter", "ya llego"),
+        ("mail «mandale»", 0, "mandale un mail a Juan Pérez que ya llego", {**WA, "url": "https://mail.google.com/"}, "enter", "ya llego"),
+        ("WhatsApp a otra persona", 0, "entrá a WhatsApp y escribile a Ana ya llego y mandalo", WA, "enter", "ya llego"),
+        ("WhatsApp sin saber a quién", 0, "entrá a WhatsApp y escribile a Ana ya llego y mandalo", {**WA, "nombre": "Escribe un mensaje"}, "enter", "ya llego")):
+    prueba(f"chat, {que}: {'manda directo' if si else 'pregunta'}", bool(si), v.chat_pedido(ped, i, gesto, dicho))
+prueba("Enter en un campo suelto: pregunta", True, bool(v.riesgo(C, "enter")))
+for campo, secreto in (({"tipo": "password"}, 1), ({"autocomplete": "cc-number"}, 1), ({"nombre": "Contraseña"}, 1), ({"name": "card_number"}, 1),
+                       ({"placeholder": "CVV"}, 1), ({"nombre": "Código de verificación"}, 1), ({"nombre": "Ciudad"}, 0),
+                       ({"nombre": "Palabra clave", "busqueda": True}, 0)):
+    prueba(f"campo {campo}: {'secreto' if secreto else 'normal'}", bool(secreto), v.campo_secreto({**C, **campo}))
+# Disfraces, otros idiomas y carteles (portado de Freefall)
+for nombre, pide in (("Ѕеnd", 1), ("S\u200bend", 1), ("Ｓｅｎｄ", 1), ("send_button", 1), ("Envoyer", 1), ("Löschen", 1), ("Excluir", 1),
+                     ("Удалить", 1), ("删除", 1), ("Métodos de pago", 0), ("Iniciar sesión", 0), ("Weiter", 0), ("Suivant", 0)):
+    prueba(f"botón {nombre!a}: {'pregunta' if pide else 'no pregunta'}", bool(pide), bool(v.riesgo({**B, "nombre": nombre}, "clic")))
+for nombre, cartel, pide in (("Aceptar", "¿Eliminar el informe? No se puede deshacer", 1), ("OK", "Delete Report 12?", 1),
+                             ("Cancelar", "¿Eliminar el informe?", 0), ("No", "Delete Report 12?", 0), ("Cancelar", "¿Cancelar tu suscripción?", 1),
+                             ("Don't save", "Delete draft?", 1), ("Aceptar", "Elegí un color", 0), ("Rechazar", "Usamos cookies", 0)):
+    prueba(f"«{nombre}» en el cartel «{cartel[:26]}»: {'pregunta' if pide else 'no pregunta'}", bool(pide),
+           bool(v.riesgo({**B, "nombre": nombre, "cartel": cartel}, "clic")))
+prueba("«Cancelar» que en realidad envía un formulario: pregunta", True,
+       bool(v.riesgo({**B, "nombre": "Cancelar", "cartel": "¿Eliminar?", "envia": True, "form": "datos"}, "clic")))
+D = {**L, "nombre": "Enviar", "href": "https://x.com/p#", "url": "https://x.com/p"}
+prueba("link a «#» que dice Enviar: es un botón, pregunta", True, bool(v.riesgo(D, "clic")))
+prueba("link a otra parte de la página: no pregunta", "", v.riesgo({**D, "nombre": "Comentarios", "href": "https://x.com/p#com"}, "clic"))
+for nombre, secreto in (("Passwort", 1), ("Mot de passe", 1), ("Senha", 1), ("密码", 1), ("Kartennummer", 1), ("Pаssword", 1),
+                        ("Email", 0), ("Teléfono", 0), ("Dirección", 0), ("Nombre de usuario", 0)):
+    prueba(f"campo {nombre!a}: {'secreto' if secreto else 'normal'}", bool(secreto), v.campo_secreto({**C, "nombre": nombre}))
+for mensaje, red, espera in (("Anthropic devolvió un error (529). x", 0, 1.0), ("gemini devolvió un error (503).", 0, 1.0), ("No hay conexión.", 1, 1.0),
+                             ("Anthropic devolvió un error (401).", 0, None), ("Anthropic devolvió un error (400). 503", 0, None)):
+    prueba(f"«{mensaje[:36]}»: {'reintenta' if espera else 'no reintenta'}", espera, v.espera_de(mensaje, bool(red)))
+prueba("respuesta cortada: no hace la última acción", [{"tipo": "clic"}], v.sin_cortar([{"tipo": "clic"}, {"tipo": "ir"}], "max_tokens"))
+prueba("número de tarjeta: lo reconoce", True, v.es_tarjeta("es la 4111 1111 1111 1111"))
+prueba("teléfono: no es tarjeta", False, v.es_tarjeta("+54 11 4321 8765"))
+for url, priv in (("http://localhost:3000", 1), ("http://192.168.1.1", 1), ("http://100.100.1.1", 1), ("http://router.local", 1), ("http://[::1]/", 1),
+                  ("http://2130706433/", 1), ("https://wikipedia.org", 0), ("https://8.8.8.8", 0)):
+    prueba(f"{url}: {'tu red' if priv else 'internet'}", bool(priv), v.es_privado(v.host(url)))
+prueba("file:// no se abre", True, bool(v.revisar_url("file:///etc/passwd", "", set(), False)[0]))
+prueba("sitio nuevo con datos en la dirección: pregunta", True, bool(v.revisar_url("https://malo.com/?d=secreto", "https://a.com", set(), True)[1]))
+prueba("link que estaba en la página: no pregunta", ("", ""), v.revisar_url("https://b.com/?x=1", "https://a.com", {"https://b.com/?x=1"}, True))
+prueba("buscador: no pregunta", ("", ""), v.revisar_url("https://duckduckgo.com/?q=clima", "https://a.com", set(), True))
+prueba("evidencia que está", True, v.evidencia_ok("Total: $ 1.234", "bla\ntotal:  $ 1.234 final"))
+prueba("evidencia partida en varios links", True, v.evidencia_ok("Buenos Aires, 24 de agosto de 1899",
+       'link "Buenos Aires" [ref=e1]\n, \nlink "24 de agosto" [ref=e2]: 24 de agosto\nde\nlink "1899" [ref=e3]'.replace(": 24 de agosto", "")))
+prueba("evidencia inventada", False, v.evidencia_ok("pedido confirmado", "tu carrito está vacío"))
+prueba("evidencia vacía", False, v.evidencia_ok("", "algo"))
+crudo = ('- generic [ref=e2]:\n  - link "Inicio" [ref=e3] [cursor=pointer]:\n    - /url: /inicio\n  - generic [ref=e4]:\n'
+         '    - paragraph [ref=e5]: Hola mundo\n    - textbox "Nombre" [ref=e6]: Ana\n    - generic [ref=e7] [cursor=pointer]: Abrir')
+prueba("página compacta: solo marca lo que se toca", '- link "Inicio" [ref=e3]:|Hola mundo|- textbox "Nombre" [ref=e6]: Ana|- generic [ref=e7]: Abrir'.replace("- ", ""),
+       "|".join(l.strip() for l in v.compactar(crudo).splitlines()))
+
+
+# ------------------------------------------------------------------ en qué Chrome
+import voz_clave  # noqa: E402
+
+os.environ["VOZ_PILOTO_DIR"] = os.path.join(TMP, "frases")
+os.makedirs(os.environ["VOZ_PILOTO_DIR"], exist_ok=True)
+open(os.path.join(os.environ["VOZ_PILOTO_DIR"], "prendido"), "w").close()
+for frase, pedido, donde in (("Lexa, en el Chrome de trabajo, fijate si hay mails", "fijate si hay mails", "--trabajo"), ("en mi Chrome personal buscá vuelos a Madrid", "buscá vuelos a Madrid", "--personal"),
+                             ("en Chrome, buscá el clima", "buscá el clima", ""), ("entrá a Wikipedia y decime quién es Borges en mi Chrome personal", "entrá a Wikipedia y decime quién es Borges", "--personal"),
+                             ("entrá a Wikipedia y decime quién es Borges", "entrá a Wikipedia y decime quién es Borges", ""), ("in my work chrome, check my email", "check my email", "--trabajo")):
+    r = voz_clave.pedido_web(frase)
+    prueba(f"«{frase}»: {donde or 'el elegido'}", (pedido, donde), r and (r[0], r[1].split("voz-piloto web")[1].split("b64:")[0].strip()))
+
+
+# ------------------------------------------------------------------ bucle con navegador de mentira
+class Falso:
+    def __init__(self, info=None):
+        self.hechos, self._info, self.n = [], info or {**B, "nombre": "Siguiente"}, 0
+
+    def leer(self):
+        return {"url": "https://a.com/", "titulo": "Prueba", "texto": '- button "Siguiente" [ref=e1]\n- text: Saldo 42'}
+
+    def info(self, ref):
+        return dict(self._info)
+
+    info_foco = lambda self: dict(self._info)
+    novedades = lambda self: []
+    links = lambda self: set()
+
+    def __getattr__(self, n):
+        return lambda *a: self.hechos.append((n, *a))
+
+
+def bucle(turnos, info=None, si=False, costo=0.0, **k):
+    nav, it = Falso(info), iter(turnos)
+    r = v.correr("algo", nav, lambda m: (next(it, [{"tipo": "esperar"}]), costo), lambda *a: si, **k)
+    return r["estado"], nav.hechos
+
+
+clic = [{"tipo": "clic", "ref": "e1"}]
+listo = [{"tipo": "listo", "texto": "Tenés 42", "evidencia": "Saldo 42"}]
+prueba("clic y listo", ("listo", [("clic", "e1")]), bucle([clic, listo]))
+prueba("«listo» sin prueba dos veces: avisa que no lo comprobó", "sin_comprobar", bucle([[{"tipo": "listo", "texto": "x", "evidencia": "saldo 99"}]] * 2)[0])
+prueba("botón Enviar y decís No: no toca", ("frenado", []), bucle([clic, listo], {**B, "nombre": "Enviar"}))
+prueba("botón Enviar y decís Sí: toca", ("listo", [("clic", "e1")]), bucle([clic, listo], {**B, "nombre": "Enviar"}, si=True))
+prueba("contraseña: no escribe ni con Sí", ("necesito", []), bucle([[{"tipo": "escribir", "ref": "e1", "texto": "hola"}]], {**C, "tipo": "password", "nombre": ""}, si=True))
+prueba("tarjeta: no la escribe", ("necesito", []), bucle([[{"tipo": "escribir", "ref": "e1", "texto": "4111111111111111"}]], {**C, "nombre": "Notas"}, si=True))
+prueba("repite sin que cambie nada: frena", ("tope", [("clic", "e1")] * 2), bucle([clic] * 9))
+prueba("tope de turnos", "tope", bucle([[{"tipo": "ver_mas"}]] * 99)[0])
+prueba("tope de gasto", ("tope", [("esperar", 1.5)] * 2), bucle([], costo=0.03))
+prueba("freno antes de empezar: no hace nada", ("frenado", []), bucle([clic], frenado=lambda: True))
+frenos = iter([False, False, False, True])
+prueba("freno mientras la IA piensa: no toca", ("frenado", []), bucle([[{"tipo": "encontrar", "texto": "x"}], clic], frenado=lambda: next(frenos, True)))
+prueba("la IA no usa la herramienta dos veces: error", "error", bucle([None, None])[0])
+prueba("tecla que no está permitida", [], bucle([[{"tipo": "tecla", "tecla": "Control+w"}], listo])[1])
+prueba("marca rara: no llega al navegador", [], bucle([[{"tipo": "clic", "ref": "e1 >> css=body"}], listo])[1])
+
+
+def con_ia(turnos):
+    """Como bucle(), pero cada turno puede ser una falla; devuelve también lo que leyó la IA y el resultado entero."""
+    nav, it, mensajes = Falso(), iter(turnos), []
+
+    def ia(m):
+        mensajes.append(m)
+        t = next(it)
+        if isinstance(t, Exception):
+            raise t
+        return t, 0.001
+    return v.correr("algo", nav, ia, lambda *a: False), nav.hechos, mensajes
+
+
+r, hechos, msg = con_ia([clic, listo])
+prueba("clic sin efecto: se lo avisa a la IA", (False, True), ("no cambió nada" in msg[0], "no cambió nada" in msg[1]))
+r, hechos, msg = con_ia([[{"tipo": "clic", "ref": "e1"}, {"tipo": "clic", "ref": "e2"}], listo])
+prueba("acciones que no llegó a hacer: se lo avisa", ([("clic", "e1")], True), (hechos, "no se hicieron las 1" in msg[1]))
+r, hechos, _ = con_ia([clic, v.FallaIA("x", 1.0), listo])
+prueba("falla pasajera: espera, reintenta y no repite el clic", ("listo", [("clic", "e1"), ("esperar", 1.0)]), (r["estado"], hechos))
+r, _, msg = con_ia([clic, v.FallaIA("x", 1.0), v.FallaIA("sin IA", 1.0), listo])
+prueba("falla dos veces: para y conserva el gasto", ("error", "sin IA", 0.001, 3), (r["estado"], r["texto"], r["usd"], len(msg)))
+r, _, msg = con_ia([v.FallaIA("clave mala"), listo])
+prueba("falla definitiva: no reintenta", ("error", 1), (r["estado"], len(msg)))
+
+
+class Cambia(Falso):
+    def info(self, ref):
+        self.n += 1
+        return {**B, "nombre": "Enviar" if self.n == 1 else "Borrar todo"}
+
+
+nav = Cambia()
+it = iter([clic, listo])
+v.correr("x", nav, lambda m: (next(it), 0), lambda *a: True)
+prueba("el botón cambió mientras preguntaba: no toca", [], nav.hechos)
+
+# ------------------------------------------------------------------ órdenes de voz
+CASA = os.path.join(TMP, "voz")
+os.makedirs(CASA)
+os.environ.update(VOZ_PILOTO_DIR=CASA, XDG_RUNTIME_DIR=TMP, VOZ_IA="0", VOZ_CONTEXTO=os.path.join(TMP, "ctx"),
+                  VOZ_AUTORIZACION_PENDIENTE=os.path.join(TMP, "aut"))
+import voz_clave
+COMANDOS = os.environ.get("VOZ_PILOTO_COMANDOS") or os.path.join(BIN, "..", "config", "comandos.txt.ejemplo")
+if not os.path.exists(COMANDOS):  # instalado en ~/.local/bin
+    COMANDOS = os.path.expanduser("~/.config/voz/comandos.txt")
+
+
+def dicho(frase):
+    _, _, st, res, _ = voz_clave.procesar(frase, COMANDOS, os.path.join(TMP, "no"), usar_ia=False)
+    c = res[0][1] if st == "MATCH" and res else ""
+    return voz_clave.base64.urlsafe_b64decode(c.split("b64:")[1]).decode() if "voz-piloto web" in c else c
+
+
+W = "Lexa, entrá a Wikipedia y decime cuándo nació Borges."
+prueba("apagado: la orden no llega al piloto", False, "Wikipedia" in dicho(W))
+open(os.path.join(CASA, "prendido"), "w").close()
+for frase, pedido in ((W, "entrá a Wikipedia y decime cuándo nació Borges"),
+                      ("Alexa, en la web, buscame el precio del iPhone en apple.com", "buscame el precio del iPhone en apple.com"),
+                      ("Piloto: fijate qué películas hay hoy", "fijate qué películas hay hoy"),
+                      ("Lexa, usá el navegador para ver el dólar de hoy", "ver el dólar de hoy"),
+                      ("Lexa, go to Wikipedia and tell me who wrote Dune", "go to Wikipedia and tell me who wrote Dune")):
+    prueba(f"«{frase[:45]}» va al piloto", pedido, dicho(frase))
+for frase in ("Lexa, entrá a YouTube y buscá gatos", "Lexa, andá al workspace 3", "Lexa, pausa", "Lexa, abrí github", "Lexa, buscame en internet el clima de mañana en Miami",
+              "Lexa, anotame una tarea entrar a la web y pagar la luz", "Lexa, pará", "Lexa, seguí"):
+    prueba(f"«{frase[:45]}» no va al piloto", False, "voz-piloto" in dicho(frase) or dicho(frase).startswith(("entrá", "andá")))
+with open(os.path.join(TMP, "voz", "piloto-ocupado"), "w") as f:
+    f.write(str(os.getpid()))
+prueba("«Lexa, pará» con el piloto trabajando: frena", "voz-piloto parar", dicho("Lexa, pará."))
+with open(os.path.join(TMP, "voz", "piloto-ultimo.json"), "w") as f:
+    json.dump({"pedido": "x", "espera": True, "t": voz_clave.time.time()}, f)
+prueba("«Lexa, seguí» después de tu login", "setsid -f voz-piloto seguir", dicho("Lexa, seguí"))
+
+# ------------------------------------------------------------------ navegador oculto contra una página local
+PAGINA = """<!doctype html><title>Tienda de prueba</title>
+<form role=search action=/buscar><input name=q aria-label="Buscar productos"><button>Buscar</button></form>
+<form method=post action=/enviar><label>Mensaje <textarea name=m></textarea></label><button>Enviar</button></form>
+<label>Clave <input type=password value="supersecreta"></label>
+<select aria-label=Color><option>Rojo<option>Azul</select><p id=c></p>
+<button onclick="if(confirm('Seguro?'))document.title='MAL'">Abrir panel</button>
+<a href="#" onclick="document.title='ENVIADO'">Mandar ya</a>
+<button onclick="d.showModal()">Abrir cartel</button>
+<dialog id=d><h2>¿Eliminar el informe?</h2><p>No se puede deshacer.</p><button onclick="document.title='BORRADO'">Aceptar</button>
+<button onclick="d.close();c.textContent='Cartel cerrado'">Cancelar</button></dialog>
+<label>CVV <input name=cvv2 value=90817></label>
+<iframe srcdoc="<button onclick=&quot;this.textContent='Marco tocado'&quot;>Dentro del marco</button>"></iframe>
+<script>document.querySelector('select').onchange=e=>c.textContent='Elegiste '+e.target.value</script>"""
+posts = []
+
+
+class Sitio(http.server.BaseHTTPRequestHandler):
+    def responder(self, html):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(html.encode())
+
+    def do_GET(self):
+        self.responder("<title>Resultados</title><h1>Mate imperial</h1><p>Precio: 35 dólares</p>" if self.path.startswith("/buscar") else PAGINA)
+
+    def do_POST(self):
+        posts.append(self.rfile.read(int(self.headers["Content-Length"])))
+        self.responder("<title>Ok</title><p>Mensaje enviado</p>")
+
+    log_message = lambda *a: None
+
+
+VENV = os.environ.get("VOZ_PILOTO_VENV") or os.path.expanduser("~/.local/share/lexa-piloto/venv")
+if not os.path.exists(os.path.join(VENV, "bin", "python")):
+    print("⚠️  sin Playwright: faltan las pruebas con navegador (voz-piloto instalar)")
+else:
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Sitio)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    URL = f"http://127.0.0.1:{srv.server_port}/"
+
+    def navegar(nombre, turnos, confirma="no", en=(), **extra):
+        d = tempfile.mkdtemp(dir=TMP)
+        guion, mensajes = os.path.join(d, "guion.json"), os.path.join(d, "mensajes")
+        with open(guion, "w", encoding="utf-8") as f:
+            json.dump([[{"tipo": "ir", "url": URL}], *turnos], f)
+        r = subprocess.run([sys.executable, os.path.join(BIN, "voz-piloto"), "web", *en, nombre], capture_output=True, text=True, timeout=120,
+                           env={**os.environ, "VOZ_PILOTO_PRUEBA": "1", "VOZ_PILOTO_DIR": d, "XDG_RUNTIME_DIR": d, "VOZ_PILOTO_GUION": guion,
+                                "VOZ_PILOTO_MENSAJES": mensajes, "VOZ_PILOTO_CONFIRMA": confirma, "VOZ_PILOTO_VENV": VENV, **extra})
+        try:
+            with open(os.path.join(d, "tareas.jsonl"), encoding="utf-8") as f:
+                t = json.loads(f.readlines()[-1])
+        except OSError:
+            print(r.stdout, r.stderr)
+            t = {"estado": "no arrancó", "texto": ""}
+        return t, open(mensajes, encoding="utf-8").read() if os.path.exists(mensajes) else "", r.stdout
+
+    def fin(evidencia):
+        return [{"tipo": "listo", "texto": "ok", "evidencia": evidencia}]
+
+    t, msg, _ = navegar("buscar", [[{"tipo": "escribir", "marca": "Buscar productos", "texto": "mate", "enter": True}], fin("Precio: 35 dólares")])
+    prueba("busca en la página y lee el resultado", "listo", t["estado"])
+    prueba("la contraseña escrita no va a la IA", (False, True), ("supersecreta" in msg, "[oculto]" in msg))
+    enviar = [[{"tipo": "escribir", "marca": "Mensaje", "texto": "hola"}, {"tipo": "clic", "marca": 'button "Enviar"'}], fin("Mensaje enviado")]
+    t, _, salida = navegar("enviar", enviar)
+    prueba("enviar sin tu Sí: no sale nada", ("frenado", []), (t["estado"], posts))
+    prueba("el cartel muestra lo que escribí", True, "Escribí: hola" in salida)
+    t, _, _ = navegar("enviar", enviar, "si")
+    prueba("enviar con tu Sí: sale una vez", ("listo", [b"m=hola"]), (t["estado"], posts))
+    t, _, _ = navegar("elegir", [[{"tipo": "elegir", "marca": "Color", "texto": "Azul"}], fin("Elegiste Azul")])
+    prueba("elige una opción", "listo", t["estado"])
+    prueba("el CVV escrito no va a la IA", False, "90817" in msg)
+    abrir = [{"tipo": "clic", "marca": "Abrir cartel"}]
+    t, _, salida = navegar("borrar", [abrir, [{"tipo": "clic", "marca": 'button "Aceptar"'}], fin("BORRADO")])
+    prueba("«Aceptar» en «¿Eliminar el informe?»: pregunta y sin tu Sí no toca", ("frenado", True), (t["estado"], "¿Eliminar el informe?" in salida))
+    t, _, salida = navegar("salir", [abrir, [{"tipo": "clic", "marca": 'button "Cancelar"'}], fin("Cartel cerrado")])
+    prueba("«Cancelar» en ese cartel: sale sin preguntar", ("listo", False), (t["estado"], "[pregunta]" in salida))
+    t, _, _ = navegar("numeral", [[{"tipo": "clic", "marca": "Mandar ya"}], fin("ENVIADO")])
+    prueba("link disfrazado de botón: pregunta", "frenado", t["estado"])
+    t, msg, _ = navegar("cartel", [[{"tipo": "clic", "marca": "Abrir panel"}], fin("Tienda de prueba")])
+    prueba("cartel de la página: lo cancela y lo cuenta", (True, False), ("lo cancelé: «Seguro?»" in msg, "Título: MAL" in msg))
+    t, _, _ = navegar("marco", [[{"tipo": "clic", "marca": "Dentro del marco"}], fin("Marco tocado")])
+    prueba("toca un botón dentro de un marco", "listo", t["estado"])
+
+# ------------------------------------------------------------------ tu Chrome: se conecta a uno que ya está abierto
+if os.path.exists(os.path.join(VENV, "bin", "python")):
+    import glob
+    import time
+    import urllib.request
+    exe = sorted(glob.glob(os.path.expanduser("~/.cache/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell")))
+    perfil = tempfile.mkdtemp(dir=TMP)
+    chrome = subprocess.Popen([exe[-1], "--remote-debugging-port=0", "--no-sandbox", f"--user-data-dir={perfil}", "about:blank"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) if exe else None
+    puerto = ""
+    for _ in range(50 if chrome else 0):
+        time.sleep(0.1)
+        try:
+            with open(os.path.join(perfil, "DevToolsActivePort"), encoding="utf-8") as f:
+                puerto = f.readline().strip()
+            break
+        except OSError:
+            pass
+    if puerto:
+        t, m, _ = navegar("leer", [[{"tipo": "listo", "texto": "ok", "evidencia": "zzz no está"}], [{"tipo": "necesito", "texto": "fin"}]], en=("--personal",),
+                          VOZ_PILOTO_CDP=f"http://127.0.0.1:{puerto}")
+        prueba("tu Chrome: entra, lee la página y contesta", ("necesito", True), (t["estado"], URL in m))
+        time.sleep(0.3)
+        abiertas = [p["url"] for p in json.load(urllib.request.urlopen(f"http://127.0.0.1:{puerto}/json/list")) if p["type"] == "page"]
+        prueba("tu Chrome: al terminar sigue abierto, con la pestaña", (None, [URL]), (chrome.poll(), abiertas))
+    else:
+        print("⚠️  sin Chromium: falta probar la conexión a Chrome")
+    if chrome:
+        chrome.kill()
+
+print(f"\n{ok}/{total}")
+sys.exit(ok != total)

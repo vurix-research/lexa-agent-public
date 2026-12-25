@@ -51,5 +51,103 @@ b = vf.bloques_visibles("Hola.\n\nOtro párrafo.\n\n" + TABLA)
 prueba("visible: bloques p, p, tabla", [x[0] for x in b] == ["p", "p", "tabla"])
 prueba("compactar conserva párrafos", vf.compactar("**Uno.**\nsigue\n\nDos.") == "Uno. sigue\n\nDos.")
 
+import io, json, time  # noqa: E401,E402
+import voz_xai as x  # noqa: E402
+cabe_real, x.cabe = x.cabe, lambda t, s="xai": True      # el tope de verdad no decide estas pruebas
+x._clave_llavero = lambda: "prueba"
+x._valor = lambda ruta, nombre: ""
+pedido = {}
+
+
+class Falsa(io.BytesIO):
+    status = 200
+
+
+def falso(cuerpo, cab):
+    pedido.update(json.loads(cuerpo))
+    return Falsa(b"pcm" * 9000)
+
+
+sonido = list(x.flujo("hola", 22050, 1.15, "es", pedir=falso))
+prueba("xAI en español: Iris y es-MX (con es-AR decía 'Del' por 'Dale')", (pedido["voice_id"], pedido["language"], pedido["speed"]) == ("iris", "es-MX", 1.15))
+prueba("xAI: el audio llega de a pedazos y entero", len(sonido) > 1 and b"".join(sonido) == b"pcm" * 9000)
+list(x.flujo("hi", 22050, 1, "en", pedir=falso))
+prueba("xAI en inglés: Eve", (pedido["voice_id"], pedido["language"]) == ("eve", "en"))
+Falsa.status = 429
+prueba("xAI sin crédito: None, sigue la voz local", x.flujo("hola", 22050, 1, "es", pedir=falso) is None)
+x.cabe = lambda t, s="xai": False
+prueba("tope del mes: no sale ningún pedido y el cartel dice por qué",
+       x.flujo("hola", 22050, 1, "es", pedir=lambda *a: 1 / 0) is None and x.motivo == x.TOPE)
+x.cabe = lambda t, s="xai": True
+
+import tempfile  # noqa: E402
+import voz_eleven as e  # noqa: E402
+os.environ["XDG_CACHE_HOME"] = tempfile.mkdtemp()
+e._clave, e._valor = "sk_prueba", lambda ruta, nombre: ""
+VOCES = [{"voice_id": "vieja", "category": "premade", "labels": {"language": "es", "gender": "female"}},
+         {"voice_id": "ingles", "category": "professional", "labels": {"gender": "female"}, "verified_languages": [{"language": "en"}]},
+         {"voice_id": "nueva", "category": "professional", "labels": {"gender": "male"}, "verified_languages": [{"language": "es"}]}]
+visto = []
+
+
+def eleven(estados=(), voces=VOCES):
+    """Red falsa: la lista de voces y, por cada pedido de audio, el estado que toque (200 si se acaban)."""
+    estados = list(estados)
+
+    def pedir(metodo, ruta, cuerpo=None):
+        visto.append((metodo, ruta, json.loads(cuerpo) if cuerpo else None))
+        r = Falsa(json.dumps({"voices": voces}).encode() if metodo == "GET" else b"pcm" * 9000)
+        r.status = 200 if metodo == "GET" or not estados else estados.pop(0)
+        return r
+    return pedir
+
+
+prueba("ElevenLabs: voz que hable el idioma y no de las que se dan de baja", (e.elegir(VOCES, "es"), e.elegir(VOCES, "en"), e.elegir([], "es")) == ("nueva", "ingles", ""))
+sonido = list(e.flujo("hola", 22050, 1.35, "es", pedir=eleven()))
+prueba("ElevenLabs: mismo audio que xAI, de a pedazos", len(sonido) > 1 and b"".join(sonido) == b"pcm" * 9000)
+m, ruta, cu = visto[-1]
+prueba("ElevenLabs: pedido", ruta == "/v1/text-to-speech/nueva/stream?output_format=pcm_22050"
+       and cu == {"text": "hola", "model_id": "eleven_flash_v2_5", "language_code": "es", "voice_settings": {"speed": 1.2}})
+visto.clear()
+list(e.flujo("hola", 22050, 1, "es", pedir=eleven()))
+prueba("ElevenLabs: la voz queda guardada, no se pregunta cada vez", [v[0] for v in visto] == ["POST"])
+visto.clear()
+ok = e.flujo("hola", 22050, 1, "es", pedir=eleven([404]))
+prueba("ElevenLabs: si dieron de baja la voz, busca otra una vez", ok is not None and [v[0] for v in visto] == ["POST", "GET", "POST"])
+prueba("ElevenLabs sin crédito: None, sin reintentar", e.flujo("hola", 22050, 1, "es", pedir=eleven([401])) is None)
+prueba("ElevenLabs siempre 404: None, sin quedarse dando vueltas", e.flujo("hola", 22050, 1, "es", pedir=eleven([404, 404])) is None)
+e._clave = "sk_otra_cuenta"
+prueba("ElevenLabs: cuenta sin voces, lo dice", e.flujo("hola", 22050, 1, "es", pedir=eleven(voces=[])) is None and e.motivo == e.SIN_VOCES)
+x.cabe = lambda t, s="xai": False
+prueba("ElevenLabs: tope del mes, no sale ningún pedido", e.flujo("hola", 22050, 1, "es", pedir=lambda *a: 1 / 0) is None and e.motivo == x.TOPE)
+os.environ["VOZ_TTS"] = "eleven"
+prueba("VOZ_TTS=eleven elige ElevenLabs", h.motor_natural() is e)
+os.environ["VOZ_TTS"] = "local"
+prueba("VOZ_TTS=local: ninguna", h.motor_natural() is None)
+del os.environ["VOZ_TTS"]
+x.cabe = cabe_real
+os.environ["LEXA_BOT_DATA"], os.environ["LEXA_BOT_BUDGET_USD"] = tempfile.mkdtemp(), "1"
+prueba("tope de verdad: sin gasto, las dos voces pueden hablar", (x.cabe("hola"), x.cabe("hola", "eleven")) == (True, True))
+with open(os.path.join(os.environ["LEXA_BOT_DATA"], "servicios.jsonl"), "w", encoding="utf-8") as f:
+    f.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "servicio": "eleven", "letras": 24_900}) + "\n")   # 0,996 USD
+prueba("tope de verdad: con 0,004 USD libres entra xAI (más barata) y no ElevenLabs",
+       (x.cabe("a" * 200), x.cabe("a" * 200, "eleven")) == (True, False))
+dichos = []
+x.activa, x.flujo = lambda: True, lambda t, r, v, i: dichos.append(i) or iter([b"pcm"])
+h.valor_config = lambda n: ""
+h.flujo_xai(["Ya moví la ventana."]), h.flujo_xai(["The window is open."])
+prueba("el español también va con la voz premium", dichos == ["es", "en"])
+h.valor_config = lambda n: "local" if n == "VOZ_TTS_ES" else ""
+prueba("VOZ_TTS_ES=local: queda en la compu", h.flujo_xai(["Ya moví la ventana."]) is None)
+
+ms = h.RATE // 1000 * 2
+fuerte, quieto = (b"\x00\x10" * (h.RATE // 1000)), bytes(ms)
+crudo = quieto * 300 + fuerte * 200 + quieto * 150 + fuerte * 200 + quieto * 400
+pedazos = [crudo[i:i + 777] for i in range(0, len(crudo), 777)]       # cortes en cualquier lado, también a mitad de muestra
+limpio = b"".join(h.sin_colas(iter(pedazos)))
+prueba("silencios: saca los de las puntas y deja la pausa de adentro", abs(len(limpio) / ms - (20 + 550 + 220)) < 25)
+prueba("silencios: no pierde nada de voz", limpio.count(b"\x00\x10") >= 400 * (h.RATE // 1000) - 300)
+prueba("silencios: puro silencio no suena", b"".join(h.sin_colas([quieto * 500])) == b"")
+
 print(f"hablar {OK}/{TOTAL} OK")
 sys.exit(0 if OK == TOTAL else 1)

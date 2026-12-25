@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+# Pruebas de la huella de voz sin micrófono, sin modelo y sin red.
+import contextlib
+import io
+import math
+import os
+import struct
+import sys
+import tempfile
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+
+sys.dont_write_bytecode = True
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+TMP = tempfile.mkdtemp(prefix="voz-test-huella.")
+os.environ["VOZ_HUELLA_DIR"] = os.path.join(TMP, "huella")
+os.environ["XDG_RUNTIME_DIR"] = TMP
+import voz_huella as h
+
+
+def cargar(nombre):
+    l = SourceFileLoader(nombre.replace("-", "_"), os.path.join(BIN, nombre))
+    m = module_from_spec(spec_from_loader(l.name, l))
+    l.exec_module(m)
+    return m
+
+
+cli, escucha = cargar("voz-huella"), cargar("voz-escucha")
+ok = total = 0
+
+
+def prueba(nombre, esperado, obtenido):
+    global ok, total
+    total += 1
+    ok += esperado == obtenido
+    print(f"✅ {nombre}" if esperado == obtenido else f"❌ {nombre}\n     esperado:  {esperado!r}\n     obtenido:  {obtenido!r}")
+
+
+def tono(seg, vol=8000):
+    return b"".join(struct.pack("<h", int(vol * math.sin(i / 5))) for i in range(int(16000 * seg)))
+
+
+def con(parecido, pcm=b""):
+    """(obedece, avisó por poco) con un parecido fijo."""
+    aviso = []
+    h.parecido = parecido if callable(parecido) else lambda _: parecido
+    return h.es_el_dueno(pcm, por_poco=lambda: aviso.append(1)), bool(aviso)
+
+
+original = h.parecido
+prueba("sin huella: escucha a todos", (True, False), con(-1.0))
+os.makedirs(h.DIR)
+open(h.DUENO, "w").close()
+prueba("sin modelo: escucha a todos", (True, False), con(-1.0))
+open(h.MODELO, "w").close()
+prueba("tu voz: obedece", (True, False), con(0.45))
+prueba("otra voz: no obedece ni avisa", (False, False), con(0.10))
+prueba("te rechaza por poco: avisa", (False, True), con(0.25))
+prueba("frase muy corta: obedece", (True, False), con(None))
+
+
+def rota(_):
+    raise RuntimeError
+
+
+prueba("si falla el modelo, no queda sorda", (True, False), con(rota))
+with contextlib.redirect_stdout(io.StringIO()):
+    for orden in ("apagar", "prender"):
+        sys.argv = ["voz-huella", orden]
+        cli.main()
+        prueba(f"{orden}", orden == "prender", h.activa())
+    sys.argv = ["voz-huella", "borrar"]
+    cli.main()
+prueba("borrar: no queda la huella", False, os.path.exists(h.DUENO))
+prueba("modelo con otra firma: no se usa", False, h.modelo_ok())
+
+h.parecido = original
+try:
+    import numpy  # noqa: F401
+    prueba("silencio: 0 segundos de voz", 0.0, h.segundos_de_voz(bytes(32000)))
+    prueba("1 s de voz y 2 de silencio: 1 s", True, 0.9 < h.segundos_de_voz(tono(1) + bytes(64000)) < 1.1)
+    prueba("rasgos: 98 cuadros de 80 por segundo", (98, 80), h.rasgos(tono(1)).shape)
+except ImportError:
+    print("(sin numpy: salteo los rasgos)")
+
+# El oído: la voz ajena no llega a transcribirse.
+oido = escucha.Oido.__new__(escucha.Oido)
+oido.cancelado = oido.saliendo = False
+pasos = []
+oido.cerrar_mic = lambda: None
+oido.transcribir = lambda audio: pasos.append("transcribe") or ""
+oido.no_entendi = lambda t: None
+for es, esperado in ((False, []), (True, ["transcribe"])):
+    pasos.clear()
+    h.es_el_dueno = lambda *a, es=es: es
+    oido.obedecer([b"\0\0"])
+    prueba(f"oído con {'tu' if es else 'otra'} voz: {'transcribe' if es else 'el audio no sale'}", esperado, pasos)
+
+# Grabar: corta con el silencio y no incluye todo lo de después.
+mic = os.path.join(TMP, "mic.raw")
+with open(mic, "wb") as f:
+    f.write(bytes(16000) + tono(2) + bytes(32000 * 4))
+os.environ["VOZ_ESCUCHA_MIC"] = f"cat {mic}"
+prueba("grabar: 2 s de voz y corta", True, 3.2 < len(cli.grabar()) / 32000 < 4.0)
+os.makedirs(cli.RUN, exist_ok=True)
+open(cli.PAUSA, "w").close()
+with contextlib.redirect_stdout(io.StringIO()):
+    c = cli.con_pausa(lambda: 0)
+prueba("si Lexa está escuchando otra cosa, no graba ni le saca la marca", (1, True), (c, os.path.exists(cli.PAUSA)))
+os.remove(cli.PAUSA)
+prueba("al terminar suelta la pausa", (0, False), (cli.con_pausa(lambda: 0), os.path.exists(cli.PAUSA)))
+
+print(f"huella {ok}/{total} OK")
+sys.exit(ok != total)

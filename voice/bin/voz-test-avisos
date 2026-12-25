@@ -304,6 +304,30 @@ zs = [z for z in muchos.zonas(1576, 300) if z["tipo"] in ("fila", "borrar_grupo"
 prueba("menú Avisos: con scroll solo quedan zonas dentro de la ventana de la lista; hay menos que filas",
        0 < len(zs) < 2 * 59 and all(M.YB + muchos.c["y_lista"] <= z["rect"][1] and z["rect"][1] + z["rect"][3] <= M.YB + muchos.c["y_lista"] + muchos.c["vis"] + 1e-6 for z in zs))
 dnd_on = MA.construir(datos["historial"], True, 3, datos["ahora"])
+_hd = __import__("barra.menus.avisos", fromlist=["x"])
+_ig = [{"titulo": "T", "cuerpo": "c", "id": 1}, {"titulo": "T", "cuerpo": "c", "id": 2}, {"titulo": "T", "cuerpo": "d", "id": 3}]
+prueba("menú Avisos: los repetidos se muestran una sola vez (queda el más nuevo)", [e["id"] for e in _hd._distintos(_ig)] == [1, 3])
+_va = [{"id": n, "app": "Chat", "icono": "", "titulo": f"t{min(n, 5)}", "cuerpo": "c", "ts": datos["ahora"] - n, "leido": True, "acciones": []} for n in range(1, 8)]
+_ce = MA.construir(_va, False, 0, datos["ahora"])
+_zm = next(z for z in _ce.zonas(1576) if z["tipo"] == "mas")
+_ab = MA.construir(_va, False, 0, datos["ahora"], abiertas={_zm["app"]: _zm["ver"]})
+_cen = lambda z: (z["rect"][0] + z["rect"][2] / 2, z["rect"][1] + z["rect"][3] / 2)
+prueba("menú Avisos: '+N más' cuenta solo los distintos y se puede tocar", _ce.c["filas"][0]["mas"] == 3 and V.zona_en(_ce.zonas(1576), *_cen(_zm))["tipo"] == "mas")
+prueba("menú Avisos: abierto muestra todos y el pie los vuelve a plegar", len(_ab.c["filas"][0]["entradas"]) == 5 and _ab.ph > _ce.ph
+       and any(z["tipo"] == "mas" for z in _ab.zonas(1576)))
+_vl = [dict(_va[0], id=n, titulo=f"t{n}", ts=datos["ahora"] - n) for n in range(1, 31)]
+_v1 = MA.construir(_vl, False, 0, datos["ahora"], abiertas={"Chat": 12})
+prueba("menú Avisos: con muchos, cada toque suma 10 y al final se pliega", (len(_v1.c["filas"][0]["entradas"]), _v1.c["filas"][0]["mas"]) == (12, 18)
+       and _v1.c["filas"][0]["abierta"] and next(z for z in _ce.zonas(1576) if z["tipo"] == "mas")["ver"] == 12
+       and next(z for z in _ab.zonas(1576) if z["tipo"] == "mas")["ver"] == 0)
+prueba("menú Avisos: sin más avisos no hay pie", not any(z["tipo"] == "mas" for z in MA.construir(_va[:2], False, 0, datos["ahora"]).zonas(1576)))
+_gr = nuevo("rebotes")[0]
+_n0 = len(_gr.hist.items)
+for _v in ("YouTube", "Terminal", "Gmail"):
+    _gr.notificar("Cerrar", 0, "", "No se cerró", f"{_v} volvió a su lugar", [], {}, 5000)
+_gr.notificar("Cerrar", 0, "", "Otra cosa", "normal", [], {}, 5000)
+prueba("'volvió a su lugar': en la lista queda solo el último; lo demás no se toca", [e["cuerpo"] for e in _gr.hist.items[_n0:]] == ["Gmail volvió a su lugar", "normal"]
+       and [e["cuerpo"] for e in H.Historial(_gr.hist.ruta).items[-2:]] == ["Gmail volvió a su lugar", "normal"])
 prueba("menú Avisos con DND: 'N avisos guardados'", dnd_on.c["sub_dnd"] == "3 avisos guardados")
 
 # ---- escenas a PNG con cairo puro + pixeles.py (por el lanzador real: voz-barra --prueba --escena X --png)

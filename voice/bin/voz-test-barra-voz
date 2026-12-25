@@ -53,6 +53,7 @@ def escribir(nombre, texto):
 MU = V.muestras()
 AHORA = MU["ahora_ts"]
 OIDO = {"estado": "oido", "modo": "charla"}
+os.environ["LEXA_JUEGOS_RECORDS"] = os.path.join(TMP, "records.json")      # nunca el récord ni el repaso de verdad
 
 
 def dec(ef=None, charla="on", aviso=None, forzada=None, ahora=AHORA):
@@ -379,10 +380,11 @@ NUEVAS = {"charla": 560, "clima": 520, "recordatorios": 520, "notas": 540, "musi
 for n, w in NUEVAS.items():
     e = EV.construir(n, MU[n])
     prueba(f"{n}: existe en CONSTRUCTORES, PANEL y ESCENAS_CTL", n in EV.CONSTRUCTORES and n in V.PANEL and n in V.ESCENAS_CTL)
-    prueba(f"{n}: ancho = {w} del diseño (x1,41; tope PW 560)", e.pw == (round(M.PW_C * M.F_CHARLA) if n == "charla" else round(min(M.Si(w), M.PW) * M.F_VOZ)))
+    prueba(f"{n}: ancho = {w} del diseño (x1,41; tope PW 560)", e.pw == (EV.CHARLA_W if n == "charla" else round(min(M.Si(w), M.PW) * M.F_VOZ)))
     prueba(f"{n}: entra en la pantalla (alto <= PH_MAX, sin scroll)", e.total <= M.PH_MAX and e.scroll_max == 0)
     ids = [z["id"] for z in e.zonas_local]
-    prueba(f"{n}: pestañas Hoy/Correo/Música/Charla (tira)", all(("tab:" + t) in ids for t in ("hoy", "correo", "musica", "charla")))
+    if n != "charla":
+        prueba(f"{n}: pestañas Hoy/Correo/Música/Charla (tira)", all(("tab:" + t) in ids for t in ("hoy", "correo", "musica", "charla")))
     img, pw, ph, d = png(n)
     prueba(f"{n}: forzada → escena {n} con su ancho", d["escena"] == n and pw == e.pw)
 prueba("tickers fijos de las escenas nuevas", [V.decidir({"estado": "oido"}, "on", None, (n, MU[n]), 0)["ticker_fijo"] for n in NUEVAS] ==
@@ -392,18 +394,20 @@ prueba("clima: 27°, 8 horas, pico 70 % a las 16", MU["clima"]["grados"] == "27�
 prueba("recordatorios: aviso de mañana y 4 pendientes", MU["recordatorios"]["nuevo"]["cuando"] == "Te aviso mañana a las 9:00" and len(MU["recordatorios"]["pendientes"]) == 4)
 prueba("notas: 'Lo que sé de vos', 12 datos y 3 filas", MU["notas"]["resumen"] == "12 datos" and len(MU["notas"]["datos"]) == 3)
 prueba("musica: Nuvole bianche 2:04 de 5:57", (MU["musica"]["titulo"], MU["musica"]["pos"], MU["musica"]["dur"]) == ("Nuvole bianche", "2:04", "5:57"))
-prueba("capacidades: 4 grupos con 4, 4, 3 y 3 pedidos", [len(g["items"]) for g in MU["capacidades"]["grupos"]] == [4, 4, 3, 3])
+prueba("capacidades: 4 grupos con 4, 4, 3 y 1 pedidos", [len(g["items"]) for g in MU["capacidades"]["grupos"]] == [4, 4, 3, 1])
 ch = EV.construir("charla", MU["charla"])
 zs = {z["id"]: z for z in ch.zonas(CX)}
-prueba("charla: solo pestañas, No molestar y el campo/micrófono (sin Historial/Pausar)", zs and all(k.startswith("tab:") or k in ("chat_mic", "maps_tab", "apagar_charla", "nomolestar") for k in zs) and "chat_mic" in zs)
-prueba("capacidades: una zona por pedido (ir:<escena>)", len([z for z in EV.construir("capacidades", MU["capacidades"]).zonas_local if z["id"].startswith("ir:")]) == 14)
+prueba("charla: sin pestañas ni No molestar; el único botón es Apagar", zs == ["apagar_charla"] if isinstance(zs, list) else set(zs) == {"apagar_charla"})
+prueba("capacidades: solo se toca lo que abre algo de verdad (ningún panel vacío)",
+       {z["id"][3:]: z["menu"] for z in EV.construir("capacidades", MU["capacidades"]).zonas_local if z["id"].startswith("ir:")}
+       == {"agenda": "hoy", "correo": "correo", "buscar": "buscar", "musica": "musica", "charla": "charla", "juego": "juego"})
 prueba("musica: zonas de mandos", [z["id"] for z in EV.construir("musica", MU["musica"]).zonas_local][:3] == ["anterior", "pausar", "siguiente"])
 img, pw, ph, d = png("charla")
-regla(img, {"nombre": "charla: orbe a la izquierda", "caja": [int(CX - M.PW_C * M.F_CHARLA / 2 + 4), M.YB + 12, int(CX - M.PW_C * M.F_CHARLA / 2 + 70), M.YB + 80], "brillo_min": 100, "cuenta_min": 60})
-regla(img, {"nombre": "charla: texto de Lexa", "caja": [CX - 270, M.YB + 20, CX + 370, M.YB + 130], "brillo_min": 200, "cuenta_min": 60})
+regla(img, {"nombre": "charla: texto a la izquierda", "caja": [CX - 210, M.YB + 8, CX + 120, M.YB + 70], "brillo_min": 150, "cuenta_min": 60})
+regla(img, {"nombre": "charla: no pasa de la tira chica", "xy": [CX, M.YB + 110], "no_rgb": [242, 242, 244], "tol": 30})
 
 # ================================================================ tanda 10: resumen, ruta, buscar, clase, juego, correo
-T10 = {"resumen": 560, "ruta": 584, "buscar": 584, "clase": 584, "juego": 520, "correo": 584}
+T10 = {"resumen": 560, "ruta": 584, "buscar": 584, "clase": 584, "juego": 560, "correo": 584}
 for n, w in T10.items():
     e = EV.construir(n, MU[n])
     prueba(f"{n}: existe en CONSTRUCTORES, PANEL y ESCENAS_CTL", n in EV.CONSTRUCTORES and n in V.PANEL and n in V.ESCENAS_CTL)
@@ -432,16 +436,6 @@ prueba("ruta: el modo cambia el travelmode del link", "travelmode=transit" in {z
 img, pw, ph, d = png("ruta")
 mapa_y = M.YB + M.Si(100)
 regla(img, {"nombre": "ruta: mapa con trazo lavanda", "caja": [CX - 360, mapa_y, CX + 360, mapa_y + 300], "brillo_min": 190, "cuenta_min": 200})
-tab0 = [""] * 9
-prueba("juego: Lexa bloquea y gana cuando puede", EV.juego_lexa(["X", "X", "", "", "O", "", "", "", ""]) == 2 and EV.juego_lexa(["O", "O", "", "X", "X", "", "", "", ""]) == 2)
-j1 = EV.juego_jugar(MU["juego"], 0)
-prueba("juego: tocás una casilla y Lexa contesta (X y O, tu turno)", j1["tablero"][0] == "X" and j1["tablero"].count("O") == 1 and j1["dice"] == "Tu turno.")
-prueba("juego: casilla ocupada no cambia nada", EV.juego_jugar(j1, 0) == j1)
-g = dict(MU["juego"], tablero=["X", "X", "X", "O", "O", "", "", "", ""])
-prueba("juego: línea ganadora marcada y marcador", EV.juego_ganador(g["tablero"]) == [0, 1, 2] and EV.juego_jugar(dict(MU["juego"], tablero=["X", "X", "", "O", "O", "", "", "", ""]), 2)["marcador"]["v"] == 1)
-prueba("juego: otra partida vacía el tablero y conserva el marcador", EV.juego_otra(dict(j1, marcador={"v": 2, "l": 1, "e": 0}))["tablero"] == tab0 and EV.juego_otra(dict(j1, marcador={"v": 2, "l": 1, "e": 0}))["marcador"]["v"] == 2)
-prueba("juego: nueve casillas y 'otra' como zonas", len([z for z in EV.construir("juego", MU["juego"]).zonas_local if z["id"].startswith("c:")]) == 9 and any(z["id"] == "otra" for z in EV.construir("juego", MU["juego"]).zonas_local))
-prueba("juego: terminada no deja casillas tocables", not [z for z in EV.construir("juego", dict(MU["juego"], tablero=["X", "X", "X", "O", "O", "", "", "", ""], gana=[0, 1, 2])).zonas_local if z["id"].startswith("c:")])
 prueba("correo: 23 nuevos / 3 importan, mail destacado y 2 más", MU["correo"]["resumen"] == "23 nuevos, 3 importan" and MU["correo"]["foco"]["de"].startswith("Prof. Ramírez") and len(MU["correo"]["otros"]) == 2)
 zc = {z["id"]: z for z in EV.construir("correo", MU["correo"]).zonas_local}
 prueba("correo: 'Ver los importantes' abre el menú correo", zc["importantes"].get("menu") == "correo" and "responder" in zc)
@@ -575,7 +569,7 @@ prueba("charla publicada: escena charla (aun con estado hablando) con dijo, vos 
 prueba("charla: trae el historial para el botón", [h["quien"] for h in d["datos"]["historial"]] == ["vos", "lexa"])
 esc = EV.construir(d["escena"], d["datos"])
 ids = [z["id"] for z in esc.zonas(M.CX)]
-prueba("charla: sin botones Historial/Pausar (burbujas, como la maqueta); quedan las pestañas", "historial" not in ids and "pausar" not in ids and "tab:hoy" in ids)
+prueba("charla: sin botones Historial/Pausar ni pestañas; queda Apagar", set(ids) == {"apagar_charla"})
 voz_estado.publicar(estado="escuchando", modo="charla", parcial="otra cosa")
 d = voz.sondear()
 prueba("charla: cuando el usuario habla, manda 'Te escucho' (la escena charla vuelve al terminar)", d["estado"] == "escuchando" and d["ticker_fijo"] == "Te escucho")
@@ -638,7 +632,7 @@ for est in ("oido", "escuchando", "pensando", "hablando"):
     dd = _oido(est, **kw).sondear()
     prueba(f"cinta: con el oído prendido, '{est}' usa la cinta con estado_visual {est}", dd["escena"] == "cinta" and dd["datos"]["estado_visual"] == est)
 ci = EV.construir("cinta", MU["cinta"])
-prueba("cinta: 520 de ancho y 56 de alto, sin escalar", (ci.pw, ci.ph) == (520, 56) and ci.__class__.__name__ == "Cinta")
+prueba("cinta: 300 de ancho (era 520: El usuario la pidió cerca de la mitad) y 56 de alto, sin escalar", (ci.pw, ci.ph) == (300, 56) and ci.__class__.__name__ == "Cinta")
 prueba("cinta: misma tira para todos los estados (mismo ancho y alto)", len({(EV.construir("cinta", {"estado_visual": e}).pw, EV.construir("cinta", {"estado_visual": e}).ph) for e in ("oido", "escuchando", "pensando", "hablando")}) == 1)
 prueba("cinta pensando: no dibuja pasos, 'N de M' ni modelo (el cuadro es idéntico con o sin esos datos)",
        dibujo_hash(EV.construir("cinta", {"estado_visual": "pensando"}), 1.0, 0.5)[0] == dibujo_hash(EV.construir("cinta", {"estado_visual": "pensando", "pasos": ["a", "b"], "paso": 1, "modelo": "Haiku"}), 1.0, 0.5)[0])
@@ -686,9 +680,9 @@ def _cinta_img(nombre, **kw):
     return pixeles.cargar(ruta)
 
 img = _cinta_img("t-cinta-agenda", oido_desde=AHORA - 754)
-regla(img, {"nombre": "cinta: Nudo a la izquierda", "caja": [CX - 225, M.YB + 6, CX - 180, M.YB + 50], "brillo_min": 100, "cuenta_min": 100})
+regla(img, {"nombre": "cinta: Nudo a la izquierda", "caja": [CX - 141, M.YB + 6, CX - 96, M.YB + 50], "brillo_min": 100, "cuenta_min": 100})
 regla(img, {"nombre": "cinta: hora h:mm:ss mono a la derecha", "caja": [CX + 100, M.YB + 18, CX + 170, M.YB + 38], "brillo_min": 90, "cuenta_min": 20})
-regla(img, {"nombre": "cinta: botón redondo de apagado", "caja": [CX + 178, M.YB + 14, CX + 214, M.YB + 42], "brillo_min": 100, "cuenta_min": 15})
+regla(img, {"nombre": "cinta: botón redondo de apagado", "caja": [CX + 104, M.YB + 14, CX + 140, M.YB + 42], "brillo_min": 100, "cuenta_min": 15})
 regla(img, {"nombre": "cinta hablando: subtítulo en el centro (palabra activa lavanda)", "caja": [CX - 160, M.YB + 14, CX + 90, M.YB + 42], "brillo_min": 150, "cuenta_min": 30})
 regla(img, {"nombre": "tarjeta: aparte, 10 px debajo de la tira (hueco transparente, no vidrio)", "xy": [CX, M.YB + 56 + 5], "no_rgb": VIDRIO, "tol": 6})
 regla(img, {"nombre": "tarjeta: título mono lavanda 'AGENDA DE HOY'", "caja": [CX - 214, M.YB + 56 + 10 + 10, CX - 90, M.YB + 56 + 10 + 28], "brillo_min": 120, "cuenta_min": 25})
@@ -699,14 +693,23 @@ regla(img, {"nombre": "cinta sin tabla: no hay tarjeta bajo la tira", "xy": [CX,
 
 # ---- modo charla con burbujas
 tl = EV.turnos_de(MU["charla"])
-prueba("charla: turnos = historial (vos / lexa) en orden", [q for q, _ in tl] == ["vos", "lexa", "vos", "lexa"])
+prueba("charla: solo los últimos 2 mensajes, en orden (17/12: el panel tapaba la pantalla)", tl == [("vos", MU["charla"]["historial"][2]["texto"]), ("lexa", MU["charla"]["historial"][3]["texto"])])
+prueba("charla: con lo que vas diciendo siguen siendo 2", [q for q, _ in EV.turnos_de(dict(MU["charla"], parcial="y otra cosa"))] == ["lexa", "vos"])
 prueba("charla: lo que vas diciendo (parcial) entra como turno tuyo", EV.turnos_de({"historial": [], "parcial": "hola"}) == [("vos", "hola")])
-prueba("charla: burbuja del usuario #141417, esquina inferior derecha de 7 y Lexa sin burbuja, misma letra",
-       C_.CAPA2 == (20 / 255, 20 / 255, 23 / 255, 1.0) and EV.BURBUJA_R_ESQ == 7 and EV.BURBUJA_PX == 17)
+prueba("charla: tira chica, de 440 px de ancho y menos de 90 de alto", EV.CHARLA_W == 440 and EV.construir("charla", MU["charla"]).ph < 90)
 chb = EV.construir("charla", MU["charla"])
-prueba("charla: ancho fijo 75 % y pestañas Hoy/Correo/Música/Charla/Juegos/Más + Esc", chb.pw == round(M.PW_C * M.F_CHARLA)
-       and [e for _, e, _ in EV.PESTANAS] == ["Hoy", "Correo", "Música", "Charla", "Juegos", "Más"]
-       and all(("tab:" + t) in [z["id"] for z in chb.zonas_local] for t in ("hoy", "correo", "musica", "charla", "juegos", "mas")) and "apagar_charla" in [z["id"] for z in chb.zonas_local])
+prueba("charla: una respuesta larguísima no la agranda", EV.construir("charla", {"historial": [{"quien": "lexa", "texto": "palabra " * 300}]}).ph == chb.ph)
+prueba("charla: la respuesta que llega de a pedazos es un solo mensaje, no dos repetidos",
+       EV.turnos_de({"turnos": [{"quien": "vos", "texto": "hola"}, {"quien": "lexa", "texto": "Todo bien."}, {"quien": "lexa", "texto": "Todo bien. ¿Y vos?"}]}) == [("vos", "hola"), ("lexa", "Todo bien. ¿Y vos?")])
+import cairo as _cairo
+_crs = _cairo.Context(_cairo.ImageSurface(_cairo.FORMAT_ARGB32, 900, 300)); _crs.scale(M.F_CHARLA, M.F_CHARLA)
+_largo = "Todo bien por acá, gracias por preguntar. ¿Y vos, cómo andás esta noche?"
+prueba("charla: dos renglones miden el doble que uno también con el panel achicado (no se enciman)",
+       EV._medir_burbuja(_crs, _largo, M.Si(17), 520, None)[1] >= 1.9 * EV._medir_burbuja(_crs, "Todo bien.", M.Si(17), 520, None)[1])
+_uno = EV.construir("charla", {"historial": [{"quien": "vos", "texto": "hola"}]})
+prueba("charla: con un solo mensaje corto el panel es más bajo todavía (el área mide lo que ocupan los mensajes)", _uno.ph < chb.ph)
+prueba("charla: ancho fijo y panel bajo; las pestañas siguen en el resto", chb.pw == EV.CHARLA_W
+       and [e for _, e, _ in EV.PESTANAS] == ["Hoy", "Correo", "Música", "Charla", "Juegos", "Más"])
 import random as _rnd
 from barra import juegos as JG
 _r = _rnd.Random(7)
@@ -738,25 +741,152 @@ _k = JG.calculo_nueva(_r)
 _bien = JG.calculo_responder(_k, _k["opciones"].index(_k["res"]), _r)
 _mal2 = JG.calculo_responder(_k, next(i for i, o in enumerate(_k["opciones"]) if o != _k["res"]), _r)
 prueba("cálculo: acierto suma y sube la racha; error la corta y dice la respuesta", _bien["puntos"] == 1 and _bien["racha"] == 1 and _mal2["racha"] == 0 and _mal2["puntos"] == 0 and str(_k["res"]) in _mal2["dice"] and _bien["total"] == _mal2["total"] == 1)
-for _modo in ("tres", "memoria", "trivia", "calculo"):
-    _e = EV.construir("juego", EV.juego_modo(_modo, {}, _r))
+for _modo in ("memoria", "trivia", "calculo"):
+    _e = EV.construir("juego", JG.nuevo(_modo, _r))
     _ids = [z["id"] for z in _e.zonas_local]
-    prueba(f"juegos: {_modo} con selector de 4 y entra en la pantalla", all(("g:" + g) in _ids for g in ("tres", "memoria", "trivia", "calculo")) and _e.total <= M.PH_MAX)
+    prueba(f"juegos: {_modo} con selector de 3 (sin Tres en raya) y entra en la pantalla", [g for g in _ids if g.startswith("g:")] == ["g:memoria", "g:trivia", "g:calculo"] and _e.total <= M.PH_MAX)
 _e = EV.construir("juego", JG.memoria_nueva(_r))
 prueba("memoria: 16 zonas de carta y Otra partida", len([z for z in _e.zonas_local if z["id"].startswith("m:")]) == 16 and "otra" in [z["id"] for z in _e.zonas_local])
 _e = EV.construir("juego", JG.calculo_nueva(_r))
 prueba("cálculo: 4 zonas de respuesta", len([z for z in _e.zonas_local if z["id"].startswith("k:")]) == 4)
 prueba("charla: más turnos no agrandan el panel (los viejos se desvanecen hacia arriba)", EV.construir("charla", dict(MU["charla"], historial=MU["charla"]["historial"] * 3)).ph == chb.ph)
-prueba("charla pensando: tres puntitos (cambia el cuadro con el tiempo) y no agranda el panel", EV.construir("charla", dict(MU["charla"], pensando=True)).ph == chb.ph)
+prueba("charla pensando: tres puntitos (cambia el cuadro con el tiempo) y no agranda el panel", EV.construir("charla", dict(MU["charla"], pensando=True)).ph <= chb.ph)
 img, pw, ph, d = png("charla")
 x0, ph = int(CX - pw / 2), int(ph)
 pw = int(pw)
-regla(img, {"nombre": "charla: campo redondeado 'Escribile o hablale' con texto", "caja": [x0 + 25, M.YB + ph - 105, x0 + 260, M.YB + ph - 70], "brillo_min": 90, "cuenta_min": 40})
-regla(img, {"nombre": "charla: botón micrófono dentro del campo (derecha)", "caja": [x0 + pw - 70, M.YB + ph - 108, x0 + pw - 20, M.YB + ph - 72], "brillo_min": 120, "cuenta_min": 15})
-regla(img, {"nombre": "charla: burbuja de el usuario a la derecha (#141417)", "xy": [x0 + pw - 40, M.YB + 214], "rgb": [20, 20, 23], "tol": 4})
-regla(img, {"nombre": "charla: Lexa a la izquierda sin burbuja (vidrio detrás del texto)", "xy": [x0 + 30, M.YB + 190], "no_rgb": [20, 20, 23], "tol": 4})
-regla(img, {"nombre": "charla: texto de Lexa a la izquierda", "caja": [x0 + 20, M.YB + 130, x0 + 300, M.YB + 190], "brillo_min": 200, "cuenta_min": 60})
-regla(img, {"nombre": "charla: título mono lavanda 'MODO CHARLA'", "caja": [x0 + 20, M.YB + 14, x0 + 130, M.YB + 34], "brillo_min": 100, "cuenta_min": 25})
+_sub = [dibujo_hash(EV.construir("charla", dict(MU["charla"], palabra=p_)), 0.2, 0.5)[0] for p_ in (0, 14)]
+prueba("charla: los renglones acompañan la voz de Lexa", _sub[0] != _sub[1])
+_pb = V.para_barra(V.decidir({"estado": "escuchando", "modo": "charla"}, "off", None, None, AHORA, fija=False, chat=True))
+prueba("charla: con el modo charla andando el Oído se ve prendido", _pb["charla"] == "on")
+
+# ================================================================ panel pulido (2026-12-23)
+_q = JG.memoria_tocar(JG.memoria_tocar(_m, 0, 100.0), _mal, 100.0)
+prueba("memoria: dos que no coinciden se tapan solas a los 0,9 s, no antes", JG.avanzar(_q, 100.5) is None and JG.avanzar(_q, 101.0)["vistas"] == [])
+prueba("memoria: tocar otra carta antes cancela el tapado viejo", JG.avanzar(JG.memoria_tocar(_q, _j0, 100.3), 105.0) is None)
+_f = _m
+for _s in "ABCDEFGH":
+    for _i in [k for k in range(16) if _c[k] == _s]:
+        _f = JG.memoria_tocar(_f, _i, 1.0)
+_a1 = JG.anotar(_f)
+prueba("récords: la primera partida se guarda sin decir 'nuevo'; una mejor sí; una peor no lo pisa",
+       _a1["record"] == 8 and not _a1.get("nuevo_record") and JG.anotar(dict(_f, jugadas=7))["nuevo_record"] and JG.anotar(dict(_f, jugadas=20))["record"] == 7)
+prueba("récords: volver a anotar la misma partida no cambia nada", JG.anotar(_a1)["record"] == 7 and JG.records()["memoria"] == 7)
+with open(os.environ["LEXA_JUEGOS_RECORDS"], "w") as _fr:
+    json.dump({"memoria": 11, "tres": {"v": 2, "l": 1, "e": 0}}, _fr)            # un archivo de antes de los niveles
+_n10 = JG.anotar(dict(JG.memoria_nueva(_r, 10), hechas=list(range(20)), jugadas=15))
+prueba("récords: uno por nivel; el que ya había es el de 8 pares y no se pierde", JG.anotar(JG.memoria_nueva(_r))["record"] == 11 and _n10["record"] == 15 and not _n10.get("nuevo_record")
+       and JG.anotar(JG.memoria_nueva(_r, 12))["record"] is None and JG.records() == {"memoria": 11, "memoria10": 15, "tres": {"v": 2, "l": 1, "e": 0}})
+for _p in JG.NIVELES:
+    _mn = JG.memoria_nueva(_r, _p)
+    _en = EV.construir("juego", _mn)
+    _zn = [z["rect"] for z in _en.zonas_local if z["id"][:2] in ("m:", "n:") or z["id"] == "otra"]
+    prueba(f"memoria de {_p} pares: cartas y figuras completas, entra en el panel y nada se pisa",
+           len(_mn["cartas"]) == 2 * _p and len(set(_mn["figs"])) == _p and sum(z["id"].startswith("m:") for z in _en.zonas_local) == 2 * _p
+           and all(x_ + w_ <= _en.pw - EV.W.PAD_X + 1 for x_, _, w_, _ in _zn)
+           and not any(a_[0] < b_[0] + b_[2] - .5 and b_[0] < a_[0] + a_[2] - .5 and a_[1] < b_[1] + b_[3] - .5 and b_[1] < a_[1] + a_[3] - .5 for n_, a_ in enumerate(_zn) for b_ in _zn[n_ + 1:]))
+prueba("memoria: Otra partida sigue en el mismo nivel", JG.memoria_pares(EV.juego_reiniciar(JG.memoria_nueva(_r, 12))) == 12)
+# ---- teclado
+_tt = JG.trivia_nueva(_r)
+prueba("teclas: 1 a 4 responden, Enter sigue; 5 y Enter antes de tiempo no hacen nada", [JG.tecla(_tt, k_) for k_ in ("1", "4", "5", "enter")] == ["t:0", "t:3", None, None]
+       and [JG.tecla(JG.trivia_responder(_tt, 0), k_) for k_ in ("1", "enter")] == [None, "sig"] and JG.tecla(_k, "2") == "k:1" and JG.tecla(_mal2, "2") is None and JG.tecla(_k, "enter") is None and JG.tecla(_mal2, "enter") == "sig")
+prueba("teclas: Enter en Memoria no borra una partida a medias", JG.tecla(_m, "enter") is None and JG.tecla(_f, "enter") == "otra")
+prueba("teclado: la barra solo lo toma en un juego tocado; a pedido, no exclusivo", [app.modo_teclado(*x_) for x_ in ((None, False, None), (None, False, "toma"), (None, False, "tiene"), ("musica", False, "tiene"), ("buscar", True, None), ("buscar", False, None))]
+       == ["NONE", "EXCLUSIVE", "ON_DEMAND", "NONE", "EXCLUSIVE", "ON_DEMAND"])
+# ---- repaso
+_D = 86400.0
+_t0 = 1_800_000_000.0
+_rt = JG.trivia_nueva(_r, _t0)
+_pq = JG.PREGUNTAS[_rt["ids"][0]][0]
+_mal_r = JG.trivia_responder(_rt, (JG.trivia_vista(_rt)[2] + 1) % 4)
+_an = JG.anotar(_mal_r, _t0)
+JG.anotar(_an, _t0 + 9 * _D)
+prueba("repaso: lo errado queda para dentro de 2 días, y se anota una sola vez", JG.repaso() == {_pq: {"caja": 0, "dia": JG._dia(_t0) + 2}})
+_ip = _rt["ids"][0]
+prueba("repaso: no vuelve antes; a los 2 días sí, marcada", all(_ip not in JG.trivia_nueva(_r, _t0 + _D)["ids"] for _ in range(60)) and all(_ip in JG.trivia_nueva(_r, _t0 + 2 * _D)["repaso"] for _ in range(20)))
+_dias = []
+for _d in (2, 7, 19):
+    JG.anotar_repaso(_pq, True, _t0 + _d * _D)
+    _dias.append((JG.repaso().get(_pq) or {}).get("dia", 0) - JG._dia(_t0))
+prueba("repaso: cada acierto la aleja (día 7, día 19) y después sale", _dias[:2] == [7, 19] and JG.repaso() == {})
+JG.anotar_repaso(_pq, True, _t0)
+prueba("repaso: acertar una que nunca erraste no la agrega", JG.repaso() == {})
+for _q0, _, _ in JG.PREGUNTAS:
+    JG.anotar_repaso(_q0, False, _t0)
+_rl, _rv = JG.trivia_nueva(_r, _t0), JG.trivia_nueva(_r, _t0 + 3 * _D)
+prueba("repaso: aun con todas erradas hay ronda de 5 distintas, con 3 repasos como mucho", len(set(_rl["ids"])) == 5 and len(set(_rv["ids"])) == 5 and len(_rv["repaso"]) == 3)
+with open(JG._ruta_repaso(), "w") as _fr:
+    _fr.write("[1")
+prueba("repaso: un archivo roto no rompe la trivia", len(JG.trivia_nueva(_r)["ids"]) == 5)
+os.remove(JG._ruta_repaso())
+prueba("cálculo: sin reloj, el paso del tiempo no cambia nada", "hasta" not in _k and JG.avanzar(_k, 1e12) is None and JG.avanzar(_bien, 1e12) is None and not EV.se_mueve("juego", _k))
+prueba("cálculo: al errar la cuenta queda a la vista, no se contesta dos veces y Siguiente trae otra", (_mal2["a"], _mal2["b"], _mal2["bien"]) == (_k["a"], _k["b"], False) and JG.calculo_responder(_mal2, 0, _r) == _mal2
+       and JG.siguiente(_mal2, _r)["resp"] is None and JG.siguiente(_k, _r) == _k and [z["id"] for z in EV.construir("juego", _mal2).zonas_local if z["id"] == "sig" or z["id"].startswith("k:")] == ["sig"])
+_ks = [JG.anotar(dict(_k, racha=n_)) for n_ in (3, 2, 4)]
+prueba("cálculo: el récord es la mejor racha y se guarda en el momento", [x_["record"] for x_ in _ks] == [3, 3, 4] and _ks[2]["nuevo_record"] and not _ks[0].get("nuevo_record") and JG.records()["calculo_racha"] == 4)
+_tr = dict(JG.trivia_nueva(_r), racha=4)
+_trb, _trm = JG.trivia_responder(_tr, JG.trivia_vista(_tr)[2]), JG.trivia_responder(_tr, (JG.trivia_vista(_tr)[2] + 1) % 4)
+prueba("trivia: la racha sube, se corta al errar y sigue en la ronda nueva", (_trb["racha"], _trm["racha"]) == (5, 0) and JG.trivia_siguiente(dict(_trb, fin=True), _r)["racha"] == 5)
+from barra import figuras as FG, anim as AN
+prueba("figuras: cada partida reparte 8 distintas y todas se dibujan", len(set(_m["figs"])) == 8 and set(_m["figs"]) <= set(JG.FIGURAS) == set(FG.COLOR))
+prueba("figuras: dos partidas no traen siempre las mismas", len({tuple(sorted(JG.memoria_nueva(_r)["figs"])) for _ in range(12)}) > 3)
+_ta = JG.trivia_nueva(_r)
+_tok = JG.trivia_responder(_ta, JG.trivia_vista(_ta)[2], 10.0)
+_tmal = JG.trivia_responder(_ta, (JG.trivia_vista(_ta)[2] + 1) % 4, 10.0)
+prueba("trivia: si acertás pasa sola a la siguiente; si no, espera el botón", JG.avanzar(_tok, 10.5) is None and JG.avanzar(_tok, 11.0)["pos"] == 1
+       and "sigue_en" not in JG.avanzar(_tok, 11.0) and JG.avanzar(_tmal, 99.0) is None and _tok["hist"] == [True] and _tmal["hist"] == [False])
+prueba("trivia: el botón Siguiente sale solo al errar", "sig" not in [z["id"] for z in EV.construir("juego", _tok).zonas_local] and "sig" in [z["id"] for z in EV.construir("juego", _tmal).zonas_local])
+_r1, _r2 = JG.trivia_nueva(_r)["ids"], JG.trivia_nueva(_r)["ids"]
+prueba("trivia: dos rondas seguidas no repiten preguntas", not set(_r1) & set(_r2))
+prueba("trivia: 76 preguntas con 4 opciones distintas y categoría con icono", len(JG.PREGUNTAS) >= 76 and all(len(set(o)) == 4 and c in JG.CATEGORIAS for _, o, c in JG.PREGUNTAS)
+       and all(ic in __import__("barra.iconos", fromlist=["x"]).ICON for _, ic in JG.CATEGORIAS.values()))
+prueba("cálculo: los números crecen con los aciertos y siempre hay 4 opciones", max(JG.calculo_nueva(_r, 0)["res"] for _ in range(200)) <= 98
+       and max(JG.calculo_nueva(_r, 14)["res"] for _ in range(200)) > 198 and all(len(set(JG.calculo_nueva(_r, p_)["opciones"])) == 4 for p_ in range(20) for _ in range(20)))
+prueba("cálculo: al contestar queda a la vista la cuenta anterior resuelta", _bien["previa"].endswith("= %d" % _k["res"]))
+def _anchos_trivia():
+    cr_ = _cairo.Context(_cairo.ImageSurface(_cairo.FORMAT_ARGB32, 10, 10))
+    ow_ = (M.PW - 2 * EV.W.PAD_X - M.Si(8)) / 2 - M.Si(52)
+    return [(q_, o_) for q_, os_, _ in JG.PREGUNTAS for o_ in os_ if EV.W.medir(cr_, o_, EV.T16, 500)[0] > ow_], \
+        [q_ for q_, _, _ in JG.PREGUNTAS if EV.W.medir(cr_, q_, M.Si(22), 600)[0] > 1.9 * (M.PW - 2 * EV.W.PAD_X)]
+prueba("trivia: ninguna opción ni pregunta sale cortada", _anchos_trivia() == ([], []))
+_en = EV._estados([{"hora": "10:00", "titulo": "Trabajo", "estado": "prox", "donde": "ahora"}, {"hora": "17:00", "titulo": "Gym", "estado": "prox"}], "10:51")
+prueba("Hoy: la línea de ahora va después de lo que ya empezó", [e["hora"] for e in _en] == ["10:00", "10:51", "17:00"])
+_altos = {(m_, p_): EV.construir("juego", JG.nuevo(m_, _r, p_)).ph for m_ in ("memoria", "trivia", "calculo") for p_ in JG.NIVELES}
+prueba("juegos: todos, en todos los niveles, miden lo mismo (el panel no salta)", len(set(_altos.values())) == 1)
+from barra import app as _APP, menus as _MM
+for _n in ("correo", "musica"):
+    _mn = _APP.construir_menu(_n, _MM.fixture(_n), True, _n)
+    _zi = [z["id"] for z in _mn.zonas_local]
+    prueba(f"{_n}: desde las pestañas tiene el mismo ancho y el mismo pie", _mn.pw == M.PW and all("tab:" + t in _zi for t in ("hoy", "correo", "musica", "charla", "juegos", "mas")) and "cerrar" in _zi)
+    prueba(f"{_n}: desde la barra sigue sin pestañas", not [z for z in _APP.construir_menu(_n, _MM.fixture(_n), True).zonas_local if z["id"].startswith("tab:")])
+_mc, _mb = _APP.construir_menu("musica", _MM.fixture("musica"), True, "musica"), _APP.construir_menu("musica", _MM.fixture("musica"), True)
+prueba("música: en las pestañas es chica, con todos los controles", _mc.ph < 290 < _mb.ph and {"prev", "pp", "next", "seek", "vol"} <= {z["id"] for z in _mc.zonas_local})
+_cg = _APP.construir_menu("correo", _MM.fixture("correo"), True, "correo")
+class _IO:
+    def abrir(self, u): self.u = u
+_io, _fx = _IO(), _MM.fixture("correo")
+_MM.modulo("correo").reducir(_fx, {"id": "correo1", "tipo": "mail"}, _io)
+prueba("correo: en las pestañas los últimos 3 mails son filas grandes que abren ese mail", len([z for z in _cg.zonas_local if z["id"].startswith("correo")]) == min(3, len(_fx["mails"])) and "#search/" in _io.u and _cg.total <= M.PH_MAX)
+_ec = [EV.construir(n_, MU[n_]) for n_ in ("agenda", "juego", "capacidades")]
+prueba("pie: ninguna zona del pie se pisa con otra", all(a_["rect"][0] + a_["rect"][2] <= b_["rect"][0] + .5 for e_ in _ec for l_ in [sorted((z for z in e_.zonas_local if z["id"].startswith("tab:") or z["id"] == "cerrar"), key=lambda z: z["rect"][0])] for a_, b_ in zip(l_, l_[1:])))
+prueba("No molestar: solo en la pestaña Más", all(("nomolestar" in [z["id"] for z in e_.zonas_local]) == (n_ == "capacidades") for n_, e_ in zip(("agenda", "juego", "capacidades"), _ec)) and "nomolestar" not in [z["id"] for z in _cg.zonas_local])
+prueba("correo: sin botón Actualizar en las pestañas", "actualizar" not in [z["id"] for z in _cg.zonas_local])
+_lg = "Mirá, esto es una respuesta bastante larga para leer tranquilo. " * 8
+_dl = {"historial": [{"quien": "lexa", "texto": _lg}, {"quien": "vos", "texto": "gracias"}]}
+_ch, _ab = EV.construir("charla", _dl), EV.construir("charla", dict(_dl, abierta=True))
+prueba("charla: con el mouse encima crece con la respuesta entera de Lexa, aunque ya hayas hablado vos; sin él, la tira chica", EV.respuesta_de(_dl) == _lg.strip() and _ab.pw > _ch.pw and _ab.ph > 3 * _ch.ph
+       and [z["id"] for z in _ab.zonas_local] == ["apagar_charla"] and EV.construir("charla", dict(_dl, abierta=False)).ph == _ch.ph)
+_ab2 = EV.construir("charla", {"abierta": True, "historial": [{"quien": "lexa", "texto": _lg * 12}]})
+prueba("charla: una respuesta larguísima abierta entra en la pantalla", _ab2.pw == M.PW and _ab2.total <= M.PH_MAX and _ab2.scroll_max == 0)
+prueba("charla: sin respuesta de Lexa todavía, el mouse no cambia nada", EV.construir("charla", {"abierta": True, "parcial": "hola"}).ph == EV.construir("charla", {"parcial": "hola"}).ph)
+prueba("charla: sin el cartelito Esc (ahí no cierra)", "cerrar" not in [z["id"] for z in EV.construir("charla", MU["charla"]).zonas_local])
+_ag = EV.construir("agenda", {"titulo": "Hoy", "ahora": "10:00", "clima": "27° · Soleado", "eventos": [{"hora": "11:00", "titulo": "Reunión", "donde": "en 1 h", "estado": "prox", "link": "https://meet.google.com/abc"}], "tareas": [{"texto": "Algo", "cuando": "hoy"}]})
+prueba("Hoy: la próxima reunión con link trae Entrar", [z for z in _ag.zonas_local if z["id"] == "entrar"][0]["link"] == "https://meet.google.com/abc")
+_lleno = EV.construir("agenda", {"titulo": "Hoy", "ahora": "20:00", "semana": MU["agenda"]["semana"], "eventos": [{"hora": "%02d:00" % h, "titulo": "E%d" % h} for h in range(8, 22)], "tareas": [{"texto": "T"}] * 4})
+prueba("Hoy: un día lleno entra en la pantalla", _lleno.total <= M.PH_MAX)
+prueba("cuadros: las pestañas quietas no redibujan sin parar; Cálculo con reloj sí",
+       not EV.se_mueve("agenda", {}) and not EV.se_mueve("capacidades", {}) and not EV.se_mueve("juego", _m) and not EV.se_mueve("juego", _k) and EV.se_mueve("charla", {}))
+from barra.menus import correo as _CO
+prueba("correo: tocar un mail lo busca en Gmail por asunto", _CO.link_mail({"asunto": 'Parcial "2" & aula'}) == "https://mail.google.com/mail/u/0/#search/subject%3A%28%22Parcial%202%20%26%20aula%22%29")
 
 shutil.rmtree(TMP, ignore_errors=True)
 
@@ -791,6 +921,92 @@ vf = V.Voz(efectivo=lambda ahora: {"estado": "escuchando", "modo": "charla"}, ch
 prueba("con 'charla fija' el panel Charla vuelve a quedar fijo", vf.sondear()["escena"] == "charla")
 et = EV.construir("tira", {"dijo": "Hola, esto es una respuesta bastante larga para que los subtítulos suban de a un renglón y se vea el movimiento.", "palabra": 12})
 prueba("tira: ancho de 440 y menos de 120 px de alto", et.pw <= M.Si(440) + 1 and et.ph < 120)
+
+# ================================================================ auditoría 2026-12-24
+os.makedirs(TMP, exist_ok=True)
+_efc = {}
+_vc = V.Voz(efectivo=lambda ahora: _efc["d"], charla_real=lambda: "off", chat_real=lambda: "on", nivel=lambda: 0.0, oculta=lambda: False, fija=lambda: False)
+def _paso(**d_):
+    _efc["d"] = dict({"modo": "charla"}, **d_)
+    return _vc.sondear()
+_paso(estado="hablando", escena="charla", datos={"dijo": "La respuesta entera.", "vos": "hola"})
+_quedan = [_paso(estado="oido"), _paso(estado="escuchando", parcial="y otra")]
+prueba("charla con el Oído apagado: al callarse Lexa la tira sigue y la última respuesta se puede leer",
+       all(x_["escena"] == "charla" and EV.respuesta_de(x_["datos"]) == "La respuesta entera." for x_ in _quedan))
+_pe = _paso(estado="pensando")
+prueba("charla: mientras piensa sigue la misma tira, con los puntitos", _pe["escena"] == "charla" and _pe["datos"].get("pensando") is True)
+
+class _Reloj:
+    """GLib de mentira: timeout_add guarda, correr() dispara."""
+    def __init__(self):
+        self.t, self.n = {}, 0
+    def timeout_add(self, ms, fn):
+        self.n += 1
+        self.t[self.n] = fn
+        return self.n
+    def source_remove(self, i):
+        del self.t[i]
+    def correr(self):
+        for i in list(self.t):
+            f_ = self.t.pop(i, None)
+            if f_:
+                f_()
+
+def _manejo(escena):
+    """Las funciones reales de app.mostrar (mouse_encima, tomar_teclado, al_activar) con GTK de mentira."""
+    arbol = ast.parse(open(os.path.join(BIN, "barra", "app.py"), encoding="utf-8").read())
+    quiero = ("mouse_encima", "tomar_teclado", "al_activar", "al_cambiar_escena")
+    fns = [n_ for n_ in ast.walk(arbol) if isinstance(n_, ast.FunctionDef) and n_.name in quiero]
+    S_ = {"voz_dec": {"escena": escena}, "voz_ui": {}, "encima": False, "encima_t": None, "tec_juego": None, "win": type("W", (), {"activa": False, "is_active": lambda s_: s_.activa})()}
+    esp = {"S": S_, "GLib": _Reloj(), "voz_duena": lambda: True, "sondear_voz": lambda: None, "sincronizar_fuera": lambda: None}
+    exec(compile(ast.Module(body=fns, type_ignores=[]), "app.py", "exec"), esp)
+    return S_, esp
+_S, _e = _manejo("charla")
+_e["mouse_encima"](True); _e["mouse_encima"](False); _e["GLib"].correr()
+prueba("mouse: cruzar rápido no abre la charla", not (_S["voz_ui"].get("charla") or {}).get("abierta"))
+_e["mouse_encima"](True); _e["GLib"].correr()
+_ab = _S["voz_ui"]["charla"]["abierta"]
+_S["voz_dec"] = {"escena": "aviso"}                       # otra escena se mete un rato y el mouse se va mientras tanto
+_e.get("al_cambiar_escena", lambda x_: _S.update(encima=False))("aviso")
+_e["mouse_encima"](False); _e["GLib"].correr()
+_S["voz_dec"] = {"escena": "charla"}
+prueba("mouse: si se va mientras se ve otra escena, la charla vuelve chica", _ab and not _S["voz_ui"]["charla"]["abierta"])
+_S, _e = _manejo("charla")
+_S["encima"] = True                                       # venías de otra pestaña con el mouse arriba del panel
+_e.get("al_cambiar_escena", lambda x_: None)("charla")
+_e["mouse_encima"](True); _e["GLib"].correr()
+prueba("mouse: al llegar a la charla desde las pestañas, mover el mouse encima la abre", (_S["voz_ui"].get("charla") or {}).get("abierta") is True)
+_S, _e = _manejo("juego")
+_e["tomar_teclado"](); _tm = _S["tec_juego"]; _S["win"].activa = True; _e["GLib"].correr(); _tn = _S["tec_juego"]
+_S["win"].activa = False
+_e.get("al_activar", lambda: None)()
+prueba("teclado: al cambiar de ventana el juego lo suelta (si no, mover el mouse sobre el panel se lo devolvía)", (_tm, _tn, _S["tec_juego"]) == ("toma", "tiene", None))
+prueba("teclado: abrir la pestaña Juegos no lo toma; tocar el juego sí", [app.toma_teclado(a_, b_) for a_, b_ in (("agenda", "juego"), ("juego", "juego"), ("juego", "agenda"), (None, "juego"))] == [False, True, False, False])
+prueba("fundido: cada pestaña, partida y tamaño de la charla tiene su clave", [app.clave_contenido("lexa", *x_) for x_ in (("agenda", "trivia", False), ("juego", "trivia", False), ("capacidades", "trivia", False), ("charla", "trivia", True), ("charla", "trivia", False), ("cinta", "trivia", False))]
+       == ["lexa:agenda", "lexa:juego:trivia", "lexa:capacidades", "lexa:charla:True", "lexa:charla:False", "lexa"])
+with open(os.environ["LEXA_JUEGOS_RECORDS"], "w") as _fr:
+    json.dump({"memoria": "once", "trivia": [3], "calculo_racha": True}, _fr)
+def _sin_error(f_):
+    try:
+        return f_()
+    except Exception as e_:  # noqa: BLE001
+        return repr(e_)
+prueba("récords: un valor que no es número no rompe la barra: cuenta como que no hay récord",
+       [_sin_error(lambda m_=m_, k_=k_: JG.anotar(dict(JG.nuevo(m_, _r), **k_))["record"]) for m_, k_ in (("memoria", {"hechas": list(range(16)), "jugadas": 9}), ("trivia", {"fin": True, "puntos": 4}), ("calculo", {"racha": 7}))] == [9, 4, 7])
+with open(JG._ruta_repaso(), "w") as _fr:
+    json.dump({JG.PREGUNTAS[0][0]: {"caja": -9, "dia": 1}, JG.PREGUNTAS[1][0]: {"caja": 0, "dia": 10 ** 9}}, _fr)
+prueba("repaso: valores imposibles en el archivo no rompen ni esconden una pregunta para siempre",
+       _sin_error(lambda: JG.anotar_repaso(JG.PREGUNTAS[0][0], True, _t0)) is None and JG.PREGUNTAS[1][0] not in JG.repaso(_t0))
+os.remove(JG._ruta_repaso())
+JG.anotar_repaso(_pq, False, _t0)
+_vieja = JG.trivia_nueva(_r, _t0 + _D)
+prueba("repaso: una ronda sin empezar que quedó de otro día se rearma y trae lo que toca hoy; una empezada no",
+       JG.quedo_vieja(_vieja, _t0 + 2 * _D) and not JG.quedo_vieja(_vieja, _t0 + _D) and not JG.quedo_vieja(JG.trivia_responder(_vieja, 0), _t0 + 2 * _D)
+       and not JG.quedo_vieja(JG.memoria_nueva(_r), _t0 + 9 * _D))
+os.remove(JG._ruta_repaso())
+
+_ch2 = {"turnos": [{"quien": "lexa", "texto": "Sí."}, {"quien": "vos", "texto": "algo bastante largo que digo para que ocupe dos renglones enteros de la tira chica"}]}
+prueba("charla: abierta nunca es más baja que chica (con el mouse en el borde de abajo parpadeaba)", EV.construir("charla", dict(_ch2, abierta=True)).ph >= EV.construir("charla", _ch2).ph)
 
 print(f"barra-voz {OK}/{TOTAL} OK")
 sys.exit(0 if OK == TOTAL else 1)

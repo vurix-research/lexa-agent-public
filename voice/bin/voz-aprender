@@ -11,6 +11,9 @@
 # pruebas que voz-test, corridas sobre una copia de correcciones.txt). Lo de trabajo se descarta en silencio.
 # Uso: voz-aprender                              muestra las propuestas (no escribe nada)
 #      voz-aprender aplicar                      una por una: [s]í / [n]o / [e]ditar / [x] nunca más
+#      voz-aprender todo [--voz]                 aplica de una vez todas las propuestas que pasan los frenos y los tests,
+#                                                sin preguntar (las DUDOSAS quedan para revisar con "aplicar"); con backup.
+#                                                --voz: dice el resultado en voz alta ("Lexa, aprendé"), 2 oraciones como máximo
 #      voz-aprender "lo que oyó" "lo que quise"  suma una corrección a mano (pregunta antes)
 # Las "x" van a ~/.config/voz/rechazadas.txt. Antes de escribir correcciones.txt: backup .bakN sin pisar.
 # VOZ_APRENDER_LOG / VOZ_LOG / VOZ_CORRECCIONES / VOZ_DICCIONARIO / VOZ_COMANDOS / VOZ_RECHAZADAS / VOZ_CONTACTOS / VOZ_PRUEBAS
@@ -610,6 +613,55 @@ def aplicar(lista):
     return 0
 
 
+def decir(texto, voz):
+    """Imprime y, con --voz, también lo dice y lo muestra (VOZ_APRENDER_MUDO=1 lo apaga: pruebas)."""
+    print(texto)
+    if not voz or os.environ.get("VOZ_APRENDER_MUDO") == "1":
+        return
+    aqui = os.path.dirname(os.path.realpath(__file__))
+    try:
+        import voz_path  # noqa: F401
+        import voz_aviso
+        voz_aviso.aviso("Lexa", texto, segundos=8, id="lexa-aprender")
+    except ImportError:
+        pass
+    try:
+        import subprocess
+        subprocess.Popen([os.path.join(aqui, "voz-hablar"), texto], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass
+
+
+def todo(lista, voz=False):
+    """Suma todas las propuestas que no son dudosas y que siguen pasando los tests una detrás de otra. Un solo backup."""
+    texto = original = contenido(archivo_escritura())
+    sumadas, dudosas, otras = [], 0, 0
+    for p in lista:
+        mala, buena = p[1], p[2]
+        if dudosa(mala, buena):
+            dudosas += 1
+            continue
+        if motivo_para_no_sumar(mala, buena, texto):
+            otras += 1
+            continue
+        texto = sumar(texto, mala, buena, contenido_otros())
+        sumadas.append((mala, buena))
+    if sumadas:
+        guardar(texto, len(sumadas))
+        for mala, buena in sumadas:
+            print(f"  \"{mala}\" → \"{buena}\"")
+    n = len(sumadas)
+    if n:
+        msg = f"Listo, aprendí {n} " + ("corrección." if n == 1 else "correcciones.")
+    else:
+        msg = "No tengo nada nuevo para aprender."
+    if dudosas:
+        msg += f" Dejé {dudosas} para que las mires vos."
+    decir(msg, voz)
+    return 0
+
+
 def migrar():
     """Copia a diccionario.txt las líneas de correcciones.txt que todavía no están, sin pisar."""
     dest = os.environ.get("VOZ_DICCIONARIO") or os.path.join(CFG, "diccionario.txt")
@@ -655,10 +707,13 @@ def main():
     args = sys.argv[1:]
     if args == ["--migrar"]:
         return migrar()
+    voz = "--voz" in args
+    if args and args[0] == "todo" and set(args[1:]) <= {"--voz"}:
+        return todo(propuestas(), voz)
     if len(args) == 2 and "aplicar" not in args and args[0] != "--migrar":
         return manual(*args)
     if args not in ([], ["aplicar"]):
-        print("Uso: voz-aprender [aplicar]   |   voz-aprender \"lo que oyó\" \"lo que quise decir\"   |   voz-aprender --migrar")
+        print("Uso: voz-aprender [aplicar | todo [--voz]]   |   voz-aprender \"lo que oyó\" \"lo que quise decir\"   |   voz-aprender --migrar")
         return 2
     lista = propuestas()
     if not lista:

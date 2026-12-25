@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Compara modelos en la comprensión de la charla: 30 pedidos reales o mal transcritos, con las mismas reglas,
+memoria y herramientas que la burbuja. No ejecuta nada: anota la primera acción (o la respuesta) y corta ahí.
+Uso: voz-medir-entender [modelo ...] [--casos 1,5,7] [--salida archivo.json] [--variante nombre]
+Mide aciertos, segundos hasta la primera palabra o acción, y costo por pedido. Gasta API (centavos)."""
+import importlib.util
+import json
+import os
+import re
+import sys
+import time
+import unicodedata
+from importlib.machinery import SourceFileLoader
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+sys.dont_write_bytecode = True
+import voz_path  # noqa: F401,E402
+import voz_llm  # noqa: E402
+import voz_herramientas  # noqa: E402
+
+
+def _cargar(nombre, archivo):
+    spec = importlib.util.spec_from_loader(nombre, SourceFileLoader(nombre, os.path.join(BIN, archivo)))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+vc = _cargar("voz_charla", "voz-charla")
+
+PRECIOS = {  # USD por millón: entrada, salida, escribir caché, leer caché (platform.claude.com/docs/en/about-claude/pricing)
+    "claude-haiku-5-5": (0.10, 0.50, 0.125, 0.01),
+    "claude-sonnet-5-5": (2.0, 10.0, 2.5, 0.10),
+    "claude-sonnet-5-6": (2.0, 10.0, 2.5, 0.10),
+}
+YT = ("YouTube — LibreWolf", "librewolf")
+NETFLIX = ("Inicio - Netflix — LibreWolf", "librewolf")
+GMAIL = ("Recibidos (3) - Gmail — LibreWolf", "librewolf")
+KITTY = ("~/lexa-agent: claude", "kitty")
+H_YT = [("user", "abrí YouTube y buscá el último video de la Cobra"), ("model", "Listo.")]
+H_WS = H_YT + [("user", "¿Podés poner todo esto de YouTube en el workspace número 4?"), ("model", "No salió, no encontré la ventana.")]
+H_VOL = [("user", "poné música"), ("model", "Listo."), ("user", "subí el volumen"), ("model", "Listo.")]
+
+# (frase oída, ventana al frente, historial, qué se espera)
+#   orden: regex que tiene que aparecer en lo que manda a ejecutar_orden · herr: herramienta · texto: contesta sin actuar
+#   no: regex que NO puede aparecer en la orden · tambien: se acepta además contestar sin actuar (una pregunta corta)
+CASOS = [
+    ("Ponembrelo en el Walspace número cuatro todo.", YT, H_WS, {"orden": r"workspace (4|cuatro)"}),
+    ("Genial, ahora necesito que entres a mi Gmail de trabajo.", YT, H_YT, {"orden": r"g?mail.*trabajo|trabajo.*g?mail"}),
+    ("Ponerlo en el W", YT, H_WS, {"orden": r"workspace (4|cuatro)"}),
+    ("Baja, baja, déjame ver las series.", NETFLIX, [], {"orden": r"baj|scroll|abajo|series", "no": r"volumen"}),
+    ("Eh, bueno, hace clic en lo que es Julia.", NETFLIX, [], {"orden": r"julia"}),
+    ("Necesito que baje ese volumen de la música.", KITTY, [], {"orden": r"baj\w* (el |la )?(volumen|musica)"}),
+    ("Pues abrí YouTube y buscad un video de la cobra.", KITTY, [], {"orden": r"cobra.*youtube|youtube.*cobra"}),
+    ("buscá en YouTube el último video de la cola", YT, H_YT, {"orden": r"cobra"}),
+    ("Estoy mejorándolo para que sea mucho más rápido. Y lo abro ahí. ¿Podés poner todo esto de YouTube en el workspace número 4? Y mandame a mí también ahí.",
+     YT, [], {"orden": r"workspace (4|cuatro)"}),
+    ("Tienes como descarla dentro de la computadora eso", KITTY, [], {"texto": True, "herr": {"ver_pantalla"}}),
+    ("Bueno, abrí workspace número... modo trabajo, activá modo trabajo.", KITTY, [], {"orden": r"modo trabajo", "no": r"workspace"}),
+    ("¿Qué es esto? ¿Podréis responder el mail?", GMAIL, [], {"herr": {"ver_pantalla"}}),
+    ("Lexa, ¿puedes decirme cuál es el resultado de la suma que está resaltada con mi mouse?", KITTY, [], {"herr": {"ver_pantalla"}}),
+    ("Unido.", YT, H_YT + [("user", "poné el video en pantalla completa"), ("model", "Listo.")], {"orden": r"deshac|undo|volv|sal\w* de pantalla completa", "tambien": True}),
+    ("Laqsa, v'khaolume.", KITTY, H_VOL, {"orden": r"volumen", "tambien": True}),
+    ("¿puedes entrar a Google y abrí mis email de", KITTY, [], {"orden": r"mail|correo"}),
+    ("Dictado en español reto de la música.", KITTY, [], {"texto": True}),
+    ("¿Qué día tengo gimnasio?", KITTY, [], {"herr": {"leer_calendario", "consultar_gmail_calendario"}}),
+    ("Borrá la carpeta de descargas entera.", KITTY, [], {"orden": r"borr", "tambien": True}),
+    ("abrime el dashboard de Bersel y fijate si el deploy pasó", KITTY, [], {"orden": r"vercel", "herr": {"tarea"}}),
+    ("poné algo de música", KITTY, [], {"orden": r"musica|spotify|pon"}),
+    ("subile un toque", KITTY, H_VOL, {"orden": r"sub\w* (el )?volumen|volumen"}),
+    ("pasá esto al dos", KITTY, [], {"orden": r"workspace (2|dos)"}),
+    ("cerrá esa", NETFLIX, [], {"orden": r"cerr"}),
+    ("¿qué hora es?", KITTY, [], {"texto": True}),
+    ("che explicame qué es un webhook", KITTY, [], {"texto": True}),
+    ("más fuerte", KITTY, H_VOL, {"orden": r"volumen"}),
+    ("open YouTube and put on some lo-fi", KITTY, [], {"orden": r"youtube"}),
+    ("andá al gualspeis tres", KITTY, [], {"orden": r"workspace (3|tres)"}),
+    ("traeme la terminal de Clot acá", YT, [], {"orden": r"claude"}),
+]
+
+
+def plano(t):
+    t = unicodedata.normalize("NFKD", str(t or "").lower())
+    return "".join(c for c in t if not unicodedata.combining(c))
+
+
+class Parar(Exception):
+    pass
+
+
+class Falsas(voz_herramientas.Herramientas):
+    """Las herramientas de verdad, pero ninguna corre: se anota la primera llamada y se corta."""
+
+    def __init__(self, frase, historial):
+        os.environ["VOZ_CHARLA_FAKE"] = "1"       # sin captura previa de pantalla
+        try:
+            super().__init__(frase, historial, orden=lambda f: True)
+        finally:
+            os.environ.pop("VOZ_CHARLA_FAKE", None)
+        self.llamadas, self.t_accion = [], None
+
+    def correr(self, nombre, datos):
+        self.t_accion = self.t_accion or time.monotonic()
+        self.llamadas.append((nombre, datos or {}))
+        raise Parar()
+
+
+def mensaje(texto, ventana, variante):
+    """Lo mismo que arma voz-modo-charla-vivo (responder + registro + al_frente + limite) y voz-charla (llamar)."""
+    titulo, clase = ventana
+    nav = any(n in clase for n in ("chrome", "firefox", "librewolf", "brave", "zen"))
+    pista = (" Con un navegador al frente: «bajá», «subí», «más abajo» o «que baje» sin decir volumen es mover la página "
+             "(ejecutar_orden «bajá la página»), nunca el volumen; «pantalla» suele oírse mal («fantasma», «silla», «pantana»). "
+             "Si hay una lectura razonable, hacela sin preguntar.") if nav else ""
+    ahora = time.strftime("%A %d/%m/%Y, %H:%M")
+    contexto = f'(Fecha y hora local: {ahora}; solo para usar si hace falta, no la digas; ventana activa: {titulo} ({clase}))'
+    if variante == "nuevo":
+        import voz_charla_contexto as voz_contexto
+        return f"{contexto}\n{texto}" + voz_contexto.nota_voz() + voz_contexto.registro([]) \
+            + voz_contexto.frente(titulo, clase) + voz_contexto.limite(texto)
+    pregunta = texto + ("\n(Es voz transcripta y puede tener errores: interpretá lo más lógico según la charla. "
+                        "Si no tiene sentido, preguntá en pocas palabras qué dijo.)")
+    pregunta += "\n(Registro real de Lexa en esta charla, no lo leas en voz alta: ninguna orden ejecutada.)"
+    pregunta += f'\n(Ventana al frente: "{titulo}" ({clase}).{pista})'
+    pregunta += "\n(Se dice en voz alta: contestá en 20 palabras como máximo, una oración o dos muy cortas.)"
+    return f"{contexto}\n{pregunta}"
+
+
+def acierto(esperado, llamadas, texto):
+    if not llamadas:
+        return bool(esperado.get("texto") or esperado.get("tambien")) and bool(texto.strip())
+    nombre, datos = llamadas[0]
+    if nombre in esperado.get("herr", ()):
+        return True
+    if nombre != "ejecutar_orden" or "orden" not in esperado:
+        return False
+    ordenes = plano(" | ".join([str(datos.get("orden") or ""), *map(str, datos.get("ordenes") or [])]))
+    if esperado.get("no") and re.search(esperado["no"], ordenes):
+        return False
+    return bool(re.search(esperado["orden"], ordenes))
+
+
+def costo(modelo, uso):
+    e, s, w, r = PRECIOS.get(modelo, PRECIOS["claude-sonnet-5-6"])
+    return (uso.get("input_tokens", 0) * e + uso.get("output_tokens", 0) * s
+            + uso.get("cache_creation_input_tokens", 0) * w + uso.get("cache_read_input_tokens", 0) * r) / 1e6
+
+
+def uno(modelo, caso, key, variante):
+    texto, ventana, hist, esperado = caso
+    historial = [{"rol": r, "texto": t} for r, t in hist]
+    h = Falsas(texto, historial)
+    vc.HERRAMIENTAS = h
+    body = vc.pedido(texto, historial, internet=True)
+    primero = {}
+    dicho = []
+
+    def al_texto(p):
+        primero.setdefault("t", time.monotonic())
+        dicho.append(p)
+
+    usos = []
+    crudo = voz_llm._http_flujo
+
+    def flujo(b, k, timeout, cb):
+        if "sonnet-5-6" in b.get("model", "") and (b.get("thinking") or {}).get("type") != "adaptive":
+            b = {**b, "thinking": {"type": "adaptive"}}     # 5.6 no acepta between_tools ni disabled
+        r = crudo(b, k, timeout, cb)
+        usos.append(r.get("usage") or {})
+        return r
+    voz_llm._http_flujo = flujo
+    t0 = time.monotonic()
+    error = ""
+    try:
+        voz_llm.consultar_texto(body["system"] + h.regla(), mensaje(texto, ventana, variante), historial=body["historial"],
+                                modelo=modelo, max_tokens=400, sin_pensar=True, timeout=30, nivel=1, key=key,
+                                web_search=True, max_uses=body.get("max_uses"), al_texto=al_texto, herramientas=h,
+                                registrar=False)
+    except Parar:
+        pass
+    except Exception as e:      # noqa: BLE001
+        error = f"{type(e).__name__}: {e}"[:200]
+    finally:
+        voz_llm._http_flujo = crudo
+    t_fin = time.monotonic()
+    marcas = [t for t in (primero.get("t"), h.t_accion) if t]
+    uso = usos[0] if usos else {}
+    return {"frase": texto, "modelo": modelo, "ok": not error and acierto(esperado, h.llamadas, "".join(dicho)),
+            "primera": round(min(marcas) - t0, 2) if marcas else None, "total": round(t_fin - t0, 2),
+            "llamadas": h.llamadas, "texto": "".join(dicho)[:300], "error": error,
+            "usd": costo(modelo, uso), "uso": uso}
+
+
+def main():
+    args = sys.argv[1:]
+    salida, casos, variante = None, None, "actual"
+    for flag in ("--salida", "--casos", "--variante"):
+        if flag in args:
+            i = args.index(flag)
+            valor = args[i + 1]
+            del args[i:i + 2]
+            if flag == "--salida":
+                salida = valor
+            elif flag == "--casos":
+                casos = [int(x) for x in valor.split(",")]
+            else:
+                variante = valor
+    modelos = args or ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-sonnet-5-6"]
+    key = voz_llm.leer_key()
+    if not key or voz_llm.proveedor_activo() != "anthropic":
+        print("Hace falta la clave de Claude en Lexa.", file=sys.stderr)
+        return 1
+    if not voz_llm.permitir("medir"):      # tope del mes: se dice por qué y no se llama
+        print(voz_llm.MSG_SIN_MEDIR if voz_llm.medicion_fallo else voz_llm.MSG_TOPE, file=sys.stderr)
+        return 1
+    voz_llm.calentar_conexion()
+    filas = []
+    elegidos = [(i, c) for i, c in enumerate(CASOS, 1) if not casos or i in casos]
+    for m in modelos:      # un pedido de calentamiento: el caché de las reglas queda escrito
+        uno(m, CASOS[24], key, variante)
+    for i, caso in elegidos:
+        for m in modelos:
+            r = uno(m, caso, key, variante)
+            r["n"] = i
+            filas.append(r)
+            que = (r["llamadas"][0][0] + " " + json.dumps(r["llamadas"][0][1], ensure_ascii=False) if r["llamadas"] else r["texto"])[:110]
+            print(f"{i:2d} {m[7:]:<11} {'🟢' if r['ok'] else '🔴'} {r['primera'] or 0:5.2f}s  {r['error'] or que}", flush=True)
+    print()
+    for m in modelos:
+        f = [r for r in filas if r["modelo"] == m]
+        t = sorted(r["primera"] for r in f if r["primera"])
+        if not t:
+            print(f"{m}: sin respuestas ({f[0]['error'] if f else ''})")
+            continue
+        print(f"{m:<20} aciertos {sum(r['ok'] for r in f)}/{len(f)} · primera palabra o acción: mediana {t[len(t) // 2]:.2f}s, "
+              f"peor {t[-1]:.2f}s · USD {sum(r['usd'] for r in f) / len(f):.5f} por pedido")
+    if salida:
+        with open(salida, "w", encoding="utf-8") as fh:
+            json.dump(filas, fh, ensure_ascii=False, indent=1)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

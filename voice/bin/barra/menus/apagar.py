@@ -1,5 +1,6 @@
 """Menú Apagar (ancho 373, ancla = botón apagar): Bloquear, Suspender, Cerrar sesión, Reiniciar y Apagar. Reiniciar y
-Apagar piden un segundo toque: el primero deja la fila en `confirma` (peligro) y NO ejecuta; Esc o tocar otra cosa lo cancela."""
+Apagar se confirman MANTENIENDO apretado (2026-12-20, detalle del reel: la fila se llena; si soltás antes, se vacía).
+Un toque corto solo muestra la pista. Con teclado sigue el segundo Enter; Esc o tocar otra cosa lo cancela."""
 from .. import colores as C, medidas as M, widgets as W
 from .base import Layout
 
@@ -13,6 +14,10 @@ ACCIONES = {
     "reiniciar": ("reiniciar", "Reiniciar", ["systemctl", "reboot"], True),
     "apagar": ("apagar", "Apagar", ["systemctl", "poweroff"], True),
 }
+
+
+MANTENER = ("reiniciar", "apagar")    # filas que se confirman manteniendo
+MANT_DUR = 1.1                        # s apretado para confirmar
 
 
 def fixture():
@@ -34,7 +39,7 @@ def construir(datos, ahora=None, cr=None):
         for id_ in ids:
             ic, nombre, _cmd, pide = ACCIONES[id_]
             en = conf == id_
-            L.fila(id_, ic, nombre, "Tocá de nuevo para confirmar · Esc cancela" if en else None, tipo="fila",
+            L.fila(id_, ic, nombre, "Mantené apretado para confirmar · Esc cancela" if en else None, tipo="fila",
                    peligro=pide and en, activo=en, sel=en)
         L.tarjeta_cerrar(gap=Si(8) if k == 0 else W.GAP)
     return L.fin()
@@ -49,7 +54,10 @@ def reducir(datos, accion, io):
     if i not in ACCIONES:
         return d
     _ic, _n, cmd, pide = ACCIONES[i]
-    if pide and d.get("confirma") != i:
+    if pide and accion.get("solo_aviso"):      # toque corto con el mouse: solo la pista (se confirma manteniendo)
+        d["confirma"] = i
+        return d
+    if pide and not accion.get("mantenido") and d.get("confirma") != i:
         d["confirma"] = i                 # primer toque: solo pide confirmación
         return d
     d["confirma"] = None

@@ -31,7 +31,7 @@ PW, PW0, PH_MAX = Si(560), Si(512), Si(620)                          # 791, 723,
 # 79 px, los menús rápidos y W/Si() no cambian. PW_V/PH_V = tope escalado de esos paneles.
 F_VOZ = 1.0                                                          # los paneles de voz van a tamaño completo; la charla es angosta (PW_C)
 F_CONV = 0.8                                                          # paneles de conversación al 80 %
-F_CHARLA = 0.75                                                       # panel Charla fijo al 75 %
+F_CHARLA = 1.0                                                        # la charla es una tira chica con su propio ancho (escenas_voz.CHARLA_W)
 PW_C = Si(560)                                                       # 790: ancho de los paneles de conversación, el del diseño v4 (560)
 PW_V, PH_V = int(round(PW * F_VOZ)), int(round(PH_MAX * F_VOZ))       # 617, 683
 AV_W = Si(460)                                                       # 650: ancho del aviso con botones (diseño v4: w:460)
@@ -67,3 +67,7 @@ def ancla_panel(menu, cx_boton, pw):
         return float(CX)
     m = X0 + R + 34 + pw / 2
     return float(min(max(cx_boton, m), PANTALLA_W - m))
+
+
+ANIM_HASTA = [0.0]   # 2026-12-20: hasta cuándo hay una micro-animación en curso (escritorios, segmentados); app.tick la respeta
+WS_FIJOS = 6         # escritorios que se ven siempre en la barra (vacíos en gris tenue)

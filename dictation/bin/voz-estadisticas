@@ -16,7 +16,6 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import voz_dictado
 
 ESCRIBIR_PPM = 40   # palabras por minuto tipeando (promedio)
-HABLAR_PPM = 150    # palabras por minuto hablando
 
 
 def leer_dictados(path=None):
@@ -33,6 +32,8 @@ def leer_dictados(path=None):
             for linea in f:
                 try:
                     e = json.loads(linea)
+                    if e.get("prueba"):
+                        continue
                     e["dia"] = str(e.get("fecha", ""))[:10]
                     e["palabras"] = int(e.get("palabras") or 0)
                     out.append(e)
@@ -95,7 +96,7 @@ def calcular(dictados=None, ordenes=None, hoy=None):
         "palabras_semana": sum(e["palabras"] for e in dictados if e["dia"] >= semana),
         "palabras_total": total,
         "dictados_total": len(dictados),
-        "minutos_ahorrados": round(total / ESCRIBIR_PPM - total / HABLAR_PPM),
+        "minutos_ahorrados": _ahorro(dictados),
         "racha_dias": racha(por_dia, hoy),
         "apps": apps.most_common(5),
         "por_dia": [[d, por_dia[d]] for d in ultimos],
@@ -104,6 +105,18 @@ def calcular(dictados=None, ordenes=None, hoy=None):
         "ordenes_hoy": sum(1 for d in ordenes if d == hoy.isoformat()),
         "claude_usd_hoy": _gasto_hoy(),
     }
+
+
+def _ahorro(dictados):
+    """Minutos ahorrados: con la duración real de cada audio y, si no se midió, al ritmo de los que sí (10 o más)."""
+    def seg(e):
+        s = e.get("segundos")
+        return s if isinstance(s, (int, float)) and s > 0 else 0
+    medidos = [e for e in dictados if seg(e)]
+    ritmo = sum(e["palabras"] for e in medidos) / sum(map(seg, medidos)) if len(medidos) >= 10 else 0
+    total = sum(e["palabras"] * 60 / ESCRIBIR_PPM - (seg(e) or e["palabras"] / ritmo)
+                for e in dictados if e["palabras"] and (seg(e) or ritmo))
+    return max(0, int(total // 60))
 
 
 def _gasto_hoy():

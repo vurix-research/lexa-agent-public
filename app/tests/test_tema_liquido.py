@@ -58,6 +58,7 @@ def test_transparente_deja_ver_mas_que_su_tema():
 
 def test_clases_de_tema_en_la_ventana(monkeypatch):
     monkeypatch.setattr(fondo, "es_oscuro", lambda: False)
+    monkeypatch.setattr(fondo, "pide_firme", lambda blancas: False)
 
     class Falsa:
         def __init__(self):
@@ -87,6 +88,15 @@ def test_clases_de_tema_en_la_ventana(monkeypatch):
         monkeypatch.setattr(fondo, "es_oscuro", lambda: None)
         css.sync_clase_oscuro(w, False, transparente=True)
         assert w.clases == {"tema-liquido-claro", "vidrio-denso"}
+        # Con zonas que se comen las letras, los dos tapan más.
+        monkeypatch.setattr(fondo, "es_oscuro", lambda: False)
+        monkeypatch.setattr(fondo, "pide_firme", lambda blancas: True)
+        css.sync_clase_oscuro(w, False, transparente=True)
+        assert w.clases == {"tema-liquido-claro", "vidrio-denso"}
+        css.sync_clase_oscuro(w, True, transparente=True)
+        assert w.clases == {"tema-oscuro", "tema-liquido", "vidrio-firme"}
+        css.sync_clase_oscuro(w, True, transparente=False)
+        assert w.clases == {"tema-oscuro"}
     finally:
         css.sync_clase_oscuro(w, False)
     assert css.aplicar_esquema(None, "oscuro") is True
@@ -168,3 +178,12 @@ def test_botones_de_ventana_solo_donde_hacen_falta():
     assert orden("appmenu:close") == ":minimize,maximize,close"
     assert orden("close,minimize:") == "close,minimize,maximize:"
     assert orden(None) == ":minimize,maximize,close"
+
+
+def test_boton_principal_se_lee_dentro_de_una_ventanita():
+    """La letra negra de la ventanita le ganaba a la blanca del botón («Pegar» no se veía en claro transparente)."""
+    raices = {v.get("raiz") or css._VIDRIO[m]["raiz"] for m, v in css._FINO.items()}
+    assert len(raices) == 4
+    for q in raices:
+        for parte in (" {", " label {", ":hover {"):
+            assert f"{q} dialog.alert sheet button.boton-principal{parte}" in css.CSS, (q, parte)

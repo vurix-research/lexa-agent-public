@@ -162,6 +162,46 @@ def test_leer_apps_con_pactl_inventado(tmp_path, monkeypatch):
     assert det.leer_apps() is None          # sin sistema de audio a mano: no se sabe, no se pregunta
 
 
+# ---- navegadores: reunión sí, dictado no -------------------------------------------------------------
+
+CH = {"clave": "chrome", "nombre": "Google Chrome", "activa": True}
+ZM = {"clave": "zoom", "nombre": "Zoom", "activa": True}
+
+
+def _v(titulo, enfocada=True, clase="google-chrome"):
+    return {"clase": clase, "titulo": titulo, "enfocada": enfocada}
+
+
+def test_dictarle_a_claude_en_el_navegador_no_es_una_llamada():
+    # Caso real: dictando en claude.ai con Chrome, sin audio saliendo.
+    assert det.reuniones_web([CH], set(), [_v("New session - Claude - Google Chrome")]) == []
+    assert det.reuniones_web([CH], set(), []) == []                 # sin títulos: sin audio no es llamada
+    # Modo voz de Claude o ChatGPT: suena, pero la ventana enfocada es un chat de IA.
+    assert det.reuniones_web([CH], {"chrome"}, [_v("ChatGPT - Google Chrome")]) == []
+
+
+def test_reunion_en_el_navegador_si_pregunta():
+    assert det.reuniones_web([CH], set(), [_v("Meet - abc-defg-hij - Google Chrome", enfocada=False)]) == [CH]
+    for t in ("Microsoft Teams", "Zoom Meeting", "Discord | #general", "Slack | huddle", "Webex",
+              "Jitsi Meet", "Skype", "Whereby"):
+        assert det.reuniones_web([CH], set(), [_v(t + " - Google Chrome")]) == [CH], t
+    # Otra plataforma cualquiera: el navegador toma el micrófono y suena la otra persona.
+    assert det.reuniones_web([CH], {"chrome"}, [_v("Sala - Google Chrome")]) == [CH]
+    assert det.reuniones_web([CH], {"chrome"}, []) == [CH]
+
+
+def test_la_terminal_con_claude_no_cuenta_como_chat_de_ia_y_las_apps_nativas_pasan():
+    vs = [_v("Claude Code", clase="kitty"), _v("Sala - Google Chrome", enfocada=False)]
+    assert det.reuniones_web([CH], {"chrome"}, vs) == [CH]
+    assert det.reuniones_web([ZM, CH], set(), [_v("Claude - Google Chrome")]) == [ZM]
+
+
+def test_apps_reproduciendo():
+    so = [{"corked": False, "properties": {"application.name": "Google Chrome", "application.process.binary": "chrome"}},
+          {"corked": True, "properties": {"application.name": "Spotify", "application.process.binary": "spotify"}}]
+    assert det.apps_reproduciendo(so) == {"chrome"}
+
+
 # ---- cuándo se pregunta ----------------------------------------------------------------------------
 
 def test_pregunta_una_vez_por_llamada_y_recien_a_los_segundos():
@@ -407,3 +447,32 @@ def test_textos_en_los_dos_idiomas_y_estilo_en_los_cuatro_modos():
     for modo in ("tema-oscuro", "tema-liquido", "tema-liquido-claro"):
         assert f"window.flow-pildora.{modo} button.enlace-aviso" in css.CSS_AVISO_LLAMADA
     assert "box.pildora.aviso-llamada" in css.CSS_AVISO_LLAMADA
+
+
+def test_una_serie_con_el_microfono_tomado_no_es_una_llamada():
+    # Caso real (2026-12-22): Netflix en Chrome, y Chrome con el micrófono abierto.
+    for t in ("Netflix", "(3) Un video - YouTube", "Prime Video", "Disney+", "Twitch"):
+        assert det.reuniones_web([CH], {"chrome"}, [_v(t + " - Google Chrome")]) == [], t
+    # Con una reunión abierta al lado, sí se pregunta. Y una app nativa pasa igual.
+    vs = [_v("Netflix - Google Chrome"), _v("Meet - abc-defg-hij - Google Chrome", enfocada=False)]
+    assert det.reuniones_web([CH], {"chrome"}, vs) == [CH]
+    assert det.reuniones_web([ZM], set(), [_v("Netflix - Google Chrome")]) == [ZM]
+
+
+def test_cancelar_manda_a_la_papelera_y_no_procesa(monkeypatch, tmp_path):
+    from flow_lexa import grabador, llamadas
+    monkeypatch.setattr(grabador, "stop_path", lambda: tmp_path / "detener")
+    monkeypatch.setattr(grabador, "leer_pid", lambda: None)
+    monkeypatch.setattr(grabador, "esta_grabando", lambda: False)
+    grabador.pedir_detener()
+    assert not grabador._hay_cancelar()
+    grabador.pedir_detener(cancelar=True)
+    assert grabador._hay_cancelar() and grabador._hay_stop()
+    hecho = []
+    monkeypatch.setattr(llamadas, "guardar", lambda **k: hecho.append(k["titulo"]) or 7)
+    monkeypatch.setattr(llamadas, "borrar", lambda lid: hecho.append(lid))
+    monkeypatch.setattr(grabador, "aviso_breve", lambda t: None)
+    grabador._descartar({"inicio_iso": "2026-12-22T22:31:46", "duracion": 3.2, "yo": "a", "otra": "b"})
+    assert hecho == [grabador.tx.GRAB_CANCELADA, 7]
+    fuente = inspect.getsource(grabador.grabar)
+    assert fuente.index("_hay_cancelar()") < fuente.index("_procesar(sesion)")

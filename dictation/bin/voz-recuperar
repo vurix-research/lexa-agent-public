@@ -45,10 +45,11 @@ def transcribir(wav):
     if PRUEBA:
         return os.environ.get("VOZ_RECUPERAR_TEXTO", "")
     try:
-        r = subprocess.run(["hyprwhspr", "transcribe", wav], capture_output=True, text=True, timeout=90)
+        r = subprocess.run(["hyprwhspr", "transcribe", wav], capture_output=True, text=True, timeout=90,
+                           env={**os.environ, "PYTHONPATH": os.path.expanduser("~/.local/share/voz-lexa/pastilla")})   # el Oído elegido
     except (OSError, subprocess.TimeoutExpired):
         return ""
-    lineas = [l for l in (r.stdout or "").splitlines() if "Configuration loaded" not in l]
+    lineas = [l for l in (r.stdout or "").splitlines() if "Configuration loaded" not in l and not l.startswith("[Lexa]")]
     texto = " ".join(" ".join(lineas).split())
     return "" if texto.lower().startswith("error") else texto
 

@@ -566,6 +566,7 @@ def test_ui_ajustes_tiene_interruptor_boton_y_version():
         from flow_lexa import ajustes
         assert ajustes.avisar_actualizacion() is True              # prendido por defecto
         win.mostrar("ajustes")
+        win._ajustes_ir("general")                                 # cada sección se arma al abrirla
         textos = []
 
         def recorrer(w):
@@ -590,7 +591,7 @@ def test_ui_ajustes_tiene_interruptor_boton_y_version():
 def test_ui_grabaciones_interruptor_resumir_solas():
     def prueba(win, GLib, Gtk):
         from flow_lexa import ajustes
-        assert ajustes.resumir_llamadas_auto() is False            # apagado por defecto
+        assert ajustes.resumir_llamadas_auto() is True             # prendido por defecto
         box = win._ajustes_notas()
         textos = []
 

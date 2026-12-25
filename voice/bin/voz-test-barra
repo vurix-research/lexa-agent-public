@@ -65,9 +65,9 @@ sub = subprocess.run([sys.executable, "-c", "from barra import medidas as M;prin
 prueba("LEXA_K=1.0 cambia la escala (Si(12)=12)", sub.stdout.split()[0] == "12")
 
 # ---- colores
-prueba("vidrio #000000 α .45 (translúcido, Hyprland le hace blur); prueba α 1", C.VIDRIO[3] == 0.45 and C.VIDRIO_PRUEBA[3] == 1.0 and [round(v * 255) for v in C.VIDRIO[:3]] == [0, 0, 0])
-prueba("hairline blanco α .13, lav #CDBEFA, ok #78BD99, spotify #1ED760",
-       C.HAIRLINE == (1, 1, 1, .13) and [round(v * 255) for v in C.LAV[:3]] == [205, 190, 250]
+prueba("vidrio #000000 α 1 (negro puro OLED, 2026-12-20); prueba α 1", C.VIDRIO[3] == 1.0 and C.VIDRIO_PRUEBA[3] == 1.0 and [round(v * 255) for v in C.VIDRIO[:3]] == [0, 0, 0])
+prueba("hairline apagado (α 0, todo negro), lav #CDBEFA, ok #78BD99, spotify #1ED760",
+       C.HAIRLINE == (1, 1, 1, 0.0) and [round(v * 255) for v in C.LAV[:3]] == [205, 190, 250]
        and [round(v * 255) for v in C.OK[:3]] == [120, 189, 153] and [round(v * 255) for v in C.SPOTIFY[:3]] == [30, 215, 96])
 prueba("constantes RGB de verificación", C.VIDRIO_PRUEBA_RGB == [8, 8, 10] and C.TEXTO_RGB == [234, 234, 236] and C.LAV_RGB == [205, 190, 250] and C.CLARO_RGB == [42, 42, 44])
 prueba("ws: lleno #E3E6E1, vacío #62675F, activo #F4F6F2", [round(v * 255) for v in C.WS_LLENO[:3]] == [227, 230, 225]
@@ -103,7 +103,7 @@ sf3 = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1920, M.SUPERFICIE_H)
 forma.pintar_vidrio(cairo.Context(sf3), 723, 0, 960, prueba=True)
 d3 = bytes(sf3.get_data())
 px = lambda x, y: (d3[y * st + x * 4 + 2], d3[y * st + x * 4 + 1], d3[y * st + x * 4])
-prueba("vidrio de prueba opaco (30,YB-9)=8, 8, 10 y hairline arriba (960,11) más clara", px(30, M.YB - 9) == (8, 8, 10) and px(960, 11)[0] - 16 >= 15 and px(960, 12) == (8, 8, 10))
+prueba("vidrio de prueba opaco (30,YB-9)=8, 8, 10 y sin borde gris arriba (960,11)", px(30, M.YB - 9) == (8, 8, 10) and px(960, 11) == (8, 8, 10) and px(960, 12) == (8, 8, 10))
 # sombra
 sm = forma.sombra_superficie(723, 0, 960)
 sm.flush()
@@ -309,7 +309,7 @@ est_p = E.Estado(E.cargar_fixture("estado")).copia()
 B = dibujo.Barra(prueba=True)
 its = B.items(est_p)
 ids = [i["id"] for i in its]
-prueba("disposición: orden izq->der: buscar, hora, fecha, 5 ws, ... apagar", ids[:3] == ["buscar", "hora", "fecha"] and ids[3:8] == [f"ws{i}" for i in range(1, 6)])
+prueba("disposición: orden izq->der: buscar, hora, fecha, ws 1..6 siempre, ... apagar", ids[:3] == ["buscar", "hora", "fecha"] and ids[3:9] == [f"ws{i}" for i in range(1, 7)])
 prueba("disposición: cápsula con ram, bat, wifi, vpn, vol; campana y apagar",
        all(i in ids for i in ("cap", "ram", "bat", "wifi", "vpn", "vol", "campana", "apagar")))
 btns = [i for i in its if i["tipo"] in ("btn", "ws")]
@@ -326,8 +326,8 @@ prueba("disposición: celda de ws activo 48, otras 24", byid["ws2"]["w"] == 48 a
 prueba("menús: hora->hoy, fecha->calendario, ram->control, bat->bateria, wifi->red, vpn->vpn, vol->audio, campana->avisos, apagar->apagar",
        [byid[k]["menu"] for k in ("hora", "fecha", "ram", "bat", "wifi", "vpn", "vol", "campana", "apagar", "buscar")] ==
        ["hoy", "calendario", "control", "bateria", "red", "vpn", "audio", "avisos", "apagar", "buscar"])
-prueba("hit test: clic en la hora -> hora; en un hueco -> None; en ws3 -> ws", dibujo.pieza_en(its, byid["hora"]["x"] + 5, 45)["id"] == "hora"
-       and dibujo.pieza_en(its, 960, 45) is None and dibujo.pieza_en(its, byid["ws3"]["x"] + 3, 45)["n"] == 3)
+prueba("hit test: clic en la hora -> hora; en un hueco -> None; en ws4 -> ws", dibujo.pieza_en(its, byid["hora"]["x"] + 5, 45)["id"] == "hora"
+       and dibujo.pieza_en(its, 960, 45) is None and dibujo.pieza_en(its, byid["ws4"]["x"] + 3, 45)["n"] == 4)
 est_sb = dict(est_p, bateria={"presente": False, "pct": 0, "cargando": False})
 prueba("sin batería (escritorio) no hay botón de batería", "bat" not in [i["id"] for i in B.items(est_sb)])
 prueba("icono de volumen según nivel y mute", (dibujo.icono_volumen({"pct": 70, "mute": False}), dibujo.icono_volumen({"pct": 20, "mute": False}),
@@ -358,12 +358,12 @@ prueba("pixeles.py: una regla que falla -> salida 1 y la lista", r.returncode ==
 prueba("pixeles.py: tipos de regla rgb/no_rgb/caja/mas_claro_que/no_transparente",
        all(pixeles.evaluar(pixeles.cargar(png), x)[0] for x in (
            {"xy": [30, M.YB - 9], "rgb": [8, 8, 10]}, {"xy": [0, 0], "no_rgb": [8, 8, 10]}, {"caja": [799, 25, 1000, 65], "brillo_min": 200, "cuenta_min": 60},
-           {"xy": [960, 11], "mas_claro_que": [8, 8, 10], "min": 15}, {"xy": [30, M.YB - 9], "no_transparente": True})))
+           {"xy": [int(byid["ws2"]["x"] + 24), 45], "mas_claro_que": [8, 8, 10], "min": 15}, {"xy": [30, M.YB - 9], "no_transparente": True})))
 def pix(x, y):
     return pixeles.pixel(pixeles.cargar(png), x, y)[:3]
-prueba("PNG: workspace activo (pastilla clara) y vacío (gris #62675F)", pix(int(byid["ws2"]["x"] + 24), 45)[0] > 230 and abs(pix(int(byid["ws5"]["x"] + 12), 45)[0] - 98) < 8)
+prueba("PNG: workspace activo (pastilla clara) y ocupado (#E3E6E1); los vacíos no se dibujan", pix(int(byid["ws2"]["x"] + 24), 45)[0] > 230 and abs(max(pix(int(byid["ws4"]["x"] + k), 38)[0] for k in range(6, 18)) - 227) < 10)
 prueba("PNG: badge rojo (ROJO_APPLE, antes lavanda) sobre la campana", any(all(abs(pix(x, y)[i] - round(C.ROJO_APPLE[i] * 255)) < 12 for i in range(3)) for x in range(int(byid["campana"]["x"]), int(byid["campana"]["x"] + 45)) for y in range(15, 40)))
-prueba("PNG: sin --prueba el vidrio es translúcido (α .45): píxel (30,YB-9) con alfa ≈ 115", pixeles.pixel((lambda f: (f.write_to_png(os.path.join(TMP, "v.png")), pixeles.cargar(os.path.join(TMP, "v.png")))[1])(dibujo.render_png(os.path.join(TMP, "v0.png"), est_p, prueba=False)), 30, M.YB - 9)[3] in range(110, 141))
+prueba("PNG: sin --prueba el vidrio es negro opaco (α 1): píxel (30,YB-9) con alfa 255", pixeles.pixel((lambda f: (f.write_to_png(os.path.join(TMP, "v.png")), pixeles.cargar(os.path.join(TMP, "v.png")))[1])(dibujo.render_png(os.path.join(TMP, "v0.png"), est_p, prueba=False)), 30, M.YB - 9)[3] == 255)
 est_m = dict(est_p, menu="red")
 pn = P.Panel(reduce=True)
 pn.abrir("red", 1700, 42)
@@ -381,7 +381,7 @@ prueba("hover: fondo claro tras el botón de la hora", pixeles.pixel(pixeles.car
 # ---- panel (resortes)
 pn = P.Panel()
 pn.abrir("red", 1700, 42)
-prueba("panel: abre desde el botón: cx = destino, ancho = botón+34 (mín. 136)", pn.cx.valor == pn.cx.objetivo and pn.w.valor == 136.0 and pn.h.valor == 0)
+prueba("panel: nace en el botón (cx = 1700) y viaja al destino; ancho = botón+34 (mín. 136)", pn.cx.valor == 1700 and pn.w.valor == 136.0 and pn.h.valor == 0)
 n = 0
 while not pn.quieto() and n < 2000:
     pn.paso(1 / 60)
@@ -471,7 +471,7 @@ prueba("app.mostrar existe (la parte GTK no se prueba sin pantalla)", callable(r
 import ast  # noqa: E402
 src = open(os.path.join(BIN, "barra", "app.py")).read()
 prueba("app.py: sin API de GTK3 (Gtk.main, add(), show_all, Gtk.Window(type=)", not any(x in src for x in ("show_all", "Gtk.main", ".add(", "gi.require_version(\"Gtk\", \"3")))
-prueba("app.py: usa set_input_region, KeyboardMode.ON_DEMAND, Layer.TOP, set_exclusive_zone(win, M.YB)", all(x in src for x in ("set_input_region", "KeyboardMode.ON_DEMAND", "Layer.TOP", "set_exclusive_zone(win, M.YB)")))
+prueba("app.py: usa set_input_region, KeyboardMode.ON_DEMAND, Layer.TOP, set_exclusive_zone(win, M.YB)", all(x in src for x in ("set_input_region", "KeyboardMode, modo_teclado(", "Layer.TOP", "set_exclusive_zone(win, M.YB)")))
 mods = ["app", "dibujo", "forma", "iconos", "texto", "medidas", "colores", "estado", "panel", "ctl"]
 prueba("solo app.py menciona Gtk (la lógica pura no)", all("Gtk" not in open(os.path.join(BIN, "barra", m + ".py")).read().replace("Gtk4LayerShell", "") for m in mods if m != "app"))
 

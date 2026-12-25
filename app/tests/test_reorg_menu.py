@@ -19,10 +19,13 @@ def test_nav_siete_secciones_y_aliases():
     assert claves == ["inicio", "lexa", "agenda", "grabaciones", "dictado"]
     assert pie == ["ajustes"]
     assert PAGINAS_ORDEN == (
-        "inicio", "lexa", "agenda", "grabaciones", "dictado", "ajustes",
+        "inicio", "lexa", "agenda", "grabaciones", "notas", "dictado", "ajustes",
     )
-    assert [t for _c, t, _i in tx.NAV if _c == "grabaciones"] == ["Grabaciones"]
-    assert not any(t in ("Llamadas", "Notas") for _c, t, _i in tx.NAV)
+    assert [t for _c, t, _i in tx.NAV if _c == "grabaciones"] == ["Conversaciones"]
+    assert nav.resolver("reuniones") == ("grabaciones", None)
+    # Notas de voz no está en el menú, pero se sigue pudiendo abrir.
+    from flow_lexa import buscar, ventana
+    assert "notas" in dict(ventana.PAGINAS) and any(d["pagina"] == "notas" for d in buscar._destinos_nav())
     assert nav.resolver("tareas") == ("agenda", "tareas")
     assert nav.resolver("calendario") == ("agenda", "calendario")
     assert nav.resolver("agenda") == ("agenda", "calendario")
@@ -32,24 +35,20 @@ def test_nav_siete_secciones_y_aliases():
     assert nav.resolver("estilos") == ("dictado", "estilos")
     assert nav.resolver("papelera") == ("ajustes", "papelera")
     assert nav.resolver("gastos") == ("inicio", None)
-    assert nav.resolver("notas") == ("grabaciones", None)
+    assert nav.resolver("notas") == ("notas", None)
     assert nav.resolver("llamadas") == ("grabaciones", None)
     assert nav.resolver("grabaciones") == ("grabaciones", None)
-    assert nav.filtro_grabaciones("llamadas") == "llamadas"
-    assert nav.filtro_grabaciones("notas") == "todas"
-    assert nav.filtro_grabaciones("grabaciones") is None
     assert nav.destino_stack("tareas") == "agenda"
     assert nav.destino_stack("llamadas") == "grabaciones"
     assert nav.PESTANAS["agenda"][0][0] == "calendario"
-    assert ("dictado", "Dictado y grabaciones") in nav.PESTANAS["ajustes"]
+    assert ("dictado", "Dictado") in nav.PESTANAS["ajustes"]
     assert tx.PESTANA_ATAJOS == "Atajos de texto"
-    assert tx.AJUSTES_CAT_DICTADO == "Dictado y grabaciones"
+    assert tx.AJUSTES_CAT_DICTADO == "Dictado"
     assert "Snippets" not in [t for _c, t, _i in tx.NAV]
     assert "Guardada en Notas" not in tx.GRABACION_LISTA
     assert "Notas ›" not in (tx.GRABACIONES_VACIO or "")
     src = (ROOT / "flow_lexa" / "ventana.py").read_text(encoding="utf-8")
     assert "Guardada en Notas" not in src
-    assert "_sync_filtro_grab_ui" in src
     assert "_seleccionar_grabacion" in src
 
 
@@ -156,8 +155,7 @@ def test_ui_fuente_menu_gasto_ctrl_y_privacidad():
     assert "_pag_agenda" in src and "_pag_dictado" in src
     assert "_pag_grabaciones" in src
     assert "_pag_llamadas" not in src and "_pag_notas" not in src
-    assert "_pag_gastos" in src  # método legacy puede quedar; no se monta en stack
-    assert 'add_named(self._pag_gastos()' not in src
+    assert "_pag_gastos" not in src and "_ajustes_uso" in src   # el gasto se ve en un solo lugar
     assert "nav.resolver" in src or "from flow_lexa import" in src
     assert "KEY_k" in src and "KEY_f" in src
     assert "PRIVACIDAD" in src

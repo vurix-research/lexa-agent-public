@@ -144,11 +144,11 @@ def _gasto(dia):
         except Exception:
             return "sin datos"
     hoy = u.get("hoy") or {}
-    claude = float((hoy.get("claude_texto") or 0) + (hoy.get("claude_vision") or 0))
-    groq = float(hoy.get("groq") or 0)
-    ped = [f"{formatear_usd(claude)} USD Claude"]
-    if groq:
-        ped.append(f"{formatear_usd(groq)} USD Groq (estimación)")
+    ped = [f"{formatear_usd(hoy.get('ia') or 0)} USD IA"]
+    for clave, nom in (("groq", "Groq"), ("xai", "voz de xAI"), ("eleven", "voz de ElevenLabs"),
+                       ("oido_openai", "oído de OpenAI"), ("oido_eleven", "oído de ElevenLabs")):
+        if hoy.get(clave):
+            ped.append(f"{formatear_usd(hoy[clave])} USD {nom} (a precio de lista)")
     return " + ".join(ped)
 
 

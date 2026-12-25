@@ -174,7 +174,10 @@ procesando() { avisar "Procesando…" 20; }
 listo() { : > "$DONE_FILE"; : > "$LISTO_FILE"; esc_off; cerrar; }
 
 esta_grabando() {
-    [ "$(tr -d '[:space:]' 2>/dev/null < "$STATUS" || true)" = true ]
+    # Con el read de bash (sin tr ni subshell): se llama en cada vuelta de la espera y del corte por silencio.
+    local _s=""
+    read -r _s < "$STATUS" 2>/dev/null || true
+    [ "${_s//[[:space:]]/}" = true ]
 }
 
 esc_on() {
@@ -228,38 +231,61 @@ orden_silencio_ms() {
     local v
     v=$(sed -nE 's/^[[:space:]]*DICTADO_ORDEN_SILENCIO_MS[[:space:]]*=[[:space:]]*([0-9]+)[[:space:]]*$/\1/p' "$CONFIG" 2>/dev/null | tail -1)
     # Quien arranca la grabación puede pedir otro corte (el modo charla de Lexa deja pensar un poco más).
-    echo "${VOZ_ORDEN_SILENCIO_MS:-${v:-1500}}"
+    echo "${VOZ_ORDEN_SILENCIO_MS:-${v:-1200}}"
 }
 
-# Orden de F12: corta con DICTADO_ORDEN_SILENCIO_MS de silencio (1500; 0 = apagado) en vez del silence_timeout del
+# Nivel del micrófono ("0.0123") a millonésimas enteras en $MICRO, solo con bash (sin awk por cada vuelta).
+a_micro() {
+    local x=$1 e f
+    case "$x" in
+        ""|*[!0-9.]*|*.*.*) MICRO=$(awk -v v="$x" 'BEGIN { printf "%d", v * 1000000 }' 2>/dev/null); MICRO=${MICRO:-0}; return ;;
+    esac
+    e=${x%%.*}
+    f=""
+    [ "$f" = "$x" ] || [ "$e" = "$x" ] || f=${x#*.}
+    f="${f}000000"
+    MICRO=$(( 10#${e:-0} * 1000000 + 10#${f:0:6} ))
+}
+
+# Orden de F12: corta con DICTADO_ORDEN_SILENCIO_MS de silencio (1200; 0 = apagado) en vez del silence_timeout del
 # dictado. Mismo criterio que hyprwhspr: piso de ruido = mínimo de los primeros 0,6 s, silencio = menos del doble,
 # y recién cuenta después de oír voz.
+# (Un corte más corto si lo dicho ya es una orden conocida pide el texto parcial; en F12 hyprwhspr no lo publica
+# hasta el final, así que no se puede: queda solo el silencio.)
 cortar_orden() {
-    local ms necesarias n=0 piso="" umbral="" armado=0 quietos=0 v
+    local ms necesarias n=0 piso="" umbral="" armado=0 quietos=0 v dueno
     # Uno solo por grabación: si arranca otra, el de la anterior se retira.
     echo "$BASHPID" > "$RUN/orden.cortador"
     rm -f "$RUN/orden.voz"
     ms=$(orden_silencio_ms)
     [ "$ms" -gt 0 ] || return 0
     necesarias=$(( (ms + 99) / 100 ))
-    while esta_grabando && [ -f "$ORDEN_FILE" ] && [ "$(cat "$RUN/orden.cortador" 2>/dev/null)" = "$BASHPID" ]; do
+    while esta_grabando && [ -f "$ORDEN_FILE" ]; do
+        read -r dueno < "$RUN/orden.cortador" 2>/dev/null || true
+        [ "$dueno" = "$BASHPID" ] || break
         sleep 0.1
-        v=$(cat "$NIVEL" 2>/dev/null) || continue
+        v=""
+        read -r v < "$NIVEL" 2>/dev/null || true
         [ -n "$v" ] || continue
+        a_micro "$v"
         n=$((n + 1))
         if [ "$n" -le 6 ]; then
-            piso=$(awk -v a="${piso:-$v}" -v b="$v" 'BEGIN { print (b < a ? b : a) }')
+            if [ -z "$piso" ] || [ "$MICRO" -lt "$piso" ]; then piso=$MICRO; fi
             continue
         fi
-        [ -n "$umbral" ] || umbral=$(awk -v p="$piso" 'BEGIN { u = p * 2; print (u < 0.002 ? 0.002 : u) }')
-        if awk -v v="$v" -v u="$umbral" 'BEGIN { exit !(v >= u) }'; then
+        if [ -z "$umbral" ]; then
+            umbral=$(( piso * 2 ))
+            [ "$umbral" -ge 2000 ] || umbral=2000
+        fi
+        if [ "$MICRO" -ge "$umbral" ]; then
             [ "$armado" = 1 ] || : > "$RUN/orden.voz"  # ya habló: lo mira el modo charla para no cortarle
             armado=1
             quietos=0
         elif [ "$armado" = 1 ]; then
             quietos=$((quietos + 1))
             if [ "$quietos" -ge "$necesarias" ]; then
-                esta_grabando && [ -f "$ORDEN_FILE" ] && [ "$(cat "$RUN/orden.cortador" 2>/dev/null)" = "$BASHPID" ] && disparar
+                read -r dueno < "$RUN/orden.cortador" 2>/dev/null || true
+                esta_grabando && [ -f "$ORDEN_FILE" ] && [ "$dueno" = "$BASHPID" ] && disparar
                 return 0
             fi
         fi
@@ -393,7 +419,13 @@ if [ "$antes" = 0 ]; then
     rm -f "$MANOS_FILE" "$CANCELAR_FILE" "$LISTO_FILE"
 fi
 disparar
-[ "$PRUEBA" = 1 ] || sleep 0.15
+# Antes un sleep 0.15 fijo; ahora sigue apenas hyprwhspr confirma el cambio (sondeo cada 20 ms, tope 150 ms).
+if [ "$PRUEBA" != 1 ]; then
+    for _ in 1 2 3 4 5 6 7 8; do
+        if [ "$antes" = 0 ]; then esta_grabando && break; else esta_grabando || break; fi
+        sleep 0.02
+    done
+fi
 if [ "$antes" = 0 ] && esta_grabando; then
     echo "$apretada" > "$ABAJO_FILE"
 else

@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Graba las frases de prueba con tu voz, para comparar motores de transcripción (voz-medir-voz).
+Uso: voz-prueba-voz [N]   (N = desde qué frase seguir). Todo queda en la compu: ~/.local/share/voz-lexa/prueba-voz/
+Cada frase: Enter para empezar, la leés como le hablás a Lexa, Enter para terminar. "r" + Enter la repite."""
+import os
+import subprocess
+import sys
+import wave
+
+DIR = os.path.expanduser("~/.local/share/voz-lexa/prueba-voz")
+RATE = 16000
+FRASES = [
+    "Lexa, abrí YouTube y buscá el último video de la Cobra.",
+    "Mové esta ventana al workspace número cuatro y mandame a mí también.",
+    "Abrí mi Gmail de trabajo en LibreWolf.",
+    "Entrá a Netflix, al perfil de Julia, y buscá Evangelion.",
+    "Lexa, poné Spotify y bajá el volumen al treinta.",
+    "Hacé el commit y el push a la branch de Lexa, y después el deploy en Vercel.",
+    "Abrí la terminal Kitty con Claude y pasala al workspace dos.",
+    "Buscá en YouTube el canal de Fuzgo y dale play al último video.",
+    "Necesito revisar el QuickBooks y el tablero de Acme antes del viernes.",
+    "Cerrá Google Chrome y activá el modo trabajo.",
+    "Lexa, ¿qué tengo mañana en el calendario después de las tres de la tarde?",
+    "Abrí Proton Mail y fijate si llegó algo de Supabase o de GitHub.",
+    "El cliente necesita el ITIN y el EIN para abrir la LLC antes de fin de mes.",
+    "Lexa, mirá la pantalla y decime qué dice este error de Hyprland.",
+    "Quiero que el dashboard de Acme tenga un dark mode y un botón de logout.",
+    "Abrí Obsidian y creá una nota nueva que se llame ideas para Acme.",
+    "Pasame el link del reel de Vurix Research por WhatsApp.",
+    "Che, ¿me podés explicar qué es un webhook y para qué sirve el rate limit?",
+    "Subí la página, hacé clic en settings y después en billing.",
+    "Lexa, creá una carpeta que se llame facturas dos mil veintiséis en Descargas.",
+]
+
+
+def grabar(ruta):
+    mic = subprocess.Popen(["parec", "--format=s16le", f"--rate={RATE}", "--channels=1", "--latency-msec=30"],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    input("   ● grabando… Enter cuando termines ")
+    mic.terminate()
+    audio = mic.stdout.read()
+    mic.wait()
+    with wave.open(ruta, "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(RATE), w.writeframes(audio)
+    return len(audio) / 2 / RATE
+
+
+def main():
+    os.makedirs(DIR, mode=0o700, exist_ok=True)
+    desde = int(sys.argv[1]) if len(sys.argv) > 1 else 1
+    print(f"\n{len(FRASES)} frases. Leelas como le hablás a Lexa: a tu ritmo normal, sin pronunciar de más.\n")
+    for i, frase in enumerate(FRASES, 1):
+        if i < desde:
+            continue
+        base = os.path.join(DIR, f"{i:02d}")
+        with open(base + ".txt", "w", encoding="utf-8") as f:
+            f.write(frase + "\n")
+        while True:
+            print(f"\n[{i}/{len(FRASES)}]  {frase}")
+            input("   Enter para grabar ")
+            seg = grabar(base + ".wav")
+            if input(f"   {seg:.1f} s. Enter = siguiente, r = repetir ").strip().lower() != "r":
+                break
+    print(f"\nListo, gracias. Quedó en {DIR}\nCerrá esta ventana y avisale a Claude.")
+    input()
+
+
+if __name__ == "__main__":
+    main()

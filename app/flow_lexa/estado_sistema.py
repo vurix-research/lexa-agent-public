@@ -172,6 +172,10 @@ def chequear_groq(config_fn=None):
             env_k = (os.environ.get("GROQ_API_KEY") or "").strip()
             if env_k and not es_test():
                 tiene = len(env_k) >= 8
+    if config_fn is None:       # el que tiene que andar es el Oído elegido, que puede ser otro
+        from flow_lexa import oido
+        if oido.elegido() != "groq":
+            tiene = bool(oido.conectado())
     estado = OK if tiene else MAL
     return {
         "id": "groq",

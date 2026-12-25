@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Pruebas de "en 20 segundos…", "volvé como estaba", el chat con "mandalo" y los parecidos dudosos. Sin IA y sin tocar nada."""
+import base64
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+TMP = tempfile.mkdtemp(prefix="voz-test-luego-")
+PIL = os.path.join(TMP, "piloto")
+os.makedirs(PIL)
+open(os.path.join(PIL, "prendido"), "w").close()
+os.environ.update(XDG_RUNTIME_DIR=TMP, VOZ_PILOTO_DIR=PIL, VOZ_AVISO_LOG=os.path.join(TMP, "avisos.log"), VOZ_VOLVER_PRUEBA="1")
+os.environ.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+import voz_clave as v  # noqa: E402
+import voz_entender  # noqa: E402
+import voz_volver as vv  # noqa: E402
+
+C = os.path.join(BIN, "..", "config", "comandos.txt.ejemplo")
+K = os.path.join(BIN, "..", "..", "dictation", "config", "correcciones.txt.ejemplo")
+ok = total = 0
+
+
+def prueba(nombre, esperado, obtenido):
+    global ok, total
+    total += 1
+    ok += esperado == obtenido
+    print(f"✅ {nombre}" if esperado == obtenido else f"❌ {nombre}\n     esperado:  {esperado!r}\n     obtenido:  {obtenido!r}")
+
+
+def de_b64(t):
+    return base64.urlsafe_b64decode(t + "=" * (-len(t) % 4)).decode()
+
+
+def cmd(frase):
+    r = v.procesar(frase, C, K, usar_ia=False)[3]
+    c = r[0][1] if r else ""
+    if c.startswith("setsid -f voz-luego poner "):
+        s, b = c.split(" ")[4:]
+        return int(s), de_b64(b[4:])
+    return c
+
+
+for frase, espera in {
+    "Lexa, en 20 segundos abrí Spotify": (20, "abrí Spotify"), "en veinte segundos, cambiá a la segunda cámara": (20, "cambiá a la segunda cámara"),
+    "bajá el volumen en 5 minutos": (300, "bajá el volumen"), "dentro de media hora poné música": (1800, "poné música"),
+    "en un minuto y medio cerrá Chrome": (90, "cerrá Chrome"), "en treinta y cinco segundos pausá el video": (35, "pausá el video"),
+    "in 20 seconds switch to workspace 3": (20, "switch to workspace 3"), "Lexa, en una hora bloqueá la pantalla, por favor.": (3600, "bloqueá la pantalla"),
+}.items():
+    prueba(frase, espera, cmd(frase))
+for frase in ("en 20 minutos recordame llamar a Ana", "agendá una reunión en 2 horas", "poné un video de yoga en 10 minutos", "abrí YouTube",
+              "adelantá 20 segundos", "en 5 minutos salgo", "cancelá"):
+    prueba(f"{frase}: no es una orden con tiempo", False, isinstance(cmd(frase), tuple) or "voz-luego" in str(cmd(frase)))
+for frase in ("Lexa, volvé como estaba", "dejalo como estaba", "deshacé lo que hiciste", "reverse it", "poné todo como estaba antes"):
+    prueba(frase, "voz-volver", cmd(frase))
+prueba("deshacé: sigue siendo la tecla", "voz-manos tecla deshacer", cmd("deshacé"))
+CHAT = "abrí twitch.tv/clix y escribí en el chat ¡Qué crack! y mandalo"
+prueba("chat de Twitch: al piloto web, tal cual lo dijo", CHAT, de_b64(cmd("Lexa, " + CHAT).split("b64:")[-1]))
+prueba("abrí Spotify y poné música: no es un chat", False, "piloto" in str(cmd("abrí Spotify y poné música")))
+prueba("abrí OBS: no abre Docs", False, "docs.google" in str(cmd("abrí OBS")))
+prueba("decile que es muy bueno: no es la hora", False, "voz-hora" in str(cmd("decile que es muy bueno")))
+prueba("qué hora es: sí", True, "voz-hora" in str(cmd("qué hora es")))
+prueba("¿me escuchás?", "Sí, te escucho.", voz_entender.cortesia_local("Lexa, ¿me escuchás?"))
+
+print("--- voz-luego de verdad ---")
+hizo = os.path.join(TMP, "hizo")
+falso = os.path.join(TMP, "voz-falso")
+with open(falso, "w") as f:
+    f.write(f'#!/bin/sh\necho "$1" >> {hizo}\n')
+os.chmod(falso, 0o755)
+env = {**os.environ, "VOZ_LUEGO_EJECUTAR": falso}
+L = os.path.join(BIN, "voz-luego")
+
+
+def b(t):
+    return "b64:" + base64.urlsafe_b64encode(t.encode()).decode()
+
+
+malo = 'abrí "$(touch /tmp/no)" `id`'
+p1 = subprocess.Popen([L, "poner", "1", b(malo)], env=env, stdout=subprocess.DEVNULL)
+p2 = subprocess.Popen([L, "poner", "30", b("poné música")], env=env, stdout=subprocess.DEVNULL)
+t = time.monotonic()
+p1.wait(10)
+prueba("espera antes de hacerla", True, time.monotonic() - t >= 0.8)
+prueba("la corre tal cual, sin que el shell la toque", malo + "\n", open(hizo).read())
+prueba("con algo esperando, «cancelá» lo cancela", "voz-luego cancelar", cmd("Lexa, cancelá"))
+subprocess.run([L, "cancelar"], env=env, stdout=subprocess.DEVNULL)
+p2.wait(5)
+prueba("cancelada: no se hizo", 1, len(open(hizo).read().splitlines()))
+prueba("no quedó nada esperando", "", subprocess.run([L, "lista"], env=env, capture_output=True, text=True).stdout)
+prueba("más de 6 horas: no", 2, subprocess.run([L, "poner", "90000", b("abrí Spotify")], env=env, stdout=subprocess.DEVNULL).returncode)
+
+print("--- volver ---")
+
+
+def W(d, ws, foco, flota=False, comp=0):
+    return {"address": d, "workspace": {"id": ws}, "floating": flota, "fullscreen": comp, "focusHistoryID": foco}
+
+
+actual = {"volumen": 0.4, "mudo": False, "brillo": 50}
+real = vv.estado
+vv.estado = lambda c: {**real(c), **actual}
+
+
+def volver():
+    return subprocess.run([os.path.join(BIN, "voz-volver")], capture_output=True, text=True).stdout
+
+
+F = os.path.join(TMP, "foto")
+antes = [W("0xa", 1, 0), W("0xb", 2, 1)]
+vv.foto(F, antes)
+actual.update(volumen=0.8)
+vv.anotar(F, ["voz-ventana mover - 3"], [W("0xa", 3, 0), W("0xb", 2, 1)])
+vv.foto(F, antes)
+vv.anotar(F, ["voz-ventana flotar -"], [W("0xa", 1, 0, True), W("0xb", 2, 1)])
+vv.foto(F, antes)
+vv.anotar(F, ["voz-hora"], antes)
+s = volver()
+prueba("lo último: solo deja de flotar", (True, False), ('window.float({ window = "address:0xa", action = "unset" })' in s, "workspace" in s))
+s = volver()
+prueba("otra vez: ventana al 1 y volumen al 40", (True, True), ("workspace = 1" in s, "0.40" in s))
+prueba("no toca la ventana que no cambió", False, "0xb" in s)
+prueba("sin nada más: lo dice", True, "No tengo nada" in volver())
+vv.foto(F, antes)
+vv.anotar(F, ["setsid -f voz-app ejemplo"], [W("0xc", 1, 0), W("0xa", 1, 1), W("0xb", 2, 2)])
+s = volver()
+prueba("abrió una ventana: vuelve el foco y no la cierra", (True, False), ('focus({ window = "address:0xa"' in s, "close" in s))
+vv.foto(F, antes)
+vv.anotar(F, ['voz-agenda mover "x"'], antes)
+prueba("calendario cancelado: nada que deshacer", True, "No tengo nada" in volver())
+vv.foto(F, antes)
+time.sleep(0.02)
+vv.marcar_calendario()
+vv.anotar(F, ['voz-agenda mover "x"'], antes)
+prueba("calendario movido: lo deshace", True, "voz-agenda deshacer" in volver())
+vv.foto(F, antes)
+vv.anotar(F, ["voz-media pausa"], antes)
+prueba("pausa: vuelve a dar play", True, "voz-media play" in volver())
+vv._escribir("volver.json", [{"t": time.time(), "t0": 10.5, "cambios": [["volumen", None, 0.4]]}, {"t": time.time(), "t0": 20.5, "cambios": [["volumen", None, 0.6]]}])
+de = lambda t0: subprocess.run([os.path.join(BIN, "voz-volver"), "--de", repr(t0)], capture_output=True, text=True)
+r = de(10.5)
+prueba("--de una orden que ya no es la última: no toca nada", (1, False, 2), (r.returncode, "corro" in r.stdout, len(vv._leer("volver.json", []))))
+r = de(20.5)
+prueba("--de la última: la deshace", (0, True, 1), (r.returncode, "0.60" in r.stdout, len(vv._leer("volver.json", []))))
+
+print(f"luego {ok}/{total} OK")
+sys.exit(ok != total)

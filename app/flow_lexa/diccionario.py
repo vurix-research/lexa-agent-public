@@ -11,6 +11,7 @@ voz-sincronizar-diccionario llama a `sincronizar()` de acá: una sola función d
 """
 import json
 import os
+import re
 from pathlib import Path
 
 from flow_lexa.io_atomico import bloqueo, escribir_atomico
@@ -227,3 +228,74 @@ def sincronizar(dicc_path=None, corr_path=None, hw_path=None):
         data["word_overrides"] = dict(final)
         escribir_atomico(hw, json.dumps(data, ensure_ascii=False, indent=2) + "\n", backup=True)
         return {"importadas": importadas, "overrides": dict(final)}
+
+
+# ---- uso en grabaciones (mismo diccionario.txt, mismo parser) ----
+
+def pares_activos(path=None):
+    """Pares (mal, bien) del diccionario.txt, para corregir transcripciones de grabaciones.
+    Sin txt (o roto) → []. No toca word_overrides: eso es del dictado."""
+    try:
+        return leer_txt(Path(path) if path else ruta_txt())
+    except Exception:
+        return []
+
+
+def _patron(mal):
+    return re.compile(
+        r"(?<![\w])" + re.escape(mal) + r"(?![\w])", re.IGNORECASE | re.UNICODE
+    )
+
+
+def aplicar(texto, pares):
+    """Cambia cada 'mal' por su 'bien' como palabra completa (sin importar mayúsculas).
+    Los 'mal' más largos van primero para que 'kovia jr' gane sobre 'kovia'."""
+    s = str(texto or "")
+    if not s or not pares:
+        return s
+    for mal, bien in sorted(pares, key=lambda p: -len(p[0])):
+        if mal and bien and mal != bien:
+            s = _patron(mal).sub(lambda _m, b=bien: b, s)
+    return s
+
+
+def aplicar_segmentos(segmentos, pares=None):
+    """Aplica el diccionario al campo 'texto' de cada segmento de una transcripción.
+    Devuelve la lista nueva (no muta la original)."""
+    if pares is None:
+        pares = pares_activos()
+    out = []
+    for s in segmentos or []:
+        if isinstance(s, dict) and s.get("texto"):
+            s = dict(s)
+            s["texto"] = aplicar(s["texto"], pares)
+        out.append(s)
+    return out
+
+
+def vocabulario(pares=None, limite=60):
+    """Palabras 'bien' sin repetir, para pasárselas a la IA como pista de escritura."""
+    if pares is None:
+        pares = pares_activos()
+    vistos, out = set(), []
+    for _mal, bien in pares:
+        b = str(bien).strip()
+        if b and b.lower() not in vistos:
+            vistos.add(b.lower())
+            out.append(b)
+    return out[:limite]
+
+
+def agregar(mal, bien, path=None):
+    """Agrega (o cambia) una entrada en diccionario.txt. Conserva comentarios y lo demás.
+    Devuelve True si el archivo cambió."""
+    mal, bien = str(mal or "").strip(), str(bien or "").strip()
+    if not mal or not bien or "=" in mal or "|" in mal or "=" in bien or "\n" in mal + bien:
+        raise ValueError("entrada inválida")
+    if mal == bien:
+        raise ValueError("igual")
+    txt = Path(path) if path else ruta_txt()
+    from flow_lexa.paths import exigir_escritura_ok
+    exigir_escritura_ok(txt)
+    actuales = leer_txt(txt)
+    return _escribir_txt(txt, fusionar(actuales, [(mal, bien)]))

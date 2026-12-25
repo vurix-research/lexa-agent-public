@@ -12,7 +12,8 @@ from . import ojos as ojos_mod
 from . import BIN, ctl, dibujo, escenas_voz, estado as E, juegos, forma, medidas as M, panel as P, texto, vozlexa
 from .avisos import demonio, escenas, historial, logica, vista as avisos_vista
 from . import menus as menus_mod
-from .menus import avisos as menu_avisos, musica as musica_menu
+from .menus import avisos as menu_avisos, musica as musica_menu, apagar as apagar_menu
+from . import anim, colores, widgets
 from .menus import base as menus_base, io as menus_io
 
 NS = "lexa"              # namespace de la capa: Hyprland lo usa para blur / ignorealpha
@@ -90,14 +91,41 @@ def datos_menu(nombre, prueba, ahora, io=None, dnd=False):
     return mod.cargar(io, dnd=dnd) if nombre == "control" else mod.cargar(io)
 
 
+def modo_teclado(menu, teclado, juego):
+    """Quién tiene el teclado, como nombre de KeyboardMode. `juego`: None, "toma" (recién tocaste el juego: lo pide) o "tiene"
+    (a pedido: cambiar de ventana o de escritorio lo suelta). Fuera de eso la barra nunca lo toma."""
+    if menu == "buscar":
+        return "EXCLUSIVE" if teclado else "ON_DEMAND"
+    if menu is not None:
+        return "EXCLUSIVE" if teclado else "NONE"
+    return {"toma": "EXCLUSIVE", "tiene": "ON_DEMAND"}.get(juego, "NONE")
+
+
+def toma_teclado(antes, ahora):
+    """¿Este clic en el panel le da el teclado al juego? Solo si el juego ya estaba a la vista: abrir la pestaña no alcanza."""
+    return antes == "juego" and ahora == "juego"
+
+
+def clave_contenido(menu, escena, partida, abierta):
+    """Identifica lo que muestra el panel de la voz: si cambia, lo viejo se funde con lo nuevo en vez de saltar."""
+    if escena == "juego":
+        return "%s:juego:%s" % (menu, partida)
+    if escena == "charla":
+        return "%s:charla:%s" % (menu, bool(abierta))
+    return menu + ":" + escena if escena in ("agenda", "capacidades") else menu
+
+
 def ahora_de(prueba):
     import datetime
     from .fuentes import menus as fdatos
     return fdatos.ahora_prueba() if prueba else datetime.datetime.now()
 
 
-def construir_menu(nombre, datos, prueba):
-    return menus_mod.modulo(nombre).construir(datos, ahora=ahora_de(prueba))
+def construir_menu(nombre, datos, prueba, pest=None):
+    """`pest`: pestaña del panel de Lexa desde la que se abrió (Correo, Música): mismo ancho y mismo pie que las demás."""
+    if not pest:
+        return menus_mod.modulo(nombre).construir(datos, ahora=ahora_de(prueba))
+    return escenas_voz.con_pestanas(menus_mod.modulo(nombre).construir(datos, ahora=ahora_de(prueba), ancho=M.PW), pest)
 
 
 def renderizar_menu_png(a, est, pn, ui=None, datos=None):
@@ -134,11 +162,30 @@ def cargar_gtk():
     return Gtk, Gdk, GLib, Gio, Gtk4LayerShell, cairo
 
 
+def monitor_barra():
+    """Monitor de la barra: LEXA_MONITOR (conector, p. ej. HDMI-A-1) o la pantalla interna (eDP*). Sin esto, con un
+    monitor externo conectado el compositor podía poner la barra en el externo (2026-12-20). None = que elija Hyprland."""
+    try:
+        from gi.repository import Gdk
+        mons = Gdk.Display.get_default().get_monitors()
+        lista = [mons.get_item(i) for i in range(mons.get_n_items())]
+    except Exception:  # noqa: BLE001
+        return None
+    quiero = os.environ.get("LEXA_MONITOR", "")
+    for m in lista:
+        if quiero and m.get_connector() == quiero:
+            return m
+    return next((m for m in lista if (m.get_connector() or "").startswith("eDP")), None)
+
+
 def preparar_layer_shell(L, win):
     """Capa TOP del namespace 'lexa', anclada arriba+izq+der (ancho completo), zona exclusiva = 79 (alto de la
     barra + margen: las ventanas empiezan debajo) y teclado a pedido (EXCLUSIVE solo con el buscador abierto)."""
     L.init_for_window(win)
     L.set_namespace(win, NS)
+    mon = monitor_barra()
+    if mon is not None:
+        L.set_monitor(win, mon)
     L.set_layer(win, L.Layer.TOP)
     for borde in (L.Edge.TOP, L.Edge.LEFT, L.Edge.RIGHT):
         L.set_anchor(win, borde, True)
@@ -153,6 +200,9 @@ def preparar_layer_shell_fuera(L, win):
     clic fuera del menú. Existe únicamente mientras hay un menú abierto."""
     L.init_for_window(win)
     L.set_namespace(win, NS_FUERA)
+    mon = monitor_barra()
+    if mon is not None:
+        L.set_monitor(win, mon)
     L.set_layer(win, L.Layer.OVERLAY)
     for borde in (L.Edge.TOP, L.Edge.LEFT, L.Edge.RIGHT, L.Edge.BOTTOM):
         L.set_anchor(win, borde, True)
@@ -245,6 +295,8 @@ def mostrar(a):
     est = con_musica(estado_inicial(a.prueba), a)
     barra = dibujo.Barra(prueba=a.prueba)
     pn = P.Panel(reduce=P.sin_animacion(a.sin_animacion))
+    if pn.reduce:
+        os.environ["LEXA_SIN_ANIMACION"] = "1"     # reducir movimiento: interruptor, escritorios y fundidos saltan al destino
     S = {"ui": {}, "items": None, "rects": None, "tick": None, "t0": time.monotonic(), "t_prev": None,
          "fuera": None, "win": None, "ver": -1, "dnd_antes": None}
     app = Gtk.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
@@ -253,12 +305,14 @@ def mostrar(a):
     S["escena"], S["menu_av"], S["uic"] = None, None, {}
     S["t_abierto"], S["reloj_av"], S["t_av"], S["cx_av"] = time.monotonic(), None, 0.0, None
     S["nm"], S["cx_nm"], S["arr"], S["arr_t"] = None, None, None, 0.0     # menú nuevo abierto, ancla, arrastre de deslizador
+    S["juegos"], S["juego_modo"], S["mem_pares"] = {}, "memoria", juegos.NIVELES[0]      # cada partida sigue donde quedó al cambiar de pestaña o cerrar el panel
+    S["tec_juego"], S["encima"], S["encima_t"] = None, False, None      # teclado de los juegos y mouse sobre el panel de la voz
     S["voz_ui"] = {}                                                                          # lo que tocaste en la escena (ruta, resumen, juego)
     S["voz"], S["voz_dec"], S["voz_clave"], S["voz_esc"], S["voz_est"] = vozlexa.Voz(), None, None, None, {}   # la VOZ (tanda 3b)
     S["t_dib"] = T_PRUEBA
     from .teclas import VigiaTeclas
     S["teclas"] = VigiaTeclas(lambda: GLib.idle_add(tecla_afuera),
-                              lambda: GLib.idle_add(lambda: (cerrar_ojos() if mirar_abierto() else None, False)[1]))
+                              lambda: GLib.idle_add(esc_fisico))
     from concurrent.futures import ThreadPoolExecutor
     cargas = ThreadPoolExecutor(max_workers=3, thread_name_prefix="cargas")      # lecturas al abrir un menú: no esperan a las acciones
     trabajo = ThreadPoolExecutor(max_workers=1, thread_name_prefix="menus")      # cargas y acciones, fuera del hilo de dibujo
@@ -274,7 +328,30 @@ def mostrar(a):
         """Llamado desde hilos de las fuentes: pasa el cambio al hilo principal de GTK."""
         GLib.idle_add(aplicar_dato, clave, valor)
 
+    def animar_volumen(valor):
+        """2026-12-20: el número del volumen cuenta suave hasta el valor nuevo (~220 ms, ease-out) en vez de saltar."""
+        viejo = (est.copia().get("volumen") or {}).get("pct")
+        nuevo = valor.get("pct")
+        S["vol_obj"] = valor
+        if pn.reduce or viejo is None or nuevo is None or S["arr"] is not None or abs(nuevo - viejo) < 2:
+            return False
+        t0, dur = time.monotonic(), 0.22
+
+        def paso():
+            if S.get("vol_obj") is not valor:              # llegó otro valor: esa animación manda
+                return False
+            u = min(1.0, (time.monotonic() - t0) / dur)
+            v = viejo + (nuevo - viejo) * (1 - (1 - u) ** 3)
+            if est.poner("volumen", dict(valor, pct=nuevo if u >= 1 else round(v))):
+                S["items"] = None
+                pedir_cuadro()
+            return u < 1
+        GLib.timeout_add(16, paso)
+        return True
+
     def aplicar_dato(clave, valor):
+        if clave == "volumen" and animar_volumen(valor):
+            return GLib.SOURCE_REMOVE
         if clave == "bateria" and valor.get("presente"):         # historial de 24 h del menú Batería (solo si cambió)
             from .fuentes import menus as fdatos
             fdatos.anotar_bateria(valor["pct"], valor.get("cargando"))
@@ -282,7 +359,7 @@ def mostrar(a):
             S["items"] = None
             if clave == "musica":
                 musica_cambio(valor)
-            pedir_cuadro()
+            pedir_cuadro(dibujo.WS_DUR + .05 if clave == "ws" else 0.0)    # la pastilla del escritorio viaja
         return GLib.SOURCE_REMOVE
 
     # ---- música (tanda 4): eventos del --follow; el eq late a ~20 cuadros/s solo mientras suena
@@ -311,7 +388,7 @@ def mostrar(a):
             S["prog_musica"] = False
             return GLib.SOURCE_REMOVE
         if n["datos"] is not None and n["datos"].get("sonando") and S["arr"] is None:
-            n["menu"] = construir_menu("musica", n["datos"], a.prueba)
+            n["menu"] = construir_menu("musica", n["datos"], a.prueba, n.get("pest"))
             pedir_cuadro()
         return GLib.SOURCE_CONTINUE
 
@@ -393,11 +470,16 @@ def mostrar(a):
             from .fuentes import registrar_lanza
             registrar_lanza(["voz-error", repr(e)[:120]])
             return GLib.SOURCE_CONTINUE
+        if dec["escena"] == "juego":
+            nd = juegos.avanzar(partida(), time.time())        # tapar las cartas, pasar de pregunta
+            if nd is not None:
+                S["juegos"][clave_partida()] = juegos.anotar(nd)
         S["voz_dec"] = dec
+        al_cambiar_escena(dec["escena"])
         S["voz_est"] = vozlexa.para_barra(dec)
         sincronizar_fuera()
         est.poner("voz", {k: dec[k] for k in ("escena", "estado", "charla", "modo", "origen")})
-        k = vozlexa.clave(dec) + json.dumps(S["voz_ui"].get(dec["escena"]), sort_keys=True, default=str)
+        k = vozlexa.clave(dec) + json.dumps(tocado(dec["escena"]), sort_keys=True, default=str)
         if not dec["escena"]:
             S["voz_ui"].clear()
         if k != S["voz_clave"]:
@@ -405,13 +487,51 @@ def mostrar(a):
             S["voz_esc"] = escenas_voz.construir(dec["escena"], datos_voz(dec)) if dec["escena"] else None
             refrescar_voz()
             pedir_cuadro(0.7)
-        if dec["animar"]:
+        if dec["animar"] and (not dec["escena"] or escenas_voz.se_mueve(dec["escena"], datos_voz(dec))):
             pedir_cuadro(0.25)
         return GLib.SOURCE_CONTINUE
 
     def datos_voz(dec):
-        """Datos de la escena con lo que el usuario tocó en ella (modo de la ruta, resumen elegido, partida de tres en raya)."""
-        return dict(dec["datos"], **S["voz_ui"].get(dec["escena"], {}))
+        """Datos de la escena con lo que el usuario tocó en ella (modo de la ruta, resumen elegido, partida del juego)."""
+        return dict(dec["datos"], **(tocado(dec["escena"]) or {}))
+
+    def tocado(escena):
+        return partida() if escena == "juego" else S["voz_ui"].get(escena)
+
+    def clave_partida():
+        return "memoria:%d" % S["mem_pares"] if S["juego_modo"] == "memoria" else S["juego_modo"]      # una partida por nivel
+
+    def partida():
+        k = clave_partida()
+        if k not in S["juegos"] or juegos.quedo_vieja(S["juegos"][k]):
+            S["juegos"][k] = juegos.anotar(juegos.nuevo(S["juego_modo"], None, S["mem_pares"]))
+        return S["juegos"][k]
+
+    def jugar(d):
+        """Guarda la jugada (y el récord si terminó) y mantiene el panel abierto."""
+        S["juegos"][clave_partida()] = juegos.anotar(d)
+        S["voz"].forzar("juego", vozlexa.SEG_PANEL)
+
+    def ir_pestana(menu):
+        """Las pestañas del pie, siempre en el mismo panel: Hoy, Juegos y Más son escenas; Correo y Música, menús con el mismo pie."""
+        if menu in ("correo", "musica"):
+            abrir_menu(menu, pest=menu)
+            return
+        if menu == "charla":
+            cerrar_menu()
+            abrir_chat()
+            S["voz_clave"] = None
+            sondear_voz()
+            return
+        if menu == "hoy":
+            vozlexa.elegir_dia(None)
+            menu = "agenda"
+        S["voz_ui"].clear()
+        S["voz"].forzar(menu, vozlexa.SEG_PANEL)
+        S["voz_clave"] = None
+        cerrar_menu()
+        sondear_voz()
+        pedir_cuadro(0.4)
 
     def tocar_voz(escena, **cambios):
         """Guarda un cambio de la escena y la mantiene abierta un rato más (la forzada vence sola a los 8 s)."""
@@ -436,6 +556,8 @@ def mostrar(a):
             registrar_lanza(["(prueba) oído", "apagar" if dec.get("charla") == "on" else "encender"])
         elif dec.get("charla") == "on":
             apagar_oido()
+        elif dec.get("chat"):
+            lanzar_voz(vozlexa.comando_charla("apagar"))   # se ve prendido por el modo charla: tocarlo lo apaga
         else:
             encender_oido()
         S["voz"].olvidar_charla()
@@ -466,31 +588,26 @@ def mostrar(a):
             if not a.prueba:
                 vozlexa.alternar_no_molestar()
             pedir_cuadro()
-            S["voz"].forzar(dec.get("escena") or "agenda", vozlexa.SEG_INTERACTIVA)
+            if S["voz"].forzada is not None:
+                S["voz"].forzar(S["voz"].forzada[0], vozlexa.SEG_PANEL)
+        elif i == "cerrar":
+            descartar_todo()
+            return
         elif i.startswith("dia:"):
             vozlexa.elegir_dia(i[4:])
-            S["voz"].forzar("agenda", vozlexa.SEG_INTERACTIVA)
+            S["voz"].forzar("agenda", vozlexa.SEG_PANEL)
             S["voz_clave"] = None
             sondear_voz()
             pedir_cuadro(0.4)
         elif i.startswith("tab:"):
-            if z.get("menu") == "charla":           # pestaña Charla: el chat (modo charla); se enciende si no estaba
-                abrir_chat()
-                S["voz_clave"] = None
-                sondear_voz()
-                return
-            if z.get("menu") != "musica" and z.get("menu") in vozlexa.PANEL:      # Cómo llegar (ruta) y Más (capacidades) son escenas de Lexa, no menús
-                forzar_voz(z["menu"], vozlexa.SEG_INTERACTIVA)
-                return
             if z.get("menu"):
-                abrir_menu(z["menu"], next((it for it in items() if it.get("menu") == z["menu"]), None))
+                ir_pestana(z["menu"])
             return
-        elif i.startswith("ir:"):               # un pedido de "Qué puedo hacer": abre su escena (o el menú si no tiene)
-            destino = i[3:]
-            if destino in vozlexa.PANEL:
-                forzar_voz(destino, vozlexa.SEG_INTERACTIVA)
+        elif i.startswith("ir:"):               # un renglón de "Qué puedo hacer" que abre algo
+            if z.get("menu") == "buscar":
+                abrir_menu("buscar", next((it for it in items() if it.get("menu") == "buscar"), None))
             elif z.get("menu"):
-                abrir_menu(z["menu"], next((it for it in items() if it.get("menu") == z["menu"]), None))
+                ir_pestana(z["menu"])
             return
         elif i.startswith("r:"):
             tocar_voz("resumen", modo=i[2:])
@@ -501,22 +618,27 @@ def mostrar(a):
             if cmd:
                 lanzar_voz(cmd)
         elif i == "importantes":
-            abrir_menu("correo", next((it for it in items() if it.get("menu") == "correo"), None))
+            ir_pestana("correo")
             return
-        elif i.startswith("c:") and dec.get("escena") == "juego":
-            tocar_voz("juego", **escenas_voz.juego_jugar(datos_voz(dec), int(i[2:])))
         elif i == "otra" and dec.get("escena") == "juego":
-            tocar_voz("juego", **escenas_voz.juego_reiniciar(datos_voz(dec)))
-        elif i.startswith("g:") and dec.get("escena") == "juego":
-            tocar_voz("juego", **escenas_voz.juego_modo(i[2:], datos_voz(dec)))
+            jugar(escenas_voz.juego_reiniciar(partida()))
+        elif i[:2] in ("g:", "n:") and dec.get("escena") == "juego":        # otro juego u otro nivel: su partida sigue donde quedó
+            if i[0] == "g":
+                S["juego_modo"] = i[2:]
+            else:
+                S["mem_pares"] = int(i[2:])
+            if juegos.terminado(partida()):
+                jugar(escenas_voz.juego_reiniciar(partida()))
+            else:
+                S["voz"].forzar("juego", vozlexa.SEG_PANEL)
         elif i.startswith("m:") and dec.get("escena") == "juego":
-            tocar_voz("juego", **juegos.memoria_tocar(datos_voz(dec), int(i[2:])))
+            jugar(juegos.memoria_tocar(partida(), int(i[2:]), time.time()))
         elif i.startswith("t:") and dec.get("escena") == "juego":
-            tocar_voz("juego", **juegos.trivia_responder(datos_voz(dec), int(i[2:])))
+            jugar(juegos.trivia_responder(partida(), int(i[2:]), time.time()))
         elif i == "sig" and dec.get("escena") == "juego":
-            tocar_voz("juego", **juegos.trivia_siguiente(datos_voz(dec)))
+            jugar(juegos.siguiente(partida()))
         elif i.startswith("k:") and dec.get("escena") == "juego":
-            tocar_voz("juego", **juegos.calculo_responder(datos_voz(dec), int(i[2:])))
+            jugar(juegos.calculo_responder(partida(), int(i[2:])))
         elif i == "apagar_charla":               # botón Apagar del panel de charla: corta el modo charla
             lanzar_voz(vozlexa.comando_charla("apagar"))
             S["voz"].olvidar_chat()
@@ -547,6 +669,55 @@ def mostrar(a):
             S["voz"].clic_aviso(int(i[6:]))
         sondear_voz()
 
+    def mouse_encima(dentro):
+        """El mouse entró o salió del panel de la voz. En la charla abre la respuesta completa (y la vuelve a achicar); en los
+        juegos, al salir se devuelve el teclado. La demora evita que cruzar la pantalla con el mouse lo abra."""
+        dentro = bool(dentro) and voz_duena()
+        if dentro == S["encima"]:
+            return
+        S["encima"] = dentro
+        if S["encima_t"] is not None:
+            GLib.source_remove(S["encima_t"])
+
+        def aplicar():
+            S["encima_t"] = None
+            # se anota aunque ahora se vea otra escena: si el mouse se va mientras tanto, la charla tiene que volver chica
+            S["voz_ui"].setdefault("charla", {})["abierta"] = S["encima"]
+            if (S["voz_dec"] or {}).get("escena") == "charla":
+                sondear_voz()
+            if not S["encima"] and S["tec_juego"]:
+                S["tec_juego"] = None
+                sincronizar_fuera()
+            return False
+        S["encima_t"] = GLib.timeout_add(130 if dentro else 180, aplicar)
+
+    def al_cambiar_escena(escena):
+        """Sin panel no hay mouse encima: la próxima vez que salga, arranca chico. Y si se llega a la charla desde las pestañas,
+        el próximo movimiento del mouse sobre ella cuenta como entrar."""
+        if not escena or (escena == "charla" and S["encima_t"] is None and "abierta" not in (S["voz_ui"].get("charla") or {})):
+            S["encima"] = False
+
+    def al_activar(*_):
+        """La barra perdió el teclado (cambiaste de ventana o de escritorio): el juego lo suelta del todo. Si quedara «a pedido»,
+        Hyprland se lo devolvería al mover el mouse sobre el panel."""
+        if S["tec_juego"] == "tiene" and not S["win"].is_active():
+            S["tec_juego"] = None
+            sincronizar_fuera()
+
+    def tomar_teclado():
+        """Tocaste el juego: 1 a 4 y Enter son para él hasta que saques el mouse, lo cierres o cambies de ventana."""
+        if S["tec_juego"] and S["win"] is not None and S["win"].is_active():
+            return
+        S["encima"], S["tec_juego"] = True, "toma"
+        sincronizar_fuera()
+
+        def a_pedido():                      # exclusivo solo un instante: alcanza para que Hyprland le dé el foco
+            if S["tec_juego"] == "toma":
+                S["tec_juego"] = "tiene"
+                sincronizar_fuera()
+            return False
+        GLib.timeout_add(80, a_pedido)
+
     def cerrar_ojos():
         """Esc o ×: cierra el panel de ojos (borra el JSON y la miniatura)."""
         S["voz"].ojos.cerrar()
@@ -575,15 +746,19 @@ def mostrar(a):
         S["reloj_av"] = None
         return GLib.SOURCE_REMOVE
 
+    S["av_abiertas"] = {}              # {app: cuántos avisos mostrar} tras tocar "+N más" (se olvida al volver a abrir el menú)
+
     def armar_menu_avisos():
         items = [dict(e, leido=False) if e["id"] in S.get("nuevos", ()) else e for e in svc.hist.copia()]
-        m = menu_avisos.construir(items, svc.dnd, svc.silenciados)
+        m = menu_avisos.construir(items, svc.dnd, svc.silenciados, abiertas=S["av_abiertas"])
         S["menu_av"] = m
+        S["uic"]["scroll"] = min(S["uic"].get("scroll", 0), m.scroll_max)
         if pn.menu == "avisos" and S["cx_av"]:
             pn.abrir("avisos", S["cx_av"][0], S["cx_av"][1], (m.pw, m.ph))
 
     # ---- menús (en la tanda 1 el panel es solo la forma)
     CACHE_MENUS = {}
+    S["leyendo"] = set()
 
     def precargar():
         """Lee en segundo plano los datos de los menús rápidos para que abran sin 'Cargando…'."""
@@ -592,7 +767,7 @@ def mostrar(a):
             cargas.submit(_ai.precargar)          # índice de apps + iconos del buscador (una vez; luego solo si cambian las carpetas)
         except Exception:
             pass
-        for n in ("control", "red", "hoy", "bateria", "audio", "correo"):
+        for n in ("control", "red", "hoy", "calendario", "bateria", "audio", "correo"):
             if n in menus_mod.TODOS:
                 def t(n=n):
                     try:
@@ -606,34 +781,44 @@ def mostrar(a):
     GLib.timeout_add_seconds(2, lambda: (precargar(), False)[1])
     GLib.timeout_add_seconds(45, precargar)
 
-    def abrir_nuevo(nombre, cx_b, w_b):
+    def abrir_nuevo(nombre, cx_b, w_b, pest=None):
         """Menús de la tanda 3: se abren al instante con 'Cargando…' y los datos llegan desde un hilo."""
         mod = menus_mod.modulo(nombre)
         S["cx_nm"], S["uic"] = (cx_b, w_b), {}
-        S["nm"] = {"nombre": nombre, "mod": mod, "datos": None, "menu": menus_mod.cargando(nombre)}
+        S["nm"] = {"nombre": nombre, "mod": mod, "datos": None, "pest": pest,
+                   "menu": escenas_voz.con_pestanas(menus_mod.cargando(nombre, M.PW), pest) if pest else menus_mod.cargando(nombre)}
         est.poner("menu_confirma", None)
         if a.prueba or nombre in ("apagar", "buscar"):
             S["nm"]["datos"] = datos_menu(nombre, a.prueba, ahora_de(a.prueba), io_menus, svc.dnd)
-            S["nm"]["menu"] = construir_menu(nombre, S["nm"]["datos"], a.prueba)
+            S["nm"]["menu"] = construir_menu(nombre, S["nm"]["datos"], a.prueba, pest)
         else:
             if nombre == "musica" and est.copia()["musica"].get("presente"):
                 # ya hay datos en vivo: se abre al instante; la lectura única (posición exacta) llega después
                 S["nm"]["datos"] = musica_menu.datos_de_estado(est.copia()["musica"])
-                S["nm"]["menu"] = construir_menu(nombre, S["nm"]["datos"], False)
+                S["nm"]["menu"] = construir_menu(nombre, S["nm"]["datos"], False, pest)
             elif nombre in CACHE_MENUS:
                 # últimos datos conocidos: se abre ya con contenido (nunca 'Cargando…') y se refresca por detrás
-                S["nm"]["datos"] = CACHE_MENUS[nombre]
-                S["nm"]["menu"] = construir_menu(nombre, S["nm"]["datos"], False)
+                S["nm"]["datos"] = dict(CACHE_MENUS[nombre], _actualizando=True) if nombre == "correo" and mod.vencido() else CACHE_MENUS[nombre]
+                S["nm"]["menu"] = construir_menu(nombre, S["nm"]["datos"], False, pest)
             def tarea():
-                d = datos_menu(nombre, False, None, io_menus, svc.dnd)
+                try:
+                    d = mod.cargar_al_abrir(io_menus) if nombre == "correo" else datos_menu(nombre, False, None, io_menus, svc.dnd)
+                finally:
+                    S["leyendo"].discard(nombre)
                 GLib.idle_add(lambda: (llegaron(nombre, d), False)[1])
-            cargas.submit(tarea)
+            if nombre != "correo":
+                cargas.submit(tarea)
+            elif nombre not in S["leyendo"]:       # leer el correo tarda: abrirlo dos veces seguidas no lanza dos consultas
+                S["leyendo"] |= {nombre}
+                cargas.submit(tarea)
         return (S["nm"]["menu"].pw, S["nm"]["menu"].ph)
 
     def llegaron(nombre, datos):
         CACHE_MENUS[nombre] = datos
         if S["nm"] is None or S["nm"]["nombre"] != nombre:
             return
+        if (S["nm"]["datos"] or {}).get("solo_imp"):          # el filtro del correo sigue puesto al actualizarse
+            datos = dict(datos, solo_imp=True)
         S["nm"]["datos"] = datos
         rearmar_nuevo()
 
@@ -641,7 +826,7 @@ def mostrar(a):
         n = S["nm"]
         if n is None or n["datos"] is None:
             return
-        n["menu"] = construir_menu(n["nombre"], n["datos"], a.prueba)
+        n["menu"] = construir_menu(n["nombre"], n["datos"], a.prueba, n.get("pest"))
         est.poner("menu_confirma", n["datos"].get("confirma"))
         if pn.menu == n["nombre"] and S["cx_nm"]:
             pn.abrir(n["nombre"], S["cx_nm"][0], S["cx_nm"][1], (n["menu"].pw, n["menu"].ph))
@@ -667,7 +852,7 @@ def mostrar(a):
             accion = dict(accion, texto=S["uic"].get("texto", ""))
         datos, nombre = n["datos"], n["nombre"]
 
-        if accion.get("tipo") == "texto":            # escribir: puro y barato, directo (la cola de trabajo puede estar ocupada)
+        if accion.get("tipo") == "texto" or (accion.get("tipo") == "dia" and not str(accion.get("id")).startswith("otro:")):   # escribir o elegir un día: puro y barato, directo (la cola de trabajo puede estar ocupada)
             aplicado(nombre, n["mod"].reducir(datos, accion, io_menus))
             return True
 
@@ -689,7 +874,7 @@ def mostrar(a):
         elif ir:
             abrir_menu(ir, next((i for i in items() if i.get("menu") == ir), None))
 
-    def abrir_menu(nombre, it=None, teclado=False):
+    def abrir_menu(nombre, it=None, teclado=False, pest=None):
         if nombre == "vpn":              # escudo VPN: abre la app de Proton VPN
             import shutil
             import subprocess
@@ -707,9 +892,17 @@ def mostrar(a):
                 try:
                     subprocess.Popen(["noctalia", "msg", "panel-toggle", "control-center", "network"],
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    cerrar_menu()
+                    S["red_noctalia"] = True
                     return
                 except OSError:
                     pass                 # sin noctalia: sigue con el menú de red propio de la barra
+        if S.pop("red_noctalia", False):   # el panel de red es de Noctalia: si quedó abierto, taparía este menú
+            import subprocess
+            try:
+                subprocess.Popen(["noctalia", "msg", "panel-close", "control-center"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                pass
         S["teclado"] = teclado         # abierto desde un atajo: la barra toma el teclado (flechas, Enter, Esc) mientras esté abierto
         if S["voz"].forzada is not None:        # un menú de la barra reemplaza a "Tu día" (si no, al cerrarse el menú vuelve la agenda)
             S["voz"].forzar("ninguna")
@@ -718,7 +911,7 @@ def mostrar(a):
         cx_b, w_b = (dibujo.centro_x(it), it["w"]) if it else (None, 0)
         tam = None
         if menus_mod.es_nuevo(nombre):
-            tam = abrir_nuevo(nombre, cx_b, w_b)
+            tam = abrir_nuevo(nombre, cx_b, w_b, pest)
         else:
             S["nm"] = None
         if nombre == "avisos":
@@ -726,8 +919,9 @@ def mostrar(a):
             S["nuevos"] = {e["id"] for e in svc.hist.copia() if not e["leido"]}
             S["cx_av"] = (cx_b, w_b)
             S["uic"] = {}
+            S["av_abiertas"] = {}
             items = [dict(e, leido=False) if e["id"] in S["nuevos"] else e for e in svc.hist.copia()]
-            S["menu_av"] = menu_avisos.construir(items, svc.dnd, svc.silenciados)
+            S["menu_av"] = menu_avisos.construir(items, svc.dnd, svc.silenciados, abiertas=S["av_abiertas"])
             tam = (S["menu_av"].pw, S["menu_av"].ph)
         if nombre == "musica" and not S.get("prog_musica"):
             S["prog_musica"] = True
@@ -748,6 +942,8 @@ def mostrar(a):
         pn.cerrar()
         est.poner("menu", None)
         S["menu_est"] = None
+        S["mant"] = None                                  # un "mantener para apagar" en curso se cancela al cerrar
+        S["uic"].pop("mantener", None)
         est.poner("menu_confirma", None)
         S["nm"], S["arr"] = None, None
         ocultar_fuera()
@@ -769,8 +965,14 @@ def mostrar(a):
         if S["nm"] is not None and pn.menu == S["nm"]["nombre"]:
             m = S["nm"]["menu"]
             z = menus_base.zona_en(m.zonas(cx, S["uic"].get("scroll", 0)), x, y)
+            if z is not None and S["nm"].get("pest") and (z["id"].startswith("tab:") or z["id"] in ("nomolestar", "cerrar")):
+                accion_voz(z)
+                return
             if z is not None and z["tipo"] != "desl":      # los deslizadores actúan al presionar y arrastrar
                 S["uic"]["foco"] = z["id"] if z.get("foco") else S["uic"].get("foco")
+                if S["nm"]["nombre"] == "apagar" and z["id"] in apagar_menu.MANTENER:
+                    aplicar_accion({"id": z["id"], "tipo": "fila", "solo_aviso": True})     # se confirma manteniendo
+                    return
                 aplicar_accion(m.accion_clic(z, x))
             return
         if pn.menu == "aviso" and S["escena"] is not None:
@@ -799,6 +1001,11 @@ def mostrar(a):
                 svc.set_dnd(not svc.dnd)
             elif z["tipo"] == "borrar":
                 borrar_deslizando(z["id"])
+            elif z["tipo"] == "mas":
+                S["av_abiertas"][z["app"]] = z["ver"]      # 0 = plegada
+                armar_menu_avisos()
+                hover_panel(x, y)
+                pedir_cuadro()
             elif z["tipo"] == "borrar_grupo":
                 for i_ in z["ids"]:
                     borrar_deslizando(i_)
@@ -850,6 +1057,7 @@ def mostrar(a):
             if h != S["uic"].get("hover"):
                 S["uic"]["hover"] = h
                 pedir_cuadro()
+            mouse_encima(dentro)
         elif S["nm"] is not None and pn.menu == S["nm"]["nombre"]:
             z = menus_base.zona_en(S["nm"]["menu"].zonas(cx, S["uic"].get("scroll", 0)), x, y) if dentro else None
             h = z["id"] if z else None
@@ -860,7 +1068,8 @@ def mostrar(a):
                 arrastrar(x)
         elif pn.menu == "avisos" and S["menu_av"] is not None:
             z = avisos_vista.zona_en(S["menu_av"].zonas(cx, S["uic"].get("scroll", 0)), x, y) if dentro else None
-            nuevo = {"hover_fila": z["id"] if z and z["tipo"] in ("fila", "borrar", "borrar_grupo") else None,
+            nuevo = {"hover_fila": z["id"] if z and z["tipo"] in ("fila", "borrar", "borrar_grupo", "mas") else None,
+                     "hover_mas": z["id"] if z and z["tipo"] == "mas" else None,
                      "hover": z["tipo"] if z and z["tipo"] == "borrar_todo" else None}
             if any(S["uic"].get(k) != v for k, v in nuevo.items()):
                 S["uic"].update(nuevo)
@@ -879,7 +1088,7 @@ def mostrar(a):
         if z["id"] == "seek" and not final and S["nm"]["datos"]:
             d = S["nm"]["datos"]                  # el progreso se ve mientras se arrastra; playerctl se llama al soltar
             d["pos"], d["t0"] = d.get("dur", 0) * v / 100.0, time.monotonic()
-            S["nm"]["menu"] = construir_menu("musica", d, a.prueba)
+            S["nm"]["menu"] = construir_menu("musica", d, a.prueba, S["nm"].get("pest"))
             pedir_cuadro()
             return
         aplicar_accion({"id": z["id"], "tipo": "desl", "valor": v})
@@ -955,6 +1164,14 @@ def mostrar(a):
         cerrar_menu()
         sincronizar_fuera()
 
+    def esc_fisico():
+        """Esc con el teclado en otra ventana: cierra lo que Lexa mira o el panel con pestañas (que muestra «Esc»)."""
+        if mirar_abierto():
+            cerrar_ojos()
+        elif not (S["win"] is not None and S["win"].is_active()) and (S["voz"].forzada is not None or (S["nm"] or {}).get("pest")):
+            descartar_todo()
+        return False
+
     def tecla_afuera():
         """Tecla física pulsada: si la barra no tiene el teclado (se escribe en otra ventana), cierra lo abierto."""
         if not (S["win"] is not None and S["win"].is_active()):
@@ -964,10 +1181,11 @@ def mostrar(a):
     def sincronizar_fuera():
         """La superficie de clic afuera y el vigía de teclas existen solo con un menú o una escena del usuario abierta."""
         quiere = est.copia()["menu"] is not None or S["voz"].forzada is not None
+        if (S["voz_dec"] or {}).get("escena") != "juego" or not voz_duena():
+            S["tec_juego"] = None
         if S.get("win") is not None and S.get("L") is not None:
             menu_abierto = est.copia()["menu"]
-            modo_t = (S["L"].KeyboardMode.EXCLUSIVE if S.get("teclado") else S["L"].KeyboardMode.ON_DEMAND) if menu_abierto == "buscar" else \
-                S["L"].KeyboardMode.EXCLUSIVE if (S.get("teclado") and menu_abierto is not None) else S["L"].KeyboardMode.NONE
+            modo_t = getattr(S["L"].KeyboardMode, modo_teclado(menu_abierto, S.get("teclado"), S["tec_juego"]))
             S["L"].set_keyboard_mode(S["win"], modo_t)
         if quiere and S["fuera"] is None:
             mostrar_fuera()
@@ -1012,6 +1230,18 @@ def mostrar(a):
         ojos_cerrar = staticmethod(lambda: GLib.idle_add(lambda: (cerrar_ojos(), False)[1]))
         escena = staticmethod(lambda n, seg: GLib.idle_add(lambda: (forzar_voz(n, seg), False)[1]))
 
+        @staticmethod
+        def oido(prender=None):
+            """Orden del socket: `oido on|off|toggle` (None = toggle). Igual que tocar el botón Oído."""
+            def f():
+                p = _OIDO["p"]
+                vivo = _OIDO["quiere"] or (p is not None and p.poll() is None)
+                (encender_oido if (not vivo if prender is None else prender) else apagar_oido)()
+                S["voz"].olvidar_charla()
+                GLib.timeout_add(500, lambda: (S["voz"].olvidar_charla(), sondear_voz(), False)[2])
+                return False
+            GLib.idle_add(f)
+
     def activate(_app):
         win = Gtk.Window(application=app)
         win.set_decorated(False)
@@ -1022,10 +1252,55 @@ def mostrar(a):
         win.add_css_class("lexa-barra")
         preparar_layer_shell(L, win)
         S["L"], S["win"] = L, win
+        win.connect("notify::is-active", al_activar)
         da = crear_area(Gtk, M.SUPERFICIE_W, M.SUPERFICIE_H, lambda: M.YB + max(pn.h.valor, pn.h.objetivo, 0.0) + M.Si(51))
         win.set_child(da)
 
+        SAL = {"clave": None, "pat": None, "cx": 0.0, "sal": None}     # foto del último contenido y la que se está yendo
+        SAL_DUR = 0.16
+
         def contenido(cr, cx, pw, ph):
+            """2026-12-20: el contenido se pinta en un grupo (recortado al panel) y queda como foto. Cuando el panel se
+            cierra o cambia de menú, esa foto se desvanece en 160 ms y sube 4 px mientras entra lo nuevo (antes lo
+            viejo desaparecía de golpe y la forma se achicaba vacía)."""
+            clave = pn.menu
+            if voz_duena():
+                clave = clave_contenido(clave, (S["voz_dec"] or {}).get("escena"), clave_partida(), (S["voz_ui"].get("charla") or {}).get("abierta"))
+            ahora = time.monotonic()
+            if clave != SAL["clave"]:
+                if SAL["pat"] is not None and not pn.reduce:
+                    SAL["sal"] = (SAL["pat"], SAL["cx"], ahora)
+                SAL["clave"], SAL["pat"] = clave, None
+            sal = SAL["sal"]
+            if sal is not None:
+                u = (ahora - sal[2]) / SAL_DUR
+                if u >= 1:
+                    SAL["sal"] = None
+                else:
+                    M.ANIM_HASTA[0] = max(M.ANIM_HASTA[0], sal[2] + SAL_DUR + .03)
+                    e = 1 - (1 - u) ** 2
+                    cr.save()
+                    cr.rectangle(cx - pw / 2, M.YB, pw, ph)
+                    cr.clip()
+                    cr.translate(cx - sal[1], -M.Si(4) * e)
+                    cr.set_source(sal[0])
+                    cr.paint_with_alpha(1 - e)
+                    cr.restore()
+            if clave is None:
+                return
+            anim.ESPACIO[0] = pn.menu
+            cr.save()
+            cr.rectangle(cx - pw / 2, M.YB, pw, ph)
+            cr.clip()
+            cr.push_group()
+            contenido_directo(cr, cx, pw, ph)
+            pat = cr.pop_group()
+            cr.set_source(pat)
+            cr.paint()
+            cr.restore()
+            SAL["pat"], SAL["cx"] = pat, cx
+
+        def contenido_directo(cr, cx, pw, ph):
             prog = 10.0 if pn.reduce else time.monotonic() - S["t_abierto"] - 0.08     # el contenido entra 80 ms después de abrir (sin animación: ya entró)
             if pn.menu == "aviso" and S["escena"] is not None:
                 S["escena"].dibujar(cr, cx, pw, ph, prog, S["uic"])
@@ -1036,6 +1311,20 @@ def mostrar(a):
                                                                  nivel_mic=(S["voz_est"] or {}).get("nivel_mic")))
             elif S["nm"] is not None and pn.menu == S["nm"]["nombre"]:
                 S["nm"]["menu"].dibujar(cr, cx, pw, ph, prog, S["uic"])
+                mt = S["uic"].get("mantener")
+                if mt and S.get("mant") is not None and S["mant"]["id"] == mt[0]:
+                    mt = (mt[0], progreso_mant(S["mant"], time.monotonic()))      # al cuadro, no al temporizador de 16 ms
+                if mt and mt[1] > 0:                        # mantener para confirmar: la fila se llena de rojo
+                    z = next((z for z in S["nm"]["menu"].zonas(cx, S["uic"].get("scroll", 0)) if z["id"] == mt[0]), None)
+                    if z is not None:
+                        zx, zy, zw, zh = z["rect"]
+                        cr.save()
+                        dibujo._pastilla(cr, zx, zy, zw, zh, widgets.FILA_R)
+                        cr.clip()
+                        cr.rectangle(zx, zy, zw * mt[1], zh)
+                        cr.set_source_rgba(*colores.ROJO_APPLE[:3], 0.30)
+                        cr.fill()
+                        cr.restore()
 
         def valor_pulso(ahora):
             """Escala actual del botón pulsado (0,97 al apretar, vuelve a 1 al soltar, salida ease-out). None si no hay."""
@@ -1043,7 +1332,12 @@ def mostrar(a):
             if not p:
                 return None
             u = min(1.0, (ahora - p["t0"]) / p["dur"])
-            k = p["desde"] + (p["hacia"] - p["desde"]) * (1 - (1 - u) ** 3)
+            if p["hacia"] == 1.0:      # al soltar vuelve con un rebote mínimo (pasa apenas de 1 y se asienta), como iOS
+                c1 = 2.2
+                e = 1 + (c1 + 1) * (u - 1) ** 3 + c1 * (u - 1) ** 2
+            else:
+                e = 1 - (1 - u) ** 3
+            k = p["desde"] + (p["hacia"] - p["desde"]) * e
             if u >= 1.0 and p["hacia"] == 1.0:
                 S["pulso"] = None
                 return None
@@ -1082,6 +1376,8 @@ def mostrar(a):
                     if pul[2]:              # solo mientras se mueve: apretado y quieto (0,97) no pide cuadros
                         S["tick_hasta"] = max(S.get("tick_hasta", 0), ahora + 0.05)
                 barra.dibujar(cr, e, t, ui_b, pw, ph, cx, animando=movio, contenido=contenido)
+            if S["tick"] is None and M.ANIM_HASTA[0] > time.monotonic():   # una micro-animación arrancó en este cuadro
+                GLib.idle_add(lambda: (S["pedir"](), False)[1])
             S["ultimo_panel"] = (pw, ph, cx)
             actualizar_region(pw, ph, cx)
 
@@ -1162,8 +1458,10 @@ def mostrar(a):
                 arrastrar(x)
             if y >= M.YB:
                 hover_panel(x, y)
-            elif svc.puntero:
-                svc.pausar(False)
+            else:
+                mouse_encima(False)
+                if svc.puntero:
+                    svc.pausar(False)
             p = pieza(x, y)
             h = p["id"] if p and p["tipo"] == "btn" else None
             if h != S["ui"].get("hover"):
@@ -1172,6 +1470,9 @@ def mostrar(a):
 
         def al_salir(_c):
             svc.pausar(False)
+            mouse_encima(False)
+            if S["arr"] is None and S["uic"].pop("hover", None) is not None:
+                pedir_cuadro()
             if S["ui"].pop("hover", None) is not None:
                 pedir_cuadro()
         mov.connect("motion", al_mover)
@@ -1182,9 +1483,42 @@ def mostrar(a):
         clic = Gtk.GestureClick()
         clic.set_button(1)
 
+        def progreso_mant(m, ahora):
+            if m["soltado"] is None:
+                return min(1.0, (ahora - m["t0"]) / apagar_menu.MANT_DUR)
+            return m["p_suelta"] * max(0.0, 1 - (ahora - m["soltado"]) / 0.25)
+
+        def mant_tick():
+            m = S.get("mant")
+            if m is None:
+                S["uic"].pop("mantener", None)
+                return False
+            ahora = time.monotonic()
+            if m["soltado"] is None:
+                p = min(1.0, (ahora - m["t0"]) / apagar_menu.MANT_DUR)
+                if p >= 1 and not m["hecho"]:
+                    m["hecho"] = True
+                    aplicar_accion({"id": m["id"], "tipo": "fila", "mantenido": True})
+            else:                                           # soltó antes: se vacía en 0,25 s
+                p = m["p_suelta"] * max(0.0, 1 - (ahora - m["soltado"]) / 0.25)
+                if p <= 0:
+                    S["mant"] = None
+                    S["uic"].pop("mantener", None)
+                    pedir_cuadro()
+                    return False
+            S["uic"]["mantener"] = (m["id"], p)
+            pedir_cuadro()
+            return not m["hecho"] or m["soltado"] is None and p < 1
+
+        def empezar_mantener(id_):
+            S["mant"] = {"id": id_, "t0": time.monotonic(), "hecho": False, "soltado": None, "p_suelta": 0.0}
+            GLib.timeout_add(16, mant_tick)
+
         def al_presionar(_g, _n, x, y):
             if y >= M.YB and S["nm"] is not None and pn.menu == S["nm"]["nombre"]:
                 z = menus_base.zona_en(S["nm"]["menu"].zonas(pn.forma()[2], S["uic"].get("scroll", 0)), x, y)
+                if z is not None and S["nm"]["nombre"] == "apagar" and z["id"] in apagar_menu.MANTENER:
+                    empezar_mantener(z["id"])
                 if z is not None and z["tipo"] == "desl":
                     S["arr"] = z["id"]
                     S["uic"]["foco"] = z["id"]
@@ -1192,19 +1526,30 @@ def mostrar(a):
                     return
             p = pieza(x, y)
             S["ui"]["presionado"] = p["id"] if p and p["tipo"] == "btn" else None
-            mover_pulso(S["ui"]["presionado"], 0.97, 0.09)
+            mover_pulso(S["ui"]["presionado"], 0.96, 0.10)
             pedir_cuadro(0.2)
 
         def al_soltar(_g, _n, x, y):
+            m = S.get("mant")
+            if m is not None:
+                if m["hecho"]:                              # ya se confirmó manteniendo: soltar no hace nada más
+                    S["ui"].pop("presionado", None)
+                    S["mant"] = None
+                    return
+                m["soltado"] = time.monotonic()
+                m["p_suelta"] = (S["uic"].get("mantener") or (None, 0.0))[1]
             S["ui"].pop("presionado", None)
-            mover_pulso(None, 1.0, 0.16)
+            mover_pulso(None, 1.0, 0.34)
             pedir_cuadro(0.25)
             if S["arr"] is not None:
                 arrastrar(x, True)
                 S["arr"] = None
                 return
             if y >= M.YB:
+                antes = (S["voz_dec"] or {}).get("escena") if voz_duena() else None
                 clic_panel(x, y)
+                if voz_duena() and toma_teclado(antes, (S["voz_dec"] or {}).get("escena")):
+                    tomar_teclado()
                 return
             if vozlexa.en_boton(x, y, (S["voz_dec"] or {}).get("charla", "off")):
                 charla_clic("izq")
@@ -1214,8 +1559,11 @@ def mostrar(a):
                 if S["voz_esc"] is not None and voz_duena() and (S["voz_dec"] or {}).get("escena") != "cinta":
                     S["voz"].forzar("ninguna")
                 else:
+                    if S["nm"] is not None and S["nm"].get("pest"):          # con Correo o Música abiertos, tocar Lexa cierra
+                        descartar_todo()
+                        return
                     vozlexa.elegir_dia(None)
-                    S["voz"].forzar("agenda", 600)
+                    S["voz"].forzar("agenda", vozlexa.SEG_PANEL)
                     if pn.menu is not None and not voz_duena():
                         cerrar_menu()
                 S["voz_clave"] = None                               # fuerza a sondear_voz a rearmar la escena ya
@@ -1235,7 +1583,7 @@ def mostrar(a):
         def al_cancelar(_g, _seq):
             # el gesto se canceló (otro tomó el puntero): sin "released", el botón quedaba presionado y achicado
             if S["ui"].pop("presionado", None) is not None or S.get("pulso"):
-                mover_pulso(None, 1.0, 0.16)
+                mover_pulso(None, 1.0, 0.34)
                 pedir_cuadro(0.25)
             S["arr"] = None
         clic.connect("pressed", al_presionar)
@@ -1257,6 +1605,8 @@ def mostrar(a):
             if kv == Gdk.KEY_Escape:
                 if mirar_abierto():
                     cerrar_ojos()
+                elif est.copia()["menu"] is None and S["voz"].forzada is not None:
+                    descartar_todo()                # con el teclado en un juego, Esc cierra el panel
                 elif est.copia()["menu"] is None:
                     svc.cerrar_visible()            # sin menú, Esc descarta el aviso del tope
                 elif S["nm"] is not None and S["nm"]["datos"] and S["nm"]["datos"].get("confirma"):
@@ -1264,11 +1614,21 @@ def mostrar(a):
                 else:
                     cerrar_menu()
                 return True
+            if S["nm"] is None and voz_duena() and (S["voz_dec"] or {}).get("escena") == "juego":
+                if estado_mod & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.SUPER_MASK):
+                    return False
+                u = Gdk.keyval_to_unicode(kv)
+                z = juegos.tecla(partida(), "enter" if TECLAS.get(kv) == "enter" else chr(u) if u >= 32 else "")
+                if z:
+                    accion_voz({"id": z})
+                elif u >= 32 and chr(u).isalpha():
+                    descartar_todo()                # te pusiste a escribir: se cierra y el foco vuelve a tu ventana, como siempre
+                return True
             if S["nm"] is None and voz_duena() and S["voz_esc"] is not None and kv in (Gdk.KEY_Right, Gdk.KEY_Left, Gdk.KEY_Tab):
                 destinos = ((S["voz_dec"] or {}).get("datos") or {}).get("destinos")
                 m = "musica" if kv == Gdk.KEY_Left else "correo"      # desde "Tu día": → Correo, ← Música
                 if destinos is None or m in destinos:
-                    abrir_menu(m, next((it for it in items() if it.get("menu") == m), None))
+                    ir_pestana(m)
                 return True
             if S["nm"] is None or pn.menu != S["nm"]["nombre"]:
                 return False
@@ -1306,7 +1666,7 @@ def mostrar(a):
         def tick(_w, _clock):
             S["tick_hasta"] = S.get("tick_hasta", 0)
             da.queue_draw()
-            if pn.quieto() and time.monotonic() > S["tick_hasta"]:
+            if pn.quieto() and time.monotonic() > max(S["tick_hasta"], M.ANIM_HASTA[0]):
                 S["tick"] = None
                 return GLib.SOURCE_REMOVE
             return GLib.SOURCE_CONTINUE

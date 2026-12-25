@@ -39,6 +39,17 @@ def limpio(e):
     }
 
 
+def es_rebote(e):
+    """Aviso de paso: una ventana que no se cerró y "volvió a su lugar". Se muestra, pero en la lista queda solo el último."""
+    return e["app"] == "Cerrar" and e["cuerpo"].endswith("volvió a su lugar")
+
+
+def sin_rebotes_viejos(items):
+    """Los mismos avisos (el más nuevo al final) con un solo rebote: el último."""
+    ult = next((i for i in range(len(items) - 1, -1, -1) if es_rebote(items[i])), None)
+    return [e for i, e in enumerate(items) if i == ult or not es_rebote(e)]
+
+
 class Historial:
     """Lista en memoria (≤ 300, la más nueva al final) respaldada por avisos.jsonl (+ .1 tras rotar)."""
 
@@ -67,7 +78,7 @@ class Historial:
 
     def cargar(self):
         with self._l:
-            self.items = (self._leer(self.ruta + ".1") + self._leer(self.ruta))[-TOPE:]
+            self.items = sin_rebotes_viejos((self._leer(self.ruta + ".1") + self._leer(self.ruta))[-TOPE:])
 
     def _abrir(self, ruta, modo):
         os.makedirs(os.path.dirname(ruta), exist_ok=True)
@@ -107,6 +118,10 @@ class Historial:
                     self.items[i] = e
                     self._reescribir()
                     return e
+            if es_rebote(e) and any(es_rebote(x) for x in self.items):
+                self.items = sin_rebotes_viejos(self.items + [e])
+                self._reescribir()
+                return e
             if self._lineas() >= TOPE:
                 os.replace(self.ruta, self.ruta + ".1")
             with self._abrir(self.ruta, os.O_CREAT | os.O_APPEND) as f:

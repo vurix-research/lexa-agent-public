@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import time
 from collections import Counter
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from flow_lexa.paths import (
@@ -25,6 +25,7 @@ from flow_lexa.paths import (
     voz_log,
     voz_pid_path,
 )
+from flow_lexa import periodos
 from flow_lexa.util import truncar
 from flow_lexa import textos as tx
 
@@ -40,6 +41,12 @@ _MAIL = re.compile(r"[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}", re.IGNORECASE)
 _OK = ("OK", "OK-IA", "OK-APR", "OK-CHARLA")
 _IA = ("OK-IA",)
 _LOCAL = ("OK", "OK-APR")
+# Renglones del registro que no son una orden: saludos, silencio, ruido, charla y el reintento de una frase que se
+# vuelve a anotar entera en el renglón siguiente.
+_NO_ES_ORDEN = ("CORTESIA", "SIN-ORDEN", "WHISPER-ES", "NOESCUCHE", "NOLATINO", "CHARLA")
+# En charla solo se anota la orden que salió: lo que no entendió sigue como conversación. Sirve para contar órdenes, no
+# para medir acierto, porque daría siempre 100 %.
+_DE_CHARLA = ("OK-CHARLA", "BLOQUEADO-CHARLA")
 _VERBOS = {
     "abrir": tx.VERBO_ABRIR, "abri": tx.VERBO_ABRIR, "abre": tx.VERBO_ABRIR, "abri youtube": tx.VERBO_ABRIR,
     "poner": tx.VERBO_PONER, "pone": tx.VERBO_PONER, "poné": tx.VERBO_PONER,
@@ -529,7 +536,7 @@ def kpis(path=None, dia=None):
     mes_l = [o for o in todas if (o.get("fecha") or "").startswith(mes)]
 
     def _pct(grupo):
-        grupo = [o for o in grupo if o["tipo"] not in ("CORTESIA", "SIN-ORDEN")]
+        grupo = [o for o in grupo if o["tipo"] not in _NO_ES_ORDEN + _DE_CHARLA]
         if not grupo:
             return 0, 0, 0
         ok = sum(1 for o in grupo if o["tipo"] in _OK)
@@ -587,6 +594,8 @@ def acierto_por_semana(n=8, min_n=5, path=None, dia=None):
     lunes0 = dia_d - timedelta(days=dia_d.weekday())
     grupos = {}
     for o in _leer_todas(path=path, dia=dia_d.isoformat()):
+        if o["tipo"] in _NO_ES_ORDEN + _DE_CHARLA:
+            continue
         f = (o.get("fecha") or "")[:10]
         try:
             d = datetime_date(f)
@@ -621,7 +630,7 @@ def resolucion_mes(path=None, dia=None):
             cuenta["local"] += 1
         elif t in ("OK-CHARLA", "CHARLA"):
             cuenta["charla"] += 1
-        else:
+        elif t not in _NO_ES_ORDEN:
             cuenta["fallo"] += 1
     return cuenta
 
@@ -651,15 +660,28 @@ def top_pedidos(path=None, n=8, dia=None):
     return out
 
 
-def por_hora_mes(path=None, dia=None):
-    """24 enteros: órdenes de este mes por hora del día."""
-    mes = _dia_iso(dia)[:7]
+def del_periodo(periodo, momento=None, path=None):
+    """Las órdenes de hoy, de esta semana o de este mes, contadas del registro."""
+    momento = momento or periodos.ahora()
+    todas = [o for o in _leer_todas(path=path) if o["tipo"] not in _NO_ES_ORDEN]
+    filas, antes = periodos.separar(todas, periodo, momento)
     horas = [0] * 24
-    for o in _leer_todas(path=path, dia=dia):
-        f = o.get("fecha") or ""
-        if f.startswith(mes) and len(f) >= 13 and f[11:13].isdigit():
-            horas[int(f[11:13]) % 24] += 1
-    return horas
+    for o in filas:
+        horas[o["cuando"].hour] += 1
+    hechas = [o for o in filas if o["tipo"] in _OK]
+    medibles = [o for o in filas if o["tipo"] not in _DE_CHARLA]
+    n = len(medibles)
+    return {
+        "pedidas": len(filas),
+        "charla": len(filas) - n,
+        "medibles": n,
+        "bien": sum(1 for o in medibles if o["tipo"] in _OK),
+        "locales": sum(1 for o in medibles if o["tipo"] in _LOCAL),
+        "hechas": len(hechas),
+        "hechas_antes": sum(1 for o in antes if o["tipo"] in _OK),
+        "horas": horas,
+        "serie": periodos.serie(hechas, periodo, momento),
+    }
 
 
 _CORTESIA = re.compile(
@@ -688,6 +710,46 @@ def repaso_cambios(n=5):
     except (OSError, ValueError, subprocess.SubprocessError):
         return []
     return [f for f in reversed(filas) if not f.get("deshecho")][:n]
+
+
+DESHACER_VALE = 900      # s; igual que voz_volver.VIGENCIA
+_CERCA = (-2, 8)         # s entre que se anota la orden y su foto (voz-ir-a): en la charla se anota después
+
+
+def cambio_deshacible():
+    """t0 de la última orden que cambió algo y todavía se puede deshacer (volver.json de voz_volver), o None."""
+    ruta = Path(os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache/voz/run")) / "voz" / "volver.json"
+    try:
+        d = json.loads(ruta.read_text(encoding="utf-8"))[-1]
+        return float(d["t0"]) if 0 <= time.time() - float(d["t"]) < DESHACER_VALE else None
+    except (OSError, ValueError, LookupError, TypeError):
+        return None
+
+
+def orden_del_cambio(ordenes, t0):
+    """Cuál de esas órdenes (la más nueva primero) hizo el cambio t0: la hecha en ese momento. None si no está."""
+    if t0 is None:
+        return None
+    for o in ordenes:
+        try:
+            dif = t0 - datetime.fromisoformat(o["fecha"]).timestamp()
+        except (ValueError, KeyError, TypeError):
+            continue
+        if o.get("tipo") in _OK and _CERCA[0] <= dif <= _CERCA[1]:
+            return o
+    return None
+
+
+def deshacer_orden(t0):
+    """Vuelve atrás lo que hizo esa orden, solo si sigue siendo la última. BLOQUEA: usar en hilo."""
+    cmd = _buscar_cmd("voz-volver", "FLOW_LEXA_VOZ_VOLVER")
+    if cmd is None:
+        return False
+    try:
+        return subprocess.run([str(cmd), "--de", repr(float(t0))], stdin=subprocess.DEVNULL, capture_output=True,
+                              timeout=60, check=False).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def repaso_deshacer(cid):
@@ -755,7 +817,7 @@ def mapa_calor(semanas=4, path=None, dia=None):
     grid = [[0] * 24 for _ in range(7)]
     for o in _leer_todas(path=path, dia=dia):
         f = o.get("fecha") or ""
-        if len(f) < 13 or not f[11:13].isdigit():
+        if o["tipo"] in _NO_ES_ORDEN or len(f) < 13 or not f[11:13].isdigit():
             continue
         try:
             d = datetime.date.fromisoformat(f[:10])

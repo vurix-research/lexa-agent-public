@@ -11,6 +11,7 @@ import zipfile
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+from flow_lexa import textos as tx
 from flow_lexa.paths import exigir_escritura_ok, es_test
 from flow_lexa.util import formatear_duracion
 
@@ -147,6 +148,39 @@ def txt_llamada(d, con_transcripcion=True):
         lineas.append(transcripcion_plana(d.get("transcripcion") or []))
         lineas.append("")
     return "\n".join(lineas).rstrip() + "\n"
+
+
+def texto_para_pegar(d):
+    """Para pegar en un chat o un mail: título, resumen y tareas, sin símbolos de markdown.
+    Si todavía no hay resumen, lo que se dijo."""
+    from flow_lexa import grab_estados, resumen
+    from flow_lexa.hablantes import transcripcion_plana
+    limpio = lambda s: re.sub(r"^#{1,6}\s+", "", s.replace("**", ""), flags=re.M).strip()
+    titulo = (d.get("titulo") or tx.GRAB_SIN_TITULO).strip()
+    bruto = (d.get("resumen") or "").strip()
+    if not bruto or grab_estados.es_fallo(d.get("estado") or "", bruto):
+        return f"{titulo}\n\n{transcripcion_plana(d.get('transcripcion') or [])}".strip()
+    cuerpo, pend = resumen.separar_resumen(bruto)
+    cuerpo = resumen.en_bloques(cuerpo, d.get("decisiones"))
+    partes = [titulo, limpio(cuerpo)]
+    tareas = [f"- {t['texto']}" + (f" ({t['responsable']})" if t.get("responsable") else "")
+              for t in d.get("tareas") or []]
+    tareas += [f"- {limpio(p)}" for p in resumen.pendientes_nuevos(pend, d.get("tareas"))]
+    if tareas:
+        partes.append(tx.HOY_TAREAS + "\n" + "\n".join(tareas))
+    return "\n\n".join(p for p in partes if p)
+
+
+def texto_para_ia(d):
+    """La conversación entera para pegar en cualquier IA: qué es, resumen y tareas si hay, y lo que se dijo."""
+    from flow_lexa.hablantes import transcripcion_plana
+    from flow_lexa.util import formatear_fecha
+    segs = d.get("transcripcion") or []
+    dicho = transcripcion_plana(segs)
+    cabeza = texto_para_pegar(dict(d, transcripcion=[]))       # sin resumen queda solo el título
+    return "\n\n".join(p for p in (
+        tx.GRAB_IA_INTRO.format(fecha=formatear_fecha(d.get("fecha"))), cabeza,
+        f"{tx.GRAB_CONVERSACION}:\n{dicho}" if dicho else "") if p)
 
 
 def markdown_dictados(entradas, titulo="Dictados"):

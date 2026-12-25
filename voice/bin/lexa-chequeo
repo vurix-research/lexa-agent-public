@@ -83,6 +83,16 @@ def calendario():
 
 def groq():
     try:
+        import voz_oir
+        if voz_oir.motor() != "groq":
+            linea("💚", "Oído", {"compu": "en tu compu, sin internet"}.get(voz_oir.motor(), voz_oir.motor()))
+            return
+        if not voz_oir.cabe_groq(None, "whisper-large-v3-turbo"):
+            linea("💛", "Groq (oído)", "no lo pruebo: se acabó el presupuesto del mes (queda la voz local)")
+            return
+    except Exception:
+        pass
+    try:
         with open(os.path.expanduser("~/.local/share/hyprwhspr/credentials"), encoding="utf-8") as f:
             clave = json.load(f)["groq"]
         t = time.monotonic()
@@ -100,7 +110,7 @@ def anthropic():
         import voz_key
         clave = voz_key.leer_key()
         if not clave:
-            linea("🔴", "IA", "no hay proveedor de IA configurado (Ajustes → Claves)")
+            linea("🔴", "IA", "falta conectar una IA (Ajustes › Conexiones)")
             return
         t = time.monotonic()
         voz_key.llamar_llm("Respondé solo: ok", "ok", clave, timeout=6, max_tokens=5)

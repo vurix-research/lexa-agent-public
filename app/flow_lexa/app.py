@@ -16,7 +16,7 @@ from flow_lexa.ventana import Ventana
 
 USO = (
     "uso: flow-lexa [--version | --smoke | --ayuda-cli | --background | "
-    "grabar | detener | grabacion | pildora | hoy | recordar ... | nota ... | diario | "
+    "grabar | detener | grabacion | pildora | marcar | preguntar-vivo | hoy | recordar ... | nota ... | diario | "
     "tareas | tarea ... | lista ... | agenda ... | cal ... | doctor | config | actualizar]"
 )
 
@@ -220,6 +220,15 @@ def main(argv=None):
     if argv and argv[0] == "pildora":
         from flow_lexa.pildora import cmd_pildora
         return cmd_pildora(argv[1:])
+    if argv and argv[0] == "marcar":
+        from flow_lexa.marcas import cmd_marcar
+        return cmd_marcar(argv[1:])
+    if argv and argv[0] == "preguntar-vivo":
+        from flow_lexa.vivo import cmd_preguntar_vivo
+        return cmd_preguntar_vivo(argv[1:])
+    if argv and argv[0] == "vivo-worker":
+        from flow_lexa.vivo import cmd_worker
+        return cmd_worker(argv[1:])
     if argv and argv[0] == "aviso-llamada":
         from flow_lexa.aviso_llamada import cmd_aviso_llamada
         return cmd_aviso_llamada(argv[1:])

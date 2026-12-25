@@ -16,6 +16,7 @@ sys.path.insert(0, os.environ.get("VOZ_BIN") or os.path.dirname(os.path.realpath
 import voz_clave
 
 BIN = os.environ.get("VOZ_BIN") or os.path.dirname(os.path.realpath(__file__))
+os.environ.setdefault("VOZ_YT_ACTIVA", "0")   # sin mirar la ventana real (si no, hyprctl aparece entre los comandos)
 CHARLA = os.path.join(BIN, "voz-charla")
 TMP = tempfile.mkdtemp(prefix="voz-test-charla.")
 HIST = os.path.join(TMP, "cache", "charla-historial.json")
@@ -215,6 +216,7 @@ config(PRECIOS)
 # --- 2) Recorte a 6 turnos ---
 print("--- recorte del historial ---")
 limpiar()
+config(PRECIOS + "CHARLA_TURNOS=6\n")
 for i in range(1, 6):
     charla(f"pregunta {i}", t=i * 10, respuesta=f"respuesta {i}")
     if i == 4:
@@ -237,14 +239,15 @@ charla("pregunta 9", t=90, respuesta="respuesta 9")
 prueba("CHARLA_TURNOS=0: sin memoria", ([("user", "pregunta 9")], []), (mandado(), historial()))
 config(PRECIOS + "CHARLA_TURNOS=muchos\nCHARLA_MINUTOS=\n")
 limpiar()
-for i in range(1, 6):
+for i in range(1, 12):
     charla(f"p{i}", t=i, respuesta=f"r{i}")
-prueba("números mal escritos en config: valen los de fábrica (6)", 6, len(historial()))
+prueba("números mal escritos en config: valen los de fábrica (20)", 20, len(historial()))
 config(PRECIOS)
 
 # --- 3) Vencimiento a los 10 minutos ---
 print("--- vencimiento ---")
 limpiar()
+config(PRECIOS + "CHARLA_MINUTOS=10\n")
 charla("me llamo Usuario", t=0, respuesta="Hola, Usuario.")
 charla("¿cómo me llamo?", t=599, respuesta="Usuario.")
 prueba("a los 9:59 la charla sigue", 3, len(mandado()))
@@ -257,6 +260,17 @@ prueba("CHARLA_MINUTOS=1: a los 59 s sigue", 3, len(mandado()))
 charla("sigo", t=1259 + 61, respuesta="Sí.")
 prueba("CHARLA_MINUTOS=1: a los 61 s venció", 1, len(mandado()))
 config(PRECIOS)
+
+# --- 3b) Seguiste hablando: la mitad que ya tuvo respuesta sale (2026-12-21) ---
+limpiar()
+charla("una serie que me gustó bastante coreana", t=0, respuesta="¿Cuál?")
+charla("una serie que me gustó bastante coreana que juego del calamar", t=5, respuesta="Buenísima.")
+prueba("frase completada: la mitad no va a la IA ni queda guardada",
+       ([("user", "una serie que me gustó bastante coreana que juego del calamar")],
+        [("user", "una serie que me gustó bastante coreana que juego del calamar"), ("model", "Buenísima.")]),
+       (mandado(), historial()))
+charla("y otra parecida", t=10, respuesta="Alice in Borderland.")
+prueba("una frase nueva sí lleva lo anterior", 3, len(mandado()))
 
 # --- 4) --reset ---
 print("--- reset ---")
@@ -310,7 +324,7 @@ charla("hola", respuesta="Hola.")
 p = pedido()
 reglas = p["system"]
 prueba("ya no hay regla de trabajo en el prompt", [],
-       [x for x in ("jfs", "cliente", "trabajo", "laburo", "laboral", "no lo charlas") if x in reglas.lower()])
+       [x for x in ("cliente", "trabajo", "laburo", "laboral", "no lo charlas") if x in reglas.lower()])
 for nombre, frase in (("clima", "¿Cómo va a estar el clima mañana?"),
                       ("laburo", "Contame algo de mi laburo de contador")):
     out, cod, _ = charla(frase, respuesta="Dale, charlemos.")
@@ -345,7 +359,7 @@ prueba("los errores no tocan el historial ni hablan", (antes, []), (historial(),
 prueba("las llamadas que fallan también cuentan en el gasto", llamadas_antes + 3, gasto()[0])
 out, cod, err = charla("hola", t=6, VOZ_CHARLA_KEY=os.path.join(TMP, "no-existe.key"))
 prueba("key ausente: mensaje corto, exit 1 y no se llama", ("", 1, True, None, True),
-       (out, cod, err.startswith("voz-charla: No hay proveedor de IA configurado") and "Traceback" not in err, pedido(),
+       (out, cod, err.startswith("voz-charla: Me falta una IA") and "Traceback" not in err, pedido(),
         gasto()[0] == llamadas_antes + 3))
 open(os.path.join(TMP, "vacia.key"), "w").close()
 out, cod, err = charla("hola", t=6, VOZ_CHARLA_KEY=os.path.join(TMP, "vacia.key"))
@@ -485,7 +499,7 @@ GOOGLE = NAV + "https://www.google.com/search?q="
 
 def ejecutado(l):
     """Lo que se ejecutó de verdad (sin carteles, voz ni la consulta de workspaces del plan)."""
-    return [x for x in l if x.split()[0] in ESPIAS and not x.startswith("hyprctl workspaces")]
+    return [x for x in l if x.split()[0] in ESPIAS and not x.startswith(("hyprctl workspaces", "hyprctl clients", "hyprctl activewindow"))]
 
 
 cod, l = modo(["Buscá cómo hacer un té.", "¿y con leche queda bien?", "chau lexa"], respuesta="Queda bien.")

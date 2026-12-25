@@ -152,13 +152,30 @@ prueba("respuesta larga: cortada en una oración (≤ 900)", (True, True), (len(
 for clase in ("org.keepassxc.KeePassXC", "Bitwarden", "Proton Pass"):
     c, out, err = correr("mirar", VOZ_OJOS_FAKE_VENTANA=clase)
     prueba(f"gestor de contraseñas ({clase}): no captura", (1, None), (c, pedido()))
-for vis in ("google-chrome", "librewolf,google-chrome", "chromium"):
+for vis in ("google-chrome", "kitty,google-chrome", "chromium"):
     c, out, err = correr("mirar", VOZ_OJOS_FAKE_VISIBLES=vis)
     prueba(f"Chrome a la vista ({vis}): no captura y avisa", (1, None, True), (c, pedido(), "perfil de trabajo" in err))
-c, out, err = correr("mirar", VOZ_OJOS_FAKE_VISIBLES="librewolf,kitty")
+c, out, err = correr("mirar", VOZ_OJOS_FAKE_VISIBLES="kitty,Alacritty")
 prueba("sin Chrome a la vista: captura", 0, c)
-c, out, err = correr("mirar", VOZ_OJOS_FAKE_VENTANA="librewolf")
+c, out, err = correr("mirar", VOZ_OJOS_FAKE_VENTANA="Alacritty")
 prueba("ventana común: captura", 0, c)
+# LibreWolf es el navegador de lo personal: nunca se mira, ni al frente ni a la vista (2026-12-21)
+for kw in ({"VOZ_OJOS_FAKE_VENTANA": "librewolf"}, {"VOZ_OJOS_FAKE_VISIBLES": "kitty,librewolf"},
+           {"VOZ_OJOS_FAKE_VISIBLES": "librewolf,google-chrome"}):
+    c, out, err = correr("mirar", **kw)
+    prueba(f"LibreWolf ({kw}): no captura y avisa", (1, None, True), (c, pedido(), "LibreWolf" in err))
+c, out, err = correr("clic", "x", VOZ_OJOS_FAKE_VISIBLES="librewolf")
+prueba("LibreWolf a la vista: no hace clic", (1, None), (c, pedido()))
+# Con permiso en config.txt se puede mirar LibreWolf, pero el gestor de contraseñas bloquea igual (2026-12-24)
+PERMISO = os.path.join(TMP, "config-permiso.txt")
+with open(PERMISO, "w", encoding="utf-8") as f:
+    f.write("VOZ_OJOS_LIBREWOLF=1\n")
+for kw in ({"VOZ_OJOS_FAKE_VENTANA": "librewolf"}, {"VOZ_OJOS_FAKE_VISIBLES": "kitty,librewolf"}):
+    c, out, err = correr("mirar", VOZ_CONFIG=PERMISO, **kw)
+    prueba(f"LibreWolf con permiso ({kw}): captura", 0, c)
+for kw in ({"VOZ_OJOS_FAKE_VENTANA": "Proton Pass"}, {"VOZ_OJOS_FAKE_VISIBLES": "librewolf,proton pass"}):
+    c, out, err = correr("mirar", VOZ_CONFIG=PERMISO, **kw)
+    prueba(f"Proton Pass con permiso ({kw}): no captura", (1, None), (c, pedido()))
 c, out, err = correr("mirar", VOZ_OJOS_FAKE="0", HYPRLAND_INSTANCE_SIGNATURE="")
 prueba("sin Hyprland: no captura y avisa claro", (1, None, True), (c, pedido(), "solo anda en Hyprland" in err))
 
@@ -234,7 +251,7 @@ prueba("clic común: mueve y toca, sin cartel", (0, [MOVER, CLIC]), (c, acciones
 prueba("clic: dice lo que tocó", True, "[hablaría] Listo, toqué Descargar." in err)
 prueba("clic: sin cartel de 'Mirando' (taparía el botón)", False, "Mirando la pantalla" in err)
 ped = pedido() or {}
-prueba("clic: usa las reglas del clic y lo pedido", (True, "Quiere tocar: descargar"), ("box_2d" in ped.get("reglas", ""), ped.get("pregunta")))
+prueba("clic: usa las reglas del clic y lo pedido", (True, "Quiere tocar: descargar"), ("caja" in ped.get("reglas", ""), ped.get("pregunta")))
 correr("clic", "el+boton+azul", VOZ_OJOS_FAKE_RESPUESTA=respuesta_clic())
 prueba("clic: lo pedido llega sin quote_plus", "Quiere tocar: el boton azul", (pedido() or {}).get("pregunta"))
 
@@ -287,6 +304,62 @@ c, out, err = correr("clic", "x", VOZ_OJOS_FAKE_VENTANA="KeePassXC")
 prueba("clic con gestor de contraseñas: no toca", (1, []), (c, acciones(err)))
 c, out, err = correr("clic", "x", VOZ_OJOS_FAKE_ERROR="red")
 prueba("clic sin red: no toca", (1, []), (c, acciones(err)))
+
+print("--- clic comprobado ---")
+
+
+def clic_con(etapas, riesgo=None, **env):
+    d = {"etiqueta": "Enviar", "riesgo": "enviar"} if riesgo else {}
+    return correr("clic", "enviar" if riesgo else "descargar", VOZ_OJOS_FAKE_RESPUESTA=respuesta_clic(**d),
+                  VOZ_OJOS_FAKE_PANTALLAS=json.dumps(etapas), VOZ_OJOS_FAKE_CONFIRMA="si",
+                  VOZ_TARJETA_RESPUESTA="si", **env)
+
+
+c, out, err = clic_con({"antes": "B"})
+prueba("el botón cambió mientras pensaba: ni mueve ni toca", (1, [], True), (c, acciones(err), "La pantalla cambió" in out))
+for etapa in ("base", "antes"):
+    c, out, err = clic_con({etapa: None})
+    prueba(f"sin poder comparar ({etapa}): no toca", (1, []), (c, acciones(err)))
+c, out, err = clic_con({"confirmado": "B"}, riesgo=True)
+prueba("cambió mientras confirmabas: no toca", (1, False, True), (c, CLIC in acciones(err), "La pantalla cambió" in out))
+c, out, err = clic_con({"confirmado": None}, riesgo=True)
+prueba("confirmado pero sin poder comparar: no toca", (1, False), (c, CLIC in acciones(err)))
+c, out, err = clic_con({"apoyado": "C"}, riesgo=True)
+prueba("el botón se pinta al pasar el mouse: toca igual", (0, True), (c, CLIC in acciones(err)))
+c, out, err = clic_con({}, VOZ_OJOS_FAKE_MOUSE="100,100")
+prueba("moviste el mouse: no toca", (1, False, True), (c, CLIC in acciones(err), "Moviste el mouse" in out))
+c, out, err = clic_con({}, VOZ_OJOS_FAKE_MOUSE="2308,543")
+prueba("mouse corrido 5 píxeles: toca", (0, True), (c, CLIC in acciones(err)))
+c, out, err = clic_con({"despues": "A"})
+prueba("nada cambió: lo dice y no repite el clic", (0, 1, True, False),
+       (c, acciones(err).count(CLIC), "no veo que haya cambiado nada" in out, "Listo, toqué" in err))
+c, out, err = clic_con({"despues": None})
+prueba("sin poder comprobar después: solo dice que tocó", (0, "Toqué «Descargar».\n"), (c, out))
+
+from importlib.machinery import SourceFileLoader
+import importlib.util
+_cargador = SourceFileLoader("voz_ojos_prueba", OJOS)
+sys.dont_write_bytecode = True
+ojos = importlib.util.module_from_spec(importlib.util.spec_from_loader("voz_ojos_prueba", _cargador))
+_cargador.exec_module(ojos)
+
+
+def foto(puntos=(), ancho=100, alto=60):
+    pix = bytearray(b"\xc8" * (ancho * alto * 3))
+    for x, y in puntos:
+        pix[(y * ancho + x) * 3:(y * ancho + x) * 3 + 3] = b"\x00\x00\x00"
+    return ojos.leer_ppm(b"P6\n%d %d\n255\n" % (ancho, alto) + bytes(pix))
+
+
+CAJA = [200, 200, 800, 800]  # 0-1000
+bloque = [(x, y) for x in range(30, 60) for y in range(20, 40)]
+prueba("ppm cortado: None", None, ojos.leer_ppm(b"P6\n10 10\n255\nabc"))
+prueba("igual: no cambió", False, ojos.boton_cambio(foto(), foto(), CAJA))
+prueba("otro botón en ese lugar: cambió", True, ojos.boton_cambio(foto(), foto(bloque), CAJA))
+prueba("cambio fuera del botón: no cuenta", False, ojos.boton_cambio(foto(), foto([(x, 2) for x in range(90)]), CAJA))
+prueba("cursor de texto titilando: no cuenta", False,
+       ojos.cambio(foto(), foto([(50, y) for y in range(10, 40)]), (0, 0, 100, 60), ojos.CAMBIO_VENTANA))
+prueba("otro tamaño de pantalla: cambió", True, ojos.cambio(foto(), foto(ancho=50), (0, 0, 50, 60), 0))
 
 print("--- voz-tarjeta ---")
 c, out, err = correr("mirar", "que+ves", VOZ_OJOS_FAKE_RESPUESTA="Veo LibreWolf.")

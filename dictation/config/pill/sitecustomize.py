@@ -14,10 +14,10 @@ ESCALA = 1.5
 RAPIDEZ = 1.8    # las barras suben y bajan 1,8 veces más rápido
 MODULO = "mic_osd.visualizations.pill"
 PALABRAS_MAX_EDAD = 10.0
-# Vidrio claro (Main.dc.html).
-INK = (29 / 255, 29 / 255, 31 / 255)       # #1d1d1f
-SUB = (74 / 255, 74 / 255, 79 / 255)       # #4a4a4f
-FONDO = (0.98, 0.98, 0.99, 0.85)
+# Vidrio negro, igual que la píldora de grabar de la app: se lee sobre cualquier fondo.
+INK = (245 / 255, 245 / 255, 247 / 255)    # #f5f5f7
+SUB = (180 / 255, 180 / 255, 186 / 255)    # #b4b4ba
+FONDO = (17 / 255, 17 / 255, 19 / 255, 0.88)
 
 try:
     import cairo
@@ -176,26 +176,26 @@ def _fondo_vidrio(viz, cr, width, height):
     alpha = viz._success_fade()
     radio = h / 2.0
     viz._rounded_rect(cr, x, y + 1.5, w, h, radio)
-    cr.set_source_rgba(16 / 255, 18 / 255, 27 / 255, 0.10 * alpha)
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.28 * alpha)
     cr.fill()
     viz._rounded_rect(cr, x, y, w, h, radio)
     cr.set_source_rgba(FONDO[0], FONDO[1], FONDO[2], FONDO[3] * alpha)
     cr.fill()
-    # Brillo blanco arriba (inset de Main.dc.html).
+    # Filo de luz arriba.
     cr.save()
     viz._rounded_rect(cr, x, y, w, h, radio)
     cr.clip()
     cr.move_to(x + 2, y + 1)
     cr.line_to(x + w - 2, y + 1)
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.90 * alpha)
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.16 * alpha)
     cr.set_line_width(1.0)
     cr.stroke()
     cr.restore()
     viz._rounded_rect(cr, x, y, w, h, radio)
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.80 * alpha)
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.12 * alpha)
     cr.set_line_width(1.0)
     cr.stroke_preserve()
-    cr.set_source_rgba(16 / 255, 18 / 255, 27 / 255, 0.08 * alpha)
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.20 * alpha)
     cr.set_line_width(0.5)
     cr.stroke()
 
@@ -227,7 +227,7 @@ def _dibujar_escuchando(viz, cr, width, height):
         cr.fill()
     bars_w = n * bw + max(0, n - 1) * gap
     div_x = start_x + bars_w + 14
-    cr.set_source_rgba(16 / 255, 18 / 255, 27 / 255, 0.16 * alpha)
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.18 * alpha)
     cr.set_line_width(0.5)
     cr.move_to(div_x, cy - 9)
     cr.line_to(div_x, cy + 9)
@@ -241,7 +241,7 @@ def _dibujar_aro(cr, cx, cy, diam, phase, alpha):
     cr.set_line_width(2.5)
     cr.set_line_cap(cairo.LINE_CAP_ROUND if cairo is not None else 1)
     cr.arc(cx, cy, r, 0, 2 * math.pi)
-    cr.set_source_rgba(16 / 255, 18 / 255, 27 / 255, 0.12 * alpha)
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.16 * alpha)
     cr.stroke()
     cr.arc(cx, cy, r, phase - math.pi / 2, phase)
     cr.set_source_rgba(INK[0], INK[1], INK[2], alpha)
@@ -259,7 +259,7 @@ def _dibujar_escribiendo(viz, cr, width, height):
 
 
 def _dibujar_check(cr, cx, cy, size, alpha):
-    """Círculo #1d1d1f y ✓ blanco con líneas (no emoji), como el SVG de Main.dc.html."""
+    """Círculo claro y ✓ negro con líneas (no emoji), como el SVG de Main.dc.html."""
     cr.arc(cx, cy, size / 2.0, 0, 2 * math.pi)
     cr.set_source_rgba(INK[0], INK[1], INK[2], alpha)
     cr.fill()
@@ -268,7 +268,7 @@ def _dibujar_check(cr, cx, cy, size, alpha):
     if cairo is not None:
         cr.set_line_cap(cairo.LINE_CAP_ROUND)
         cr.set_line_join(cairo.LINE_JOIN_ROUND)
-    cr.set_source_rgba(1.0, 1.0, 1.0, alpha)
+    cr.set_source_rgba(FONDO[0], FONDO[1], FONDO[2], alpha)
     cr.move_to(cx + (5 - 12) * scale, cy + (12.5 - 12) * scale)
     cr.line_to(cx + (9.5 - 12) * scale, cy + (17 - 12) * scale)
     cr.line_to(cx + (19 - 12) * scale, cy + (7.5 - 12) * scale)
@@ -345,7 +345,7 @@ def _ajustar(mod):
             elif est == "success":
                 _dibujar_pegado(self, cr, width, height)
             else:
-                # ERROR / PAUSED: lo de hoy, barras oscuras sobre vidrio claro.
+                # ERROR / PAUSED: lo de hoy, barras claras sobre vidrio negro.
                 orig_draw(self, _Negro(cr, getattr(self, "num_bars", 13)), width, height)
         except Exception as e:
             print(f"[Lexa] píldora draw: {e}", file=sys.stderr)
@@ -367,7 +367,7 @@ class _Reloj:
 
 
 class _Negro:
-    """Barras #1d1d1f: opacidad 1.0 al centro y ~0.35 en los extremos."""
+    """Barras claras: opacidad 1.0 al centro y ~0.35 en los extremos."""
 
     def __init__(self, cr, n_barras=13):
         self._cr = cr
@@ -390,7 +390,15 @@ class _Negro:
 
 class _Gancho(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path, target=None):
-        if fullname != MODULO:
+        if fullname == MODULO:
+            ajustar = _ajustar
+        elif fullname.endswith("backends.rest_api_backend"):
+            try:
+                from respaldo_dictado import ajustar
+            except Exception as e:
+                print(f"[Lexa] sin respaldo del dictado: {e}", file=sys.stderr)
+                return None
+        else:
             return None
         sys.meta_path.remove(self)
         try:
@@ -404,9 +412,9 @@ class _Gancho(importlib.abc.MetaPathFinder):
         def exec_module(mod):
             original(mod)
             try:
-                _ajustar(mod)
-            except Exception as e:  # si hyprwhspr cambia, queda la píldora original
-                print(f"[Lexa] píldora sin ajustar: {e}", file=sys.stderr)
+                ajustar(mod)
+            except Exception as e:  # si hyprwhspr cambia, queda el original
+                print(f"[Lexa] {fullname} sin ajustar: {e}", file=sys.stderr)
 
         spec.loader.exec_module = exec_module
         return spec

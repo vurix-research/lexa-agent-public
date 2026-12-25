@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""voz-ventana mover de punta a punta con un hyprctl falso (no toca tus ventanas). Auditoría 2026-12-20:
+te lleva con la ventana, "quieto" te deja donde estás, nunca mueve a Lexa, y los casos raros no revientan."""
+import base64, json, os, shutil, subprocess, sys, tempfile
+BIN = os.path.dirname(os.path.realpath(__file__))
+S = tempfile.mkdtemp(prefix="voz-test-mover-")
+os.makedirs(S + "/fakebin")
+FAKE = r'''
+import json, os, re, sys
+P = os.environ["FAKE_HYPR"]
+st = json.load(open(P))
+a = [x for x in sys.argv[1:] if x != "-j"]
+def save(): json.dump(st, open(P, "w"))
+def win(addr): return next((c for c in st["clients"] if c["address"] == addr), None)
+if a[:1] == ["clients"]:
+    print(json.dumps(st["clients"]))
+elif a[:1] == ["activewindow"]:
+    print(json.dumps(win(st["active"]) or {}))
+elif a[:1] == ["activeworkspace"]:
+    print(json.dumps({"id": st["ws"], "name": str(st["ws"])}))
+elif a[:1] == ["workspaces"]:
+    ids = sorted({c["workspace"]["id"] for c in st["clients"]} | {st["ws"]})
+    print(json.dumps([{"id": i, "windows": sum(c["workspace"]["id"] == i for c in st["clients"])} for i in ids]))
+elif a[:1] == ["monitors"]:
+    print(json.dumps([{"focused": True, "width": 1920, "activeWorkspace": {"id": st["ws"]}}]))
+elif a[:1] == ["dispatch"]:
+    d = a[1]; st.setdefault("log", []).append(d)
+    m = re.search(r'address:(0x[0-9a-f]+)', d)
+    c = m and win(m.group(1))
+    if "window.move" in d and c:
+        n = int(re.search(r"workspace = (\d+)", d).group(1)); c["workspace"] = {"id": n, "name": str(n)}
+        if "follow = true" in d: st["ws"] = n; st["active"] = c["address"]
+    elif "focus(" in d and c:
+        st["active"] = c["address"]; st["ws"] = c["workspace"]["id"]
+    elif "focus(" in d:
+        n = re.search(r"workspace = (\d+)", d)
+        if n: st["ws"] = int(n.group(1))
+    save()
+else:
+    print("{}")
+'''
+with open(S + "/fakebin/hyprctl", "w") as f:
+    f.write("#!/usr/bin/env python3\n" + FAKE)
+os.chmod(S + "/fakebin/hyprctl", 0o755)
+def c(addr, cls, title, ws, pid=100): return {"address": addr, "class": cls, "title": title, "workspace": {"id": ws, "name": str(ws)}, "pid": pid, "mapped": True, "focusHistoryID": 0}
+BASE = {"clients": [c("0x1", "Alacritty", "~", 1, 11), c("0x2", "google-chrome", "YouTube - Google Chrome", 1, 12),
+                    c("0x3", "discord", "Discord", 3, 13), c("0x4", "ar.lexa.app", "Lexa", 1, 14)], "active": "0x1", "ws": 1}
+ok = mal = 0
+def corre(args, estado=None, env=None):
+    st = json.loads(json.dumps(estado or BASE)); p = os.path.join(S, "estado.json"); json.dump(st, open(p, "w"))
+    e = dict(os.environ, FAKE_HYPR=p, PATH=S + "/fakebin:" + os.environ["PATH"], VOZ_VENTANA_PRUEBA="1", **(env or {}))
+    r = subprocess.run([BIN + "/voz-ventana", *args], capture_output=True, text=True, env=e, timeout=20)
+    return r.returncode, r.stdout.strip() + r.stderr.strip()[-200:], json.load(open(p))
+def caso(nombre, cond, info=""):
+    global ok, mal
+    if cond: ok += 1
+    else: mal += 1; print("❌", nombre, info)
+
+b = lambda s: "b64:" + base64.urlsafe_b64encode(s.encode()).decode()
+rc, out, st = corre(["mover", b("Chrome"), "2"]); w = {x["address"]: x for x in st["clients"]}
+caso("chrome al 2: se mueve", w["0x2"]["workspace"]["id"] == 2, out); caso("chrome al 2: te lleva", st["ws"] == 2 and st["active"] == "0x2", st)
+rc, out, st = corre(["mover", b("Chrome"), "2"], env={"LEXA_MOVER_QUEDARSE": "1"})
+caso("quedarse: no te lleva", st["ws"] == 1, st)
+rc, out, st = corre(["mover", "-", "4"]); caso("esta ventana al 4 + te lleva", st["ws"] == 4 and [x for x in st["clients"] if x["address"] == "0x1"][0]["workspace"]["id"] == 4, st)
+B2 = json.loads(json.dumps(BASE)); B2["active"] = "0x4"
+rc, out, st = corre(["mover", "-", "5"], B2); caso("desde Lexa: mueve la de antes, no Lexa", [x for x in st["clients"] if x["address"] == "0x4"][0]["workspace"]["id"] == 1, st["clients"])
+rc, out, st = corre(["mover", b("Discord"), "3"]); caso("ya está en el 3: te lleva igual", st["ws"] == 3 and rc == 0, (rc, st))
+rc, out, st = corre(["mover", b("Spotify"), "2"]); caso("no existe: no mueve ni te lleva", rc == 1 and st["ws"] == 1 and "No veo" in out, (rc, out))
+rc, out, st = corre(["mover", b("Chrome"), "11"]); caso("ws 11 rechazado", rc == 2 and st["ws"] == 1, (rc, out))
+rc, out, st = corre(["mover", b("Chrome"), "0"]); caso("ws 0 rechazado", rc == 2, (rc, out))
+rc, out, st = corre(["mover", b("Chrome")]); caso("falta número: uso", rc == 2, (rc, out))
+E = {"clients": [], "active": "", "ws": 1}
+rc, out, st = corre(["mover", b("Chrome"), "2"], E); caso("sin ventanas", rc == 1, (rc, out))
+rc, out, st = corre(["mover", "b64:@@@", "2"]); caso("b64 roto no revienta", rc in (1, 2) and "Traceback" not in out, (rc, out))
+rc, out, st = corre(["mover", b("Chrome"), "2", "quieto"]); w = {x["address"]: x for x in st["clients"]}
+caso("quieto: se mueve y vos te quedás", w["0x2"]["workspace"]["id"] == 2 and st["ws"] == 1, st)
+rc, out, st = corre(["mover", b("Chrome"), "2", "otra"]); caso("cuarto argumento raro: uso", rc == 2, (rc, out))
+shutil.rmtree(S, ignore_errors=True)
+print(f"mover {ok}/{ok+mal}" + (" OK" if not mal else ""))
+sys.exit(1 if mal else 0)

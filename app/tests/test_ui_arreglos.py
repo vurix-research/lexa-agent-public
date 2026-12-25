@@ -83,7 +83,7 @@ def test_grabaciones_sin_selector_tipo_y_auto_clasifica():
     assert "Plantilla por defecto" not in src
     assert "tx.GRABAR_SUB" in src or tx.GRABAR_SUB in src
     assert "tx.NOTAS_RERESUMIR" in src
-    assert "enlace-nota" in src
+    assert "tx.GRAB_MIS_NOTAS_AYUDA" in src     # «Mis notas» es una pestaña, siempre a mano
     assert "panel-sin-voz" in src or "NOTAS_PROCESAR_NUEVO" in src
     assert "pill-duracion" not in src or src.count("pill-duracion") == 0
     assert "boton-vidrio" in css.CSS
@@ -102,11 +102,10 @@ def test_grabaciones_sin_selector_tipo_y_auto_clasifica():
 def test_boton_grabar_al_contenido_y_centrado():
     from flow_lexa import css
     src = (ROOT / "flow_lexa" / "ventana.py").read_text(encoding="utf-8")
-    assert "boton-grabar" in src
+    assert "def _boton_grabar" in src and "boton-grabar" not in src  # 4 variantes: Grabar es un boton-principal
     assert "fila.set_halign(Gtk.Align.CENTER)" in src
     assert f"min-width: {css.px(148)}px" not in css.CSS
-    assert "button.boton-grabar" in css.CSS
-    assert "min-width: 0" in css.CSS
+    assert "button.boton-grabar" not in css.CSS
 
 
 def test_grafico_llena_alto_proporcional_y_hoy():
@@ -145,19 +144,34 @@ def test_pildora_posicion_guardar_leer():
         assert pildora.parsear_posicion("a", "b") is None
 
 
-def test_pildora_esconder_expandir():
+def test_pildora_aviso_solo_al_empezar_y_a_las_horas():
+    from flow_lexa import pildora, textos as tx
+    assert pildora.aviso_visible(0) == tx.PILDORA_AVISO
+    assert pildora.aviso_visible(pildora.AVISO_INICIO_SEG) == ""
+    assert "2 h" in pildora.aviso_visible(7201, 7200)
+    assert pildora.aviso_visible(7200 + pildora.AVISO_LARGO_SEG, 7200) == ""
+
+
+def test_pildora_no_se_mueve_al_abrir_el_panel():
+    from flow_lexa.pildora import acomodar
+    abajo, arriba = (900, 980, 160, 60), (900, 20, 160, 60)
+    assert acomodar(abajo, 160, 60, 1920, 1080) == (900, 980)
+    assert acomodar(abajo, 360, 260, 1920, 1080) == (800, 780)    # crece hacia arriba
+    assert acomodar(arriba, 360, 260, 1920, 1080) == (800, 20)    # crece hacia abajo
+    assert acomodar((1760, 20, 160, 60), 360, 60, 1920, 1080) == (1560, 20)   # no se sale
+
+
+def test_pildora_chica_se_abre_y_cierra():
     from flow_lexa.pildora import EstadoPildora, AVISO, CSS
     e = EstadoPildora()
-    assert e.escondida is False
-    assert e.esconder() is True
-    assert e.escondida is True
-    assert e.expandir() is False
-    assert e.escondida is False
+    assert e.abierta is False      # nace chica
+    assert e.alternar() is True
+    assert e.alternar() is False
     assert "Avisá a la otra persona" in AVISO
     assert "boton-esconder" in CSS
-    assert "pildora.mini" in CSS
+    assert "box.grab-chica" in CSS and "box.panel-grab" in CSS
     src = (ROOT / "flow_lexa" / "pildora.py").read_text(encoding="utf-8")
     assert "Edge.TOP" in src and "Edge.LEFT" in src
     assert "GestureDrag" in src
-    assert "al_esconder" in src or "esconder()" in src
+    assert "al_alternar" in src
     assert "lab_a" in src and "AVISO" in src

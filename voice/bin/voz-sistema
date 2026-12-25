@@ -2,15 +2,30 @@
 """Órdenes básicas del sistema, 0 tokens. Usan lo que haya instalado y si falta, lo dicen.
 
   voz-sistema captura [region]      guarda una captura en ~/Pictures/Screenshots y la copia al portapapeles (grim)
-  voz-sistema brillo subir|bajar    brillo de la pantalla +/-10% (brightnessctl)
+  voz-sistema captura ventana       solo la ventana en la que estás
+  voz-sistema brillo subir|bajar|N  brillo de la pantalla +/-10%, o N% (brightnessctl)
+  voz-sistema bateria               cuánto queda
+  voz-sistema wifi|bluetooth on|off
+  voz-sistema hora ZONA LUGAR       la hora en otra ciudad
+  voz-sistema cancion               qué está sonando
+  voz-sistema minimizar|restaurar   esconde la ventana en la que estás / trae la última escondida (Hyprland)
+  voz-sistema lado-a-lado           acomoda las dos ventanas de este workspace
+  voz-sistema grabar [parar]        graba la pantalla en ~/Videos/Grabaciones, sin sonido (wf-recorder, hasta 30 min)
+  voz-sistema temporizador-fin      avisa que terminó (lo llama voz-luego)
 
 Pruebas: VOZ_SISTEMA_PRUEBA=1 no ejecuta ni habla, imprime el comando que habría corrido.
 """
 import datetime
+import glob
+import json
 import os
+import re
 import shutil
+import signal
 import subprocess
 import sys
+import time
+from urllib.parse import unquote_plus
 
 PRUEBA = os.environ.get("VOZ_SISTEMA_PRUEBA") == "1"
 BIN = os.path.dirname(os.path.realpath(__file__))
@@ -28,6 +43,21 @@ def decir(msg):
         pass
 
 
+def cartel(msg):
+    """Aviso escrito y callado. Regla del usuario (2026-12-22): Lexa habla solo si le preguntás algo; las órdenes, sin voz."""
+    print(msg)
+    if PRUEBA:
+        return
+    import base64
+    b = lambda t: "b64:" + base64.urlsafe_b64encode(t.encode()).decode().rstrip("=")
+    tarjeta = shutil.which("voz-tarjeta") or os.path.join(BIN, "voz-tarjeta")
+    try:
+        subprocess.Popen([tarjeta, "aviso", b("Lexa"), b(msg), "--segundos", "4", "--id", "lexa"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass
+
+
 def correr(cmd):
     if PRUEBA:
         print("corro:", " ".join(cmd))
@@ -36,19 +66,222 @@ def correr(cmd):
                           stderr=subprocess.DEVNULL).returncode
 
 
+def salida(cmd):
+    """Lo que imprime un comando, o "" si falla."""
+    try:
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=8)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def hypr(que):
+    try:
+        return json.loads(salida(["hyprctl", que, "-j"]) or "{}")
+    except ValueError:
+        return {}
+
+
+def run(nombre):
+    base = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache/voz/run"), "voz")
+    os.makedirs(base, mode=0o700, exist_ok=True)
+    return os.path.join(base, nombre)
+
+
+def bateria():
+    for d in sorted(glob.glob(os.path.join(os.environ.get("VOZ_SISTEMA_SYS") or "/sys/class/power_supply", "BAT*"))):
+        try:
+            with open(os.path.join(d, "capacity")) as f, open(os.path.join(d, "status")) as g:
+                n, estado = int(f.read()), g.read().strip()
+        except (OSError, ValueError):
+            continue
+        como = {"Charging": " y está cargando", "Full": ", está llena"}.get(estado, "")
+        decir(f"Queda {n} por ciento{como}.")
+        return 0
+    decir("Esta compu no tiene batería.")
+    return 1
+
+
+def radio(cual, on):
+    nombre = {"wifi": "wifi", "bluetooth": "bluetooth"}[cual]
+    cmd = ["nmcli", "radio", "wifi", "on" if on else "off"] if cual == "wifi" else ["bluetoothctl", "power", "on" if on else "off"]
+    if not shutil.which(cmd[0]):
+        cartel(f"No tengo {cmd[0]} instalado.")
+        return 1
+    if correr(cmd) != 0:
+        cartel(f"No pude {'prender' if on else 'apagar'} el {nombre}.")
+        return 1
+    if not PRUEBA:      # se comprueba: a veces el comando sale bien y queda bloqueado
+        for _ in range(15):
+            hay = salida(["nmcli", "-t", "radio", "wifi"]) == "enabled" if cual == "wifi" else "Powered: yes" in salida(["bluetoothctl", "show"])
+            if hay is on:
+                break
+            time.sleep(0.2)
+        else:
+            cartel(f"El {nombre} no cambió: fijate si está bloqueado.")
+            return 1
+    cartel(f"{'Prendí' if on else 'Apagué'} el {nombre}.")
+    return 0
+
+
+def hora(zona, lugar):
+    from zoneinfo import ZoneInfo
+    try:
+        aca, alla = datetime.datetime.now().astimezone(), datetime.datetime.now(ZoneInfo(zona))
+    except (KeyError, ValueError, OSError):
+        decir("No conozco ese lugar.")
+        return 1
+    dia = {1: " de mañana", -1: " de ayer"}.get((alla.date() - aca.date()).days, "")
+    decir(f"En {unquote_plus(lugar).title()} {'es la' if alla.hour == 1 else 'son las'} {alla:%H:%M}{dia}.")
+    return 0
+
+
+def cancion():
+    nombres = salida(["playerctl", "-l"]).split()
+    estados = [(n, salida(["playerctl", "-p", n, "status"])) for n in nombres]
+    for n, e in sorted(estados, key=lambda x: x[1] != "Playing"):
+        titulo, artista = (salida(["playerctl", "-p", n, "metadata", k]) for k in ("title", "artist"))
+        if titulo and e in ("Playing", "Paused"):
+            decir(f"{'Suena' if e == 'Playing' else 'Quedó en pausa'} «{titulo}»" + (f", de {artista}." if artista else "."))
+            return 0
+    decir("No hay nada sonando.")
+    return 0
+
+
+def _mover(address, destino):
+    return bool(re.fullmatch(r"0x[0-9a-f]+", address)) and correr(
+        ["hyprctl", "dispatch", f'hl.dsp.window.move({{ window = "address:{address}", workspace = {destino}, follow = false }})']) == 0
+
+
+def minimizar():
+    v = hypr("activewindow")
+    if not v.get("address"):
+        cartel("No veo ninguna ventana.")
+        return 1
+    if not _mover(v["address"], '"special:minimizadas"'):
+        cartel("No pude esconderla.")
+        return 1
+    with open(run("minimizadas"), "a", encoding="utf-8") as f:
+        f.write(v["address"] + "\n")
+    return 0
+
+
+def lado_a_lado():
+    """Las dos ventanas que más usaste de este workspace, una al lado de la otra."""
+    aca = hypr("activeworkspace").get("id")
+    def dos():
+        v = [c for c in hypr("clients") or [] if (c.get("workspace") or {}).get("id") == aca and c.get("mapped", True)]
+        return sorted(v, key=lambda c: c.get("focusHistoryID", 99))[:2]
+    v = dos()
+    if len(v) < 2:
+        cartel("Acá hay una sola ventana.")
+        return 1
+    for c in v:
+        if c.get("floating"):
+            correr(["hyprctl", "dispatch", f'hl.dsp.window.float({{ window = "address:{c["address"]}", action = "unset" }})'])
+        if c.get("fullscreen"):
+            correr(["hyprctl", "dispatch", f'hl.dsp.window.fullscreen({{ window = "address:{c["address"]}", action = "unset" }})'])
+    time.sleep(0.4)
+    v = dos()
+    if v[0]["at"][0] == v[1]["at"][0]:      # una arriba de la otra
+        correr(["hyprctl", "dispatch", 'hl.dsp.layout("togglesplit")'])
+    return 0
+
+
+def restaurar():
+    try:
+        with open(run("minimizadas"), encoding="utf-8") as f:
+            lista = f.read().split()
+    except OSError:
+        lista = []
+    escondidas = {c.get("address") for c in hypr("clients") or [] if (c.get("workspace") or {}).get("name") == "special:minimizadas"}
+    pila = [a for a in lista if a in escondidas] or sorted(a for a in escondidas if a)
+    if not pila:
+        cartel("No hay ninguna ventana escondida.")
+        return 1
+    aca = hypr("activeworkspace").get("id")
+    if not isinstance(aca, int) or not _mover(pila[-1], aca):
+        cartel("No pude traerla.")
+        return 1
+    correr(["hyprctl", "dispatch", f'hl.dsp.focus({{ window = "address:{pila[-1]}" }})'])
+    with open(run("minimizadas"), "w", encoding="utf-8") as f:
+        f.write("".join(a + "\n" for a in pila[:-1]))
+    return 0
+
+
+def grabando():
+    """PID de la grabación que empezó Lexa, o None."""
+    try:
+        with open(run("pantalla.pid")) as f:
+            pid = int(f.read())
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return pid if b"wf-recorder" in f.read() else None
+    except (OSError, ValueError):
+        return None
+
+
+def grabar(parar):
+    pid = grabando()
+    if parar:
+        if not pid:
+            cartel("No estoy grabando la pantalla.")
+            return 1
+        os.kill(pid, signal.SIGINT)     # wf-recorder cierra bien el video con SIGINT
+        cartel("Listo, guardé el video en Grabaciones.")
+        return 0
+    if pid:
+        cartel("Ya estoy grabando la pantalla.")
+        return 1
+    if not shutil.which("wf-recorder"):
+        cartel("No tengo wf-recorder instalado.")
+        return 1
+    carpeta = os.path.join(salida(["xdg-user-dir", "VIDEOS"]) or os.path.expanduser("~/Videos"), "Grabaciones")
+    archivo = os.path.join(carpeta, datetime.datetime.now().strftime("pantalla-%Y%m%d-%H%M%S.mp4"))
+    monitor = next((m["name"] for m in hypr("monitors") or [] if m.get("focused")), None)
+    cmd = ["timeout", "-s", "INT", "1800", "wf-recorder", *(["-o", monitor] if monitor else []), "-f", archivo]
+    if PRUEBA:
+        print("corro:", " ".join(cmd))
+        return 0
+    os.makedirs(carpeta, exist_ok=True)
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    time.sleep(0.7)
+    if p.poll() is not None:
+        cartel("No pude grabar la pantalla.")
+        return 1
+    with open(run("pantalla.pid"), "w") as f:
+        f.write(str(p.pid))
+    cartel("Grabando la pantalla, sin sonido. Decí «pará de grabar» para terminar.")
+    return 0
+
+
+def temporizador_fin():
+    sonido = next((s for s in ("/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga", "/usr/share/sounds/freedesktop/stereo/complete.oga")
+                   if os.path.exists(s)), None)
+    if sonido and shutil.which("pw-play"):
+        correr(["pw-play", sonido])
+    decir("Terminó el temporizador.")
+    return 0
+
+
 def captura(region):
     if not shutil.which("grim"):
-        decir("No tengo grim instalado para sacar capturas.")
+        cartel("No tengo grim instalado para sacar capturas.")
         return 1
     carpeta = os.path.expanduser("~/Pictures/Screenshots")
     archivo = os.path.join(carpeta, datetime.datetime.now().strftime("captura-%Y%m%d-%H%M%S.png"))
     geom = []
     if region:
-        if not shutil.which("slurp"):
-            decir("No tengo slurp para elegir una zona.")
+        if region != "ventana" and not shutil.which("slurp"):
+            cartel("No tengo slurp para elegir una zona.")
             return 1
         if PRUEBA:
-            geom = ["-g", "<zona>"]
+            geom = ["-g", "<ventana>" if region == "ventana" else "<zona>"]
+        elif region == "ventana":
+            v = hypr("activewindow")
+            if not v.get("size"):
+                cartel("No veo ninguna ventana.")
+                return 1
+            geom = ["-g", f"{v['at'][0]},{v['at'][1]} {v['size'][0]}x{v['size'][1]}"]
         else:
             r = subprocess.run(["slurp"], capture_output=True, text=True)
             if r.returncode != 0 or not r.stdout.strip():
@@ -57,7 +290,7 @@ def captura(region):
     if not PRUEBA:
         os.makedirs(carpeta, exist_ok=True)
     if correr(["grim"] + geom + [archivo]) != 0:
-        decir("No pude sacar la captura.")
+        cartel("No pude sacar la captura.")
         return 1
     if shutil.which("wl-copy"):
         if PRUEBA:
@@ -65,21 +298,30 @@ def captura(region):
         else:
             with open(archivo, "rb") as f:
                 subprocess.run(["wl-copy", "--type", "image/png"], stdin=f, stderr=subprocess.DEVNULL)
-    decir("Listo, saqué la captura.")
+    cartel("Listo, saqué la captura.")
     return 0
 
 
 def brillo(sentido):
     if not shutil.which("brightnessctl"):
-        decir("No tengo brightnessctl instalado para cambiar el brillo.")
+        cartel("No tengo brightnessctl instalado para cambiar el brillo.")
         return 1
-    return correr(["brightnessctl", "set", "10%+" if sentido == "subir" else "10%-"])
+    return correr(["brightnessctl", "set", {"subir": "10%+", "bajar": "10%-"}.get(sentido, f"{sentido}%")])
 
 
 def main(argv):
     if argv[:1] == ["captura"]:
-        return captura(argv[1:2] == ["region"])
-    if argv[:1] == ["brillo"] and argv[1:2] in (["subir"], ["bajar"]):
+        return captura(argv[1] if argv[1:2] in (["region"], ["ventana"]) else None)
+    if argv[:1] in (["wifi"], ["bluetooth"]) and argv[1:] in (["on"], ["off"]):
+        return radio(argv[0], argv[1] == "on")
+    if argv[:1] == ["hora"] and len(argv) == 3:
+        return hora(argv[1], argv[2])
+    if argv[:1] == ["grabar"] and argv[1:] in ([], ["parar"]):
+        return grabar(bool(argv[1:]))
+    simples = {"bateria": bateria, "cancion": cancion, "minimizar": minimizar, "restaurar": restaurar, "lado-a-lado": lado_a_lado, "temporizador-fin": temporizador_fin}
+    if len(argv) == 1 and argv[0] in simples:
+        return simples[argv[0]]()
+    if argv[:1] == ["brillo"] and (argv[1:2] in (["subir"], ["bajar"]) or re.fullmatch(r"[1-9]\d?|100", " ".join(argv[1:]))):
         return brillo(argv[1])
     print(__doc__.strip(), file=sys.stderr)
     return 2

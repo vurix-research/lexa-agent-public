@@ -170,9 +170,13 @@ Section: utils
 Priority: optional
 Homepage: https://github.com/vurix-research/lexa-agent-public
 Description: Lexa, asistente de voz local y privado
- Dictado por voz, notas de llamadas y asistente. Al abrir "Lexa" por
- primera vez prepara todo en la cuenta de la persona. Las versiones nuevas
- llegan por el actualizador del sistema.
+ Dictado por voz, notas de llamadas y asistente.
+ .
+ Después de instalar: abrí «Lexa Agent» desde el menú de aplicaciones. La
+ primera vez termina de prepararse sola (5 a 20 minutos, con internet).
+ .
+ After installing: open "Lexa Agent" from the applications menu. The first
+ time it finishes setting itself up (5 to 20 minutes, needs internet).
 D
 echo /etc/apt/sources.list.d/lexa.sources > "$DEB/DEBIAN/conffiles"
 dpkg-deb --root-owner-group --build "$DEB" "$SALIDA/lexa_${VERSION}_all.deb" >/dev/null

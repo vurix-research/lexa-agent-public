@@ -94,6 +94,11 @@ def _tinta():
     return (0.95, 0.95, 0.97) if _OSCURO[0] else (29 / 255, 29 / 255, 31 / 255)
 
 
+def _tinta():
+    """Color de un trazo que se tiene que ver como el texto, en claro y en oscuro."""
+    return (0.961, 0.961, 0.969) if _OSCURO[0] else (0.114, 0.114, 0.122)
+
+
 def _vela():
     """Base de pistas y rejillas (se usa con alfa bajo)."""
     return (1.0, 1.0, 1.0) if _OSCURO[0] else (16 / 255, 18 / 255, 27 / 255)
@@ -412,7 +417,7 @@ def anillo_tareas(Gtk, hechas, total, tam=64, reducir_fn=None):
 
 
 
-def linea_tendencia(Gtk, valores, etiquetas, alto=96, meta=80, reducir_fn=None):
+def linea_tendencia(Gtk, valores, etiquetas, alto=96, meta=None, reducir_fn=None):
     """Línea de % por período, 0–100. Se dibuja de izquierda a derecha; el cursor lee cada punto."""
     vals = [max(0.0, min(100.0, float(v or 0))) for v in valores]
     n = len(vals)
@@ -433,19 +438,20 @@ def linea_tendencia(Gtk, valores, etiquetas, alto=96, meta=80, reducir_fn=None):
         p = pts(w, h)
         k = da._k
         sup, inf = 24.0, 22.0
-        ym = sup + (h - sup - inf) * (1.0 - meta / 100.0)
-        cr.set_source_rgba(*_vela(), 0.22)
         cr.set_line_width(1.0)
-        cr.set_dash([3.0, 4.0])
-        cr.move_to(8.0, ym)
-        cr.line_to(w - 30.0, ym)
-        cr.stroke()
-        cr.set_dash([])
+        if meta is not None:
+            ym = sup + (h - sup - inf) * (1.0 - meta / 100.0)
+            cr.set_source_rgba(*_vela(), 0.22)
+            cr.set_dash([3.0, 4.0])
+            cr.move_to(8.0, ym)
+            cr.line_to(w - 30.0, ym)
+            cr.stroke()
+            cr.set_dash([])
+            _texto_centrado(cr, f"{meta} %", w - 15.0, ym, 11, False, _tenue())
         cr.set_source_rgba(*_vela(), 0.10)
         cr.move_to(8.0, h - inf)
         cr.line_to(w - 34.0, h - inf)
         cr.stroke()
-        _texto_centrado(cr, f"{meta} %", w - 15.0, ym, 11, False, _tenue())
         limite = p[0][0] + (p[-1][0] - p[0][0]) * k
         cr.save()
         cr.rectangle(0, 0, limite + 1.0, h)
@@ -556,7 +562,7 @@ def barra_apilada(Gtk, partes, reducir_fn=None):
             cr.fill()
             txt = f"{t} {int(round(100.0 * f / total))} %"
             try:
-                cr.select_font_face("Figtree", 0, 0)
+                cr.select_font_face("Inter", 0, 0)
             except Exception:
                 pass
             cr.set_font_size(12)
@@ -671,7 +677,7 @@ def _entrada(da, dur_ms, retraso_ms=0, reducir_fn=None):
 
 def _texto_centrado(cr, txt, cx, cy, tam, negrita=False, color=None):
     try:
-        cr.select_font_face("Figtree", 0, 1 if negrita else 0)
+        cr.select_font_face("Inter", 0, 1 if negrita else 0)
     except Exception:
         pass
     cr.set_font_size(tam)
@@ -694,8 +700,9 @@ def tira_horas(Gtk, valores, alto=120, reducir_fn=None):
     datos = [(str(i), v) for i, v in enumerate(vals)]
 
     def dibujar(_a, cr, w, h):
-        base = h - 20.0
-        util = base - 20.0
+        chica = h < 60            # al lado de un número: solo las barras, sin letras diminutas
+        base = h - (2.0 if chica else 20.0)
+        util = base - (8.0 if chica else 20.0)
         paso = (w - 12.0) / max(n, 1)
         bw = max(4.0, paso - 4.0)
         pico = vals.index(tope) if tope else -1
@@ -719,9 +726,9 @@ def tira_horas(Gtk, valores, alto=120, reducir_fn=None):
             else:
                 cr.set_source_rgb(*_gris())
             cr.fill()
-            if hv > 0.05 and v:
+            if hv > 0.05 and v and not chica:
                 _texto_centrado(cr, str(v), x + bw / 2.0, max(8.0, base - bh - 8.0), 12)
-            if i % 6 == 0 or hv > 0.5:
+            if not chica and (i % 6 == 0 or hv > 0.5):
                 _texto_centrado(cr, f"{i} h", x + bw / 2.0, h - 6.0, 11, False, _tenue())
 
     da.set_draw_func(dibujar)
@@ -737,10 +744,9 @@ def tira_horas(Gtk, valores, alto=120, reducir_fn=None):
 _DIAS_LARGO = tuple(d.capitalize() for d in tx.DIAS_LARGO)
 
 
-def mapa_calor(Gtk, grid, reducir_fn=None):
+def mapa_calor(Gtk, grid, reducir_fn=None, alto=7 * 24 + 54):
     """7 días × 24 horas. Las celdas aparecen en diagonal; el cursor las lee."""
     tope = max([max(f) for f in grid] + [1])
-    alto = 7 * 24 + 54
     da = Gtk.DrawingArea()
     da.set_content_height(alto)
     da.set_size_request(-1, alto)
@@ -749,9 +755,9 @@ def mapa_calor(Gtk, grid, reducir_fn=None):
     da._hv = {}
 
     def geom(w):
-        izq, sup = 44.0, 30.0
+        izq, sup = 44.0, 24.0
         ancho = (w - izq - 6.0) / 24.0
-        return izq, sup, ancho, 22.0
+        return izq, sup, ancho, max(8.0, (max(alto, da.get_height()) - sup - 22.0) / 7.0)
 
     def dibujar(_a, cr, w, h):
         izq, sup, cw, ch = geom(w)
@@ -761,7 +767,7 @@ def mapa_calor(Gtk, grid, reducir_fn=None):
         else:
             txt = tx.PASA_MOUSE
         try:
-            cr.select_font_face("Figtree", 0, 0)
+            cr.select_font_face("Inter", 0, 0)
         except Exception:
             pass
         cr.set_font_size(12)
@@ -1067,7 +1073,7 @@ def grafico_barras(Gtk, por_dia, formato="miles", alto=180):
                 cr.set_source_rgba(*_tinta(), 0.90 if _LIQUIDO[0] else 0.62)
                 peso = 0
             try:
-                cr.select_font_face("Figtree", 0, peso)
+                cr.select_font_face("Inter", 0, peso)
             except Exception:
                 try:
                     cr.select_font_face("Adwaita Sans", 0, peso)
@@ -1144,8 +1150,9 @@ def _hover_barras(Gtk, da, datos, margen=6, ancho_barra=None):
     da.add_controller(mc)
 
 
-def pintar_check(cr, cx, cy, r, t, color=(0.114, 0.114, 0.122)):
+def pintar_check(cr, cx, cy, r, t, color=None):
     """Círculo + tilde recortados según t 0–1 (trazo que se dibuja)."""
+    color = color or _tinta()
     r = max(4.0, float(r))
     arco, tilde = check_trazo(t)
     cr.set_line_width(max(2.0, r * 0.16))
@@ -1196,8 +1203,9 @@ def check_exito(Gtk, tam=22):
     return da
 
 
-def pintar_anillo(cr, cx, cy, r, elapsed_ms, reducir=False, color=(0.114, 0.114, 0.122)):
+def pintar_anillo(cr, cx, cy, r, elapsed_ms, reducir=False, color=None):
     """Arco de progreso indeterminado (o estático si reducir)."""
+    color = color or _tinta()
     r = max(6.0, float(r))
     cr.set_line_width(max(2.4, r * 0.14))
     if cairo is not None:

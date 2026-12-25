@@ -51,9 +51,43 @@ def _preguntas_de(v):
 
 
 def tipo_de(plantilla):
-    """'clase' si la plantilla es Clase; si no, 'llamada' (filtro Grabaciones)."""
+    """'nota' si es una nota rápida; 'clase' si la plantilla es Clase; si no, 'llamada'."""
+    if str(plantilla or "").strip().lower() == NOTA_PLANTILLA:
+        return "nota"
     from flow_lexa.resumen import clave_plantilla
     return "clase" if clave_plantilla(plantilla) == "clase" else "llamada"
+
+
+NOTA_PLANTILLA = "nota"   # plantilla de las notas rápidas (solo voz/escrito, sin llamada)
+
+
+def _plantilla_guardada(v):
+    """Clave de plantilla para guardar; «nota» se conserva tal cual (no es una plantilla de IA)."""
+    from flow_lexa.resumen import clave_plantilla
+    if str(v or "").strip().lower() == NOTA_PLANTILLA:
+        return NOTA_PLANTILLA
+    return clave_plantilla(v)
+
+
+def _marcas_de(v):
+    """Marcas de momento de la grabación ([{t, nota}]); tolera filas viejas o JSON roto."""
+    from flow_lexa import marcas as _m
+    if isinstance(v, str):
+        try:
+            v = json.loads(v or "[]")
+        except (ValueError, TypeError):
+            return []
+    return [m for m in (_m._limpia(x) for x in (v or [])) if m is not None]
+
+
+def guardar_marcas(lid, lista, path=None):
+    """Guarda las marcas de momento (flow-lexa marcar / Marcar en la píldora) con la grabación."""
+    from flow_lexa import marcas as _m
+    limpias = [m for m in (_m._limpia(x) for x in (lista or [])) if m is not None]
+    with conectar(path) as conn:
+        conn.execute("UPDATE llamadas SET marcas = ? WHERE id = ?",
+                     (json.dumps(limpias, ensure_ascii=False), int(lid)))
+        conn.commit()
 
 
 def _fila(row, tareas=None):
@@ -61,12 +95,17 @@ def _fila(row, tareas=None):
     d["decisiones"] = _json_lista(d.get("decisiones"))
     d["transcripcion"] = _json_lista(d.get("transcripcion"))
     d["tareas"] = tareas if tareas is not None else []
+    from flow_lexa.resumen import limpiar_titulo
+    # Títulos viejos con «(transcripción confusa)» al final: se muestran sin eso.
+    d["titulo"], cal_t = limpiar_titulo(d.get("titulo") or "")
+    d["calidad"] = d.get("calidad") or cal_t or ""
     d["plantilla"] = d.get("plantilla") or "reunion"
     d["estado"] = d.get("estado") or ""
     d["cerebro_path"] = d.get("cerebro_path") or ""
     d["cerebro_fecha"] = d.get("cerebro_fecha") or ""
     d["mis_notas"] = d.get("mis_notas") or ""
     d["preguntas"] = _preguntas_de(d.get("preguntas"))
+    d["marcas"] = _marcas_de(d.get("marcas"))
     d["tipo"] = tipo_de(d["plantilla"])
     d["bytes"] = _tamano_audio(d)
     if d["estado"] == "transcribiendo":
@@ -76,7 +115,8 @@ def _fila(row, tareas=None):
     elif d["estado"] == "interrumpida":
         d["subtitulo"] = tx.INTERRUMPIDA
     else:
-        preview = (d.get("mis_notas") or "").strip() or (d.get("resumen") or "")
+        from flow_lexa.resumen import separar_resumen
+        preview = (d.get("mis_notas") or "").strip() or separar_resumen(d.get("resumen") or "")[0]
         d["subtitulo"] = preview_plano(preview, 72) or truncar(preview, 72)
     return d
 
@@ -123,8 +163,13 @@ def listar(q="", path=None, tipo=None):
             if tipo in ("clase", "clases") and d.get("tipo") != "clase":
                 continue
             # Llamadas = todo lo que no es Clase
-            if tipo in ("llamada", "llamadas") and d.get("tipo") == "clase":
+            if tipo in ("llamada", "llamadas") and d.get("tipo") in ("clase", "nota"):
                 continue
+            if tipo in ("notas", "nota") and d.get("tipo") != "nota":
+                continue
+            if tipo in ("pendientes", "pendiente"):
+                if not any(not t.get("hecha") for t in d["tareas"]):
+                    continue
             if q:
                 blob = " ".join([
                     d.get("titulo") or "",
@@ -165,23 +210,23 @@ def _parte_tarea(t):
 
 def guardar(titulo, fecha, duracion, resumen="", tareas=None, decisiones=None,
             transcripcion=None, audio_yo=None, audio_otra=None, plantilla=None,
-            estado="", path=None):
+            estado="", path=None, calidad=""):
     from flow_lexa.resumen import clave_plantilla
     titulo = (titulo or "").strip() or "Llamada"
     resumen = resumen if resumen is not None else ""
-    plantilla = clave_plantilla(plantilla)
+    plantilla = _plantilla_guardada(plantilla)
     estado = str(estado or "")
     dec = json.dumps(list(decisiones or []), ensure_ascii=False)
     trans = json.dumps(list(transcripcion or []), ensure_ascii=False)
     with conectar(path) as conn:
         cur = conn.execute(
             "INSERT INTO llamadas (titulo, fecha, duracion, resumen, decisiones, "
-            "transcripcion, audio_yo, audio_otra, plantilla, estado) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "transcripcion, audio_yo, audio_otra, plantilla, estado, calidad) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (titulo, fecha, int(duracion or 0), resumen, dec, trans,
              str(audio_yo) if audio_yo else None,
              str(audio_otra) if audio_otra else None,
-             plantilla, estado),
+             plantilla, estado, str(calidad or "")),
         )
         lid = cur.lastrowid
         for i, t in enumerate(tareas or []):
@@ -287,6 +332,25 @@ def marcar_tarea(tid, hecha, path=None):
         return cur.rowcount > 0
 
 
+def agregar_tarea(lid, texto, hecha=False, path=None):
+    """Suma una tarea al final de la lista de esa reunión. Devuelve su id, o None si no se pudo."""
+    texto = " ".join(str(texto or "").split())
+    if not texto:
+        return None
+    with conectar(path) as conn:
+        if conn.execute("SELECT 1 FROM llamadas WHERE id = ?", (int(lid),)).fetchone() is None:
+            return None
+        orden = conn.execute("SELECT COALESCE(MAX(orden), -1) + 1 FROM tareas_llamada WHERE llamada_id = ?",
+                             (int(lid),)).fetchone()[0]
+        cur = conn.execute(
+            "INSERT INTO tareas_llamada (llamada_id, texto, hecha, orden, responsable, hecha_en) "
+            "VALUES (?, ?, ?, ?, '', ?)",
+            (int(lid), texto, 1 if hecha else 0, orden,
+             datetime.datetime.now().isoformat(timespec="seconds") if hecha else ""))
+        conn.commit()
+        return cur.lastrowid
+
+
 def actualizar_tarea(tid, texto, path=None):
     texto = " ".join(str(texto or "").split())
     if not texto:
@@ -330,7 +394,7 @@ def actualizar_titulo(lid, titulo, path=None):
 
 def actualizar_resumen(lid, titulo=None, resumen=None, tareas=None,
                        decisiones=None, plantilla=None, transcripcion=None,
-                       estado=None, path=None):
+                       estado=None, path=None, calidad=None):
     """Reemplaza resumen/tareas/decisiones. Conserva audio y transcripción."""
     from flow_lexa.resumen import clave_plantilla
     d = obtener(lid, path=path)
@@ -338,7 +402,7 @@ def actualizar_resumen(lid, titulo=None, resumen=None, tareas=None,
         return False
     titulo = (titulo if titulo is not None else d.get("titulo") or "").strip() or "Llamada"
     resumen = d.get("resumen") or "" if resumen is None else resumen
-    plantilla = clave_plantilla(plantilla if plantilla is not None else d.get("plantilla"))
+    plantilla = _plantilla_guardada(plantilla if plantilla is not None else d.get("plantilla"))
     dec = json.dumps(list(decisiones if decisiones is not None else d.get("decisiones") or []),
                      ensure_ascii=False)
     estado_v = d.get("estado") or "" if estado is None else str(estado or "")
@@ -347,6 +411,9 @@ def actualizar_resumen(lid, titulo=None, resumen=None, tareas=None,
     if transcripcion is not None:
         campos += ", transcripcion = ?"
         vals.append(json.dumps(list(transcripcion), ensure_ascii=False))
+    if calidad is not None:
+        campos += ", calidad = ?"
+        vals.append(str(calidad or ""))
     vals.append(int(lid))
     with conectar(path) as conn:
         conn.execute(
@@ -379,11 +446,17 @@ def re_resumir(lid, plantilla=None, path=None, confirmar_usd=None, **_ignorar):
     if d is None:
         return {"ok": False, "motivo": tx.NO_ENCONTRE_LLAMADA, "llamada": None}
     _ = plantilla  # compat; el tipo lo detecta resumen.resumir
-    texto = transcribir.como_texto(d.get("transcripcion"))
+    from flow_lexa import diccionario
+    # Diccionario personal también en grabaciones viejas: se corrige la transcripción guardada.
+    pares = diccionario.pares_activos()
+    segs = diccionario.aplicar_segmentos(d.get("transcripcion") or [], pares)
+    texto = transcribir.como_texto(segs)
     datos = resumen.resumir(
         texto,
+        marcas=d.get("marcas") or [],
         confirmar_usd=confirmar_usd,
         mis_notas=d.get("mis_notas") or "",
+        vocabulario=diccionario.vocabulario(pares),
     )
     if not datos.get("ok"):
         return {"ok": False, "motivo": datos.get("resumen") or "", "llamada": d}
@@ -399,6 +472,9 @@ def re_resumir(lid, plantilla=None, path=None, confirmar_usd=None, **_ignorar):
         tareas=datos.get("tareas") or [],
         decisiones=datos.get("decisiones") or [],
         plantilla=plantilla_ok,
+        transcripcion=segs,
+        calidad=datos.get("calidad") or "",
+        estado="",
         path=path,
     )
     return {"ok": True, "motivo": "", "llamada": obtener(lid, path=path)}

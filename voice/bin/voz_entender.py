@@ -20,6 +20,8 @@ RESPUESTAS = {
     "adios": "Chau.", "chau": "Chau.", "chao": "Chau.", "hasta luego": "Chau.",
     "nos vemos": "Chau.", "bye": "Chau.", "buenas noches": "Buenas noches.",
     "hola": "Hola.", "buenas": "Hola.", "buen dia": "Buen día.", "buenos dias": "Buen día.",
+    **dict.fromkeys(("me escuchas", "me oyes", "me ois", "me estas escuchando", "estas ahi", "seguis ahi", "can you hear me", "are you there"),
+                    "Sí, te escucho."),
     "buenas tardes": "Buenas tardes.", "perdon": "No pasa nada.", "disculpa": "No pasa nada.",
 }
 LOG_TAREAS = os.path.expanduser("~/.cache/voz/tareas-corregidas.log")

@@ -202,6 +202,7 @@ def evento_vivo(eventos, ahora=None):
                 return {
                     "titulo": e.get("titulo") or tx.EVENTO, "estado": "en_curso",
                     "restante_s": (fin - t).total_seconds(),
+                    "pasado_s": (t - s).total_seconds(),
                     "frac": min(1.0, max(0.0, (t - s).total_seconds() / total)),
                 }
         if s > t and (prox is None or s < prox[0]):

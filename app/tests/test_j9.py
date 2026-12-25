@@ -114,19 +114,18 @@ def test_nav_orden_y_probar_en_ui():
         "inicio", "lexa", "agenda", "grabaciones", "dictado",
     ]
     assert pie == ["ajustes"]
-    assert PAGINAS_ORDEN == tuple(nav + pie)
+    assert tuple(p for p in PAGINAS_ORDEN if p != "notas") == tuple(nav + pie)     # notas: fuera del menú
     src = (ROOT / "flow_lexa" / "ventana.py").read_text(encoding="utf-8")
     assert "SNIP_USA" in src and "ESTILOS_USA" in src
     assert "_abrir_probar_dictado" in src
-    assert "Ollama" not in src
-    # Ollama solo existe como opción del desplegable "Proveedor de IA" (decisión posterior)
+    # Ollama solo existe en Conexiones › Cerebro («Tu compu») y como opción del desplegable "Proveedor de IA" (decisión posterior)
     blob = "\n".join(tx.valores_visibles()).replace("Ollama (local, sin clave)", "").replace(
         "Ollama (local, no key)", "")
     # ...y en los textos que sugieren/listan proveedores (selector de IA y aviso «no hay proveedor»)
-    for k in ("IA_SUGERENCIA", "IA_NO_CONFIGURADA"):
+    for k in ("IA_SUGERENCIA", "IA_NO_CONFIGURADA", "OLLAMA_BUSCANDO", "OLLAMA_CERRADO", "OLLAMA_SIN_MODELO"):
         blob = blob.replace(getattr(tx, k), "")
     assert "Ollama" not in blob
-    assert tx.SNIP_USA == "El dictado usa estos snippets"
+    assert tx.SNIP_USA == "Usar estos atajos al dictar"
 
 
 def test_sin_ollama_en_codigo_y_readme():

@@ -48,6 +48,7 @@ os.chmod(hypr, 0o755)
 
 os.environ.update({
     "HOME": CASA,
+    "XDG_STATE_HOME": os.path.join(TMP, "state"),   # nunca el historial ni las estadísticas de verdad
     "LEXA_ENV": ENVF,
     "VOZ_ENV": ENVF,
     "LEXA_AGENT_ROOT": AGENT_ROOT,
@@ -193,6 +194,7 @@ voz_llm._pedir = _http
 voz_llm._http_messages = _http
 os.environ.update({{
     "HOME": {CASA!r},
+    "XDG_STATE_HOME": {os.environ["XDG_STATE_HOME"]!r},
     "LEXA_ENV": {ENVF!r},
     "VOZ_ENV": {ENVF!r},
     "LEXA_AGENT_ROOT": {AGENT_ROOT!r},

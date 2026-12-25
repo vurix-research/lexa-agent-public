@@ -327,7 +327,7 @@ sys.exit(0 if voz_audio.hay_voz(voz_audio.leer(sys.argv[2]), sys.argv[3]) else 1
         return 0
     fi
     python3 "$AUDIO" full "$RAWFILE" "$FULL_WAV" "$FULL_BOOST"
-    TEXTO=$(hyprwhspr transcribe "$FULL_BOOST" 2>&1 | grep -v "Configuration loaded" || true)
+    TEXTO=$(PYTHONPATH="$HOME/.local/share/voz-lexa/pastilla" hyprwhspr transcribe "$FULL_BOOST" 2>&1 | grep -vE "Configuration loaded|^\[Lexa\]" || true)
 }
 
 # Igual que voz: si Parakeet devolvió otro alfabeto o un "Error:", segundo intento con el mismo audio en Whisper local

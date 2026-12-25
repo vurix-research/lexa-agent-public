@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+# Pruebas de lo que se sumó el 2026-12-24: vocabulario de la persona (a Whisper, a la IA y la corrección), la charla con
+# Sonnet 5.6, la duración real en el gasto de Groq, el calendario para «¿qué día tengo gimnasio?», la charla precargada
+# desde la pausa y los tramos del medidor. Sin red, sin micrófono y con HOME de datos propio: no toca nada real.
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import types
+import wave
+from importlib.machinery import SourceFileLoader
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+TMP = tempfile.mkdtemp(prefix="vocab-")
+VOCAB = os.path.join(TMP, "vocabulario.txt")
+with open(VOCAB, "w", encoding="utf-8") as f:
+    f.write("# comentario\nVercel\nVurix Research\nPaddock\nTaskHub\nla Cobra\ndark mode\n_oculto\n")
+os.environ.update(VOZ_VOCABULARIO=VOCAB, XDG_RUNTIME_DIR=TMP, XDG_DATA_HOME=os.path.join(TMP, "datos"),
+                  LEXA_BOT_DATA=os.path.join(TMP, "datos", "lexa-bot"), VOZ_CHARLA_FAKE="1", VOZ_OIR_VIVO="0")
+for v in ("VOZ_OIR_TRANSCRIBIR", "VOZ_ESCUCHA_EJECUTAR", "VOZ_ESCUCHA_TRANSCRIBIR", "VOZ_ESCUCHA_RAPIDA", "VOZ_LLM_MODELO_CHARLA"):
+    os.environ.pop(v, None)
+sys.path.insert(0, BIN)
+sys.dont_write_bytecode = True
+import voz_vocabulario as vv  # noqa: E402
+vv.CONTACTOS = vv.HYPRWHSPR = os.path.join(TMP, "no-existe")
+import voz_oir  # noqa: E402
+import voz_llm  # noqa: E402
+import voz_charla_contexto as ctx  # noqa: E402
+import voz_herramientas  # noqa: E402
+
+ok = mal = 0
+
+
+def chequear(nombre, cond, detalle=""):
+    global ok, mal
+    if cond:
+        ok += 1
+        print(f"✅ {nombre}")
+    else:
+        mal += 1
+        print(f"❌ {nombre} {detalle}")
+
+
+def cargar(nombre):
+    cargador = SourceFileLoader(nombre.replace("-", "_"), os.path.join(BIN, nombre))
+    spec = importlib.util.spec_from_loader(cargador.name, cargador)
+    m = importlib.util.module_from_spec(spec)
+    cargador.exec_module(m)
+    return m
+
+
+# --- el vocabulario ---
+t = vv.terminos()
+chequear("lee el archivo, sin comentarios ni ocultos", t[:3] == ["Vercel", "Vurix Research", "Paddock"] and "_oculto" not in t, t)
+chequear("suma los de base sin repetir", "YouTube" in t and len(t) == len({vv._plano(x) for x in t}))
+chequear("apunte respeta el tope", len(vv.apunte(30)) <= 30 and vv.apunte(30).startswith("Vercel"))
+chequear("para_ia nombra los términos", "Vercel" in vv.para_ia() and "suena" in vv.para_ia())
+for mal_oido, bien_oido in (("abrime el dashboard de Bersel", "abrime el dashboard de Vercel"),
+                            ("abrí Bercel y fijate", "abrí Vercel y fijate"),
+                            ("entrá a task hub", "entrá a TaskHub"),
+                            ("mostrame Padock", "mostrame Paddock")):
+    chequear(f"corrige {mal_oido!r}", vv.corregir(mal_oido) == bien_oido, vv.corregir(mal_oido))
+for igual in ("quiero ver un video nuevo", "la Corea del Sur", "abrí Vercel", "cobro el martes", "subí el volumen", ""):
+    chequear(f"no toca {igual!r}", vv.corregir(igual) == igual, vv.corregir(igual))
+chequear("no junta palabras de dos oraciones", vv.corregir("mirá el tax. Dome es otra cosa") == "mirá el tax. Dome es otra cosa")
+with open(os.path.join(TMP, "vacio.txt"), "w") as f:
+    pass
+vv.ARCHIVO, vv._cache["terminos"] = os.path.join(TMP, "no-hay.txt"), None
+chequear("sin archivo quedan los de base", vv.terminos() == list(vv.BASE))
+vv.ARCHIVO, vv._cache["terminos"] = VOCAB, None
+
+# --- la pista para Whisper ---
+base = "Dictado en español rioplatense: Claude, TaskHub, Lexa."
+p = voz_oir.pista(base, "lo último que se habló")
+chequear("pista: arranca con la frase del dictado", p.startswith(base))
+chequear("pista: suma el vocabulario", "Vercel" in p and "Vurix Research" in p)
+chequear("pista: no repite lo que la frase ya traía", p.count("TaskHub") == 1 and p.count("Lexa") == 1, p)
+chequear("pista: la charla va al final", p.endswith("lo último que se habló"))
+larga = voz_oir.pista("x" * 700, "y" * 500)
+chequear("pista: nunca pasa el tope de Groq", len(larga) <= voz_oir.PISTA_MAX and larga.endswith("y" * 300), len(larga))
+chequear("pista: sin nada es el vocabulario solo", voz_oir.pista("").startswith("Vercel"))
+chequear("con_vocabulario corrige", voz_oir.con_vocabulario("deploy en Bersel") == "deploy en Vercel")
+
+# --- la duración real va al gasto de Groq ---
+wav = os.path.join(TMP, "a.wav")
+with wave.open(wav, "wb") as w:
+    w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
+    w.writeframes(b"\0\0" * 16000 * 3)
+chequear("duracion: 3 s de audio", abs(voz_oir.duracion(wav) - 3.0) < 0.01, voz_oir.duracion(wav))
+chequear("duracion: sin archivo no se sabe", voz_oir.duracion(os.path.join(TMP, "nada.wav")) is None)
+anotado = []
+real = voz_oir.respaldo
+voz_oir.respaldo = types.SimpleNamespace(anotar_quedan=lambda m, c, s=None: anotado.append((m, s)))
+voz_oir.revisar("whisper-large-v3-turbo", 200, {}, "hola", 3.0)
+voz_oir.revisar("whisper-large-v3-turbo", 200, {}, "hola")
+chequear("revisar pasa los segundos", anotado == [("whisper-large-v3-turbo", 3.0), ("whisper-large-v3-turbo", None)], anotado)
+viejo = []
+voz_oir.respaldo = types.SimpleNamespace(anotar_quedan=lambda m, c: viejo.append(m))
+voz_oir.revisar("whisper-large-v3", 200, {}, "hola", 3.0)
+chequear("revisar anda con un respaldo instalado de antes", viejo == ["whisper-large-v3"])
+voz_oir.respaldo = real
+if real is not None:
+    real.SERVICIOS = os.path.join(TMP, "servicios.jsonl")
+    real.anotar_uso("whisper-large-v3-turbo", 4.26)
+    with open(real.SERVICIOS, encoding="utf-8") as f:
+        fila = json.loads(f.read().splitlines()[-1])
+    chequear("el gasto guarda la duración", fila.get("segundos") == 4.3 and fila["servicio"] == "groq", fila)
+
+# --- la charla va con Sonnet 5.6 ---
+real_env, real_otro = voz_llm._env_fusionado, voz_llm._modelo_otro
+voz_llm._modelo_otro = lambda clase: None
+voz_llm._env_fusionado = lambda: {}
+chequear("charla: Sonnet 5.6 por defecto", voz_llm.modelo_charla() == "claude-sonnet-5-6", voz_llm.modelo_charla())
+chequear("visión sigue en Sonnet 5.5", voz_llm.modelo_vision() == "claude-sonnet-5-5")
+chequear("frases y piloto siguen en Haiku", voz_llm.modelo_rapido() == "claude-haiku-5-5")
+voz_llm._env_fusionado = lambda: {"VOZ_LLM_MODELO_CHARLA": "claude-haiku-5-5"}
+chequear("VOZ_LLM_MODELO_CHARLA la cambia", voz_llm.modelo_charla() == "claude-haiku-5-5")
+voz_llm._env_fusionado, voz_llm._modelo_otro = real_env, real_otro
+chequear("5.6: adaptive con esfuerzo bajo", voz_llm._sin_pensar("claude-sonnet-5-6") ==
+         {"thinking": {"type": "adaptive"}, "output_config": {"effort": "low"}})
+chequear("5.5: between_tools", voz_llm._sin_pensar("claude-sonnet-5-5")["thinking"] == {"type": "between_tools"})
+chequear("Haiku: apagado y sin esfuerzo", voz_llm._sin_pensar("claude-haiku-5-5") == {"thinking": {"type": "disabled"}})
+chequear("Opus: adaptive", voz_llm._sin_pensar("claude-opus-5-6")["thinking"] == {"type": "adaptive"})
+cuerpos = []
+real_flujo, real_activo = voz_llm._http_flujo, voz_llm.proveedor_activo
+
+
+def flujo_falso(body, key, timeout, al_texto):
+    cuerpos.append(json.loads(json.dumps(body)))
+    return {"content": [{"type": "text", "text": "Hola."}], "stop_reason": "end_turn", "usage": {}}
+
+
+voz_llm._http_flujo, voz_llm.proveedor_activo = flujo_falso, lambda: "anthropic"
+voz_llm.consultar("reglas", [{"role": "user", "content": "hola"}], modelo="claude-sonnet-5-6", sin_pensar=True, key="k",
+                  registrar=False, al_texto=lambda t: None)
+voz_llm._http_flujo, voz_llm.proveedor_activo = real_flujo, real_activo
+c = cuerpos[0] if cuerpos else {}
+chequear("el pedido a 5.6 sale con adaptive", c.get("thinking") == {"type": "adaptive"} and c.get("model") == "claude-sonnet-5-6", c)
+chequear("el pedido no manda temperature", "temperature" not in c)
+precios = os.path.join(BIN, "../../service/lexa_bot/precios.json")
+if os.path.exists(precios):
+    with open(precios, encoding="utf-8") as f:
+        modelos = json.load(f)["modelos"]
+    chequear("precios: Sonnet 5.6 tiene precio propio", modelos.get("claude-sonnet-5-6", {}).get("output_per_mtok") == 10.0)
+
+# --- lo que acompaña a cada frase ---
+chequear("nota de voz: deducir y no contestar literal", "Deducí" in ctx.nota_voz() and "sin sentido" in ctx.nota_voz())
+chequear("nota de voz: lo que no se deshace se pregunta", all(p in ctx.nota_voz() for p in ("mandar", "borrar", "pagar", "publicar")))
+chequear("nota de voz: suma la otra lectura", 'Otra lectura del mismo audio: "abrí Vercel"' in ctx.nota_voz("abrí Vercel"))
+chequear("registro vacío", "ninguna orden ejecutada" in ctx.registro([]))
+chequear("registro con un hecho", 'pidió "subí" -> orden "subí el volumen": hecha' in
+         ctx.registro([{"hora": "10:00", "pidio": "subí", "orden": "subí el volumen", "como": "hecha"}]))
+chequear("navegador al frente: bajá es la página", "nunca el volumen" in ctx.frente("Netflix", "google-chrome"))
+chequear("otra ventana: sin la pista del navegador", "volumen" not in ctx.frente("Claude", "kitty") and "kitty" in ctx.frente("Claude", "kitty"))
+chequear("sin ventana no agrega nada", ctx.frente("", "") == "")
+chequear("tope: 25 palabras, 45 si pide explicar", (ctx.tope_palabras("subí"), ctx.tope_palabras("explicame qué es")) == (25, 45))
+chequear("límite al final del mensaje", "20 palabras" in ctx.limite("hola") and "40 palabras" in ctx.limite("contame de eso"))
+
+# --- «¿qué día tengo gimnasio?» mira el calendario ---
+h = voz_herramientas.Herramientas("¿Qué día tengo gimnasio?", [])
+defs = {d["name"]: d for d in h.defs()}
+chequear("gimnasio: se ofrece el calendario", "leer_calendario" in defs, list(defs))
+chequear("gimnasio: el calendario dice que es lo primero", "gimnasio" in defs.get("leer_calendario", {}).get("description", "")
+         and "semana" in defs.get("leer_calendario", {}).get("description", ""))
+chequear("gimnasio: las notas dicen que no son para eso", "calendario" in defs["buscar_cerebro"]["description"])
+chequear("otra frase no ofrece el calendario", "leer_calendario" not in {d["name"] for d in voz_herramientas.Herramientas("subí el volumen", []).defs()})
+chequear("la IA recibe el vocabulario", "Vercel" in h.regla() and "Vocabulario de la persona" in h.regla())
+
+# --- la charla se precarga desde la pausa (voz-escucha) ---
+escucha = cargar("voz-escucha")
+lanzados = []
+
+
+class Falso:
+    def __init__(self, cmd, **k):
+        lanzados.append(cmd)
+        self.vivo, self.stdin = True, types.SimpleNamespace(close=lambda: setattr(self, "vivo", False))
+
+    def poll(self):
+        return None if self.vivo else 0
+
+
+real_popen = escucha.subprocess.Popen
+escucha.subprocess.Popen = Falso
+e = object.__new__(escucha.Oido)
+e.limpiar()
+chequear("precarga: sin nada no hay charla", e.tomar_charla() is None)
+e.preparar_charla()
+e.preparar_charla()
+chequear("precarga: una sola, en espera", lanzados == [["voz-modo-charla-vivo", "--espera"]], lanzados)
+previa = e.charla_previa
+chequear("precarga: obedecer la toma", e.tomar_charla() is previa and e.charla_previa is None)
+e.preparar_charla()
+previa = e.charla_previa
+e.limpiar()
+chequear("precarga: si la frase no era para Lexa, se cierra", previa.vivo is False and e.charla_previa is None)
+e.preparar_charla()
+e.charla_previa.vivo = False
+chequear("precarga: una que se murió no se usa", e.tomar_charla() is None)
+os.environ["VOZ_ESCUCHA_EJECUTAR"] = "true"
+antes = len(lanzados)
+e.preparar_charla()
+chequear("precarga: en las pruebas no lanza nada", len(lanzados) == antes)
+os.environ.pop("VOZ_ESCUCHA_EJECUTAR")
+escucha.subprocess.Popen = real_popen
+r = subprocess.run([os.path.join(BIN, "voz-modo-charla-vivo"), "--espera"], stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+chequear("la charla en espera se va con una línea vacía", r.returncode == 0, r.stderr[-200:])
+
+# --- la marca del primer sonido separa xAI del resto ---
+hablar = cargar("voz-hablar")
+marca = os.path.join(TMP, "marca")
+hablar.TIEMPOS.clear()
+hablar.anotar_marca(marca, None)
+chequear("marca sin xAI: vacía", os.path.exists(marca) and os.path.getsize(marca) == 0)
+hablar.TIEMPOS["xai"] = 0.25
+hablar.anotar_marca(marca, hablar.time.monotonic() - 0.31)
+with open(marca, encoding="utf-8") as f:
+    xai, resto = map(float, f.read().split())
+chequear("marca con xAI: sus segundos y el resto", xai == 0.25 and 0.04 <= resto <= 0.12, (xai, resto))
+vivo = cargar("voz-modo-charla-vivo")
+vivo.MARCA = marca
+chequear("la charla lo pone en [tiempos]", vivo.tiempos_voz().startswith(" xai=0.25s voz_resto=0."), vivo.tiempos_voz())
+vivo.MARCA = os.path.join(TMP, "no-hay")
+chequear("sin marca no agrega nada", vivo.tiempos_voz() == "")
+chequear("la charla lee primero con turbo", vivo.MODELOS[0] == "whisper-large-v3-turbo")
+
+# --- el medidor separa los tramos ---
+debug = os.path.join(TMP, "debug.log")
+with open(debug, "w", encoding="utf-8") as f:
+    f.write("10:00:01 [vivo] en la compu 0.20s (+0.01 antes, +0.02 después), audio 2.0s, pausa 0.45\n"
+            "10:00:01 [vivo] pausa de 0.45s\n"
+            "10:00:01 [charla] texto='hola' tipo=CHARLA datos=None\n"
+            "10:00:03 [tiempos] groq=0.01s primer_texto=0.61s primer_audio=1.00s frase=0.70s orden=- xai=0.22s voz_resto=0.08s\n"
+            "10:00:09 [charla] texto='subí el volumen' tipo=CHARLA datos=None\n"
+            "10:00:11 [tiempos] groq=0.02s primer_texto=0.50s primer_audio=1.90s frase=1.60s orden=0.90s\n")
+medir = cargar("voz-medir")
+filas = medir.interacciones(medir.leer_debug(debug))
+a, b = filas
+chequear("medidor: pausa y transcripción", (a["pausa_s"], a["texto_compu_s"]) == (0.45, 0.2), a)
+chequear("medidor: entender, esperar la frase y voz", (a["entender_s"], a["esperar_frase_s"], a["voz_s"]) == (0.6, 0.09, 0.3), a)
+chequear("medidor: la parte de xAI", (a["xai_s"], a["voz_resto_s"]) == (0.22, 0.08), a)
+chequear("medidor: con una orden en el medio no separa", b["voz_s"] is None and b["primer_audio_s"] == 1.9, b)
+r = subprocess.run([os.path.join(BIN, "voz-medir")], capture_output=True, text=True, timeout=20,
+                   env={**os.environ, "VOZ_MEDIR_DEBUG": debug, "VOZ_MEDIR_LOG": os.path.join(TMP, "log.txt"),
+                        "VOZ_MEDIR_SALIDA": os.path.join(TMP, "medidas.jsonl")})
+chequear("medidor: imprime los tramos", "de eso, xAI" in r.stdout and "mediana=0.22" in r.stdout, r.stdout[-400:] + r.stderr[-200:])
+
+print(f"\nvocabulario {ok}/{ok + mal}" + (" OK" if not mal else ""))
+sys.exit(1 if mal else 0)

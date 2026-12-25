@@ -2,7 +2,7 @@
 # Cliente de IA único para voice. Sin proveedor por defecto: lo elige quien la usa
 # (LEXA_IA_PROVEEDOR / LEXA_IA_KEY en ~/.config/voz/.env; sugeridos: Gemini y Claude).
 # LEXA_ANTHROPIC_KEY sigue aceptada solo por compatibilidad (= Claude). Nunca ANTHROPIC_API_KEY.
-# Modelos de Claude (si se elige): claude-haiku-5-5 (frases/redacción) y claude-sonnet-5-5 (visión / difícil),
+# Modelos de Claude (si se elige): claude-haiku-5-5 (frases/redacción), claude-sonnet-5-6 (charla) y claude-sonnet-5-5 (visión),
 # configurables por LEXA_BOT_MODELO_HAIKU / LEXA_BOT_MODELO_SONNET / VOZ_LLM_MODELO_*.
 # Prompt caching en el system fijo. Cada llamada registra tokens/USD vía lexa_bot.gasto
 # en ~/.local/share/lexa-bot/uso.jsonl (precios.json del bot; no duplicar precios).
@@ -10,10 +10,13 @@
 # (docs Anthropic; max_uses vía LEXA_WEB_MAX_USES, default 3). Costo: precios.json.
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -30,6 +33,9 @@ API_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_VERSION = "2023-06-01"
 MODELO_HAIKU_DEFAULT = "claude-haiku-5-5"
 MODELO_SONNET_DEFAULT = "claude-sonnet-5-5"
+# La charla: medido el 2026-12-24 con 30 pedidos reales, Sonnet 5.6 fue el que mejor dedujo lo mal transcripto
+# (28/30, 0,91 s de mediana, mismo precio que 5.5). Haiku queda para el piloto y las frases.
+MODELO_CHARLA_DEFAULT = "claude-sonnet-5-6"
 
 # ── Proveedores de IA (tabla editable) ────────────────────────────────────────
 # rapido = frases/redacción; charla = charla y visión (lo difícil). Anthropic usa las
@@ -59,9 +65,8 @@ PAUSE_TURN_MAX = 3
 RONDAS_HERRAMIENTAS = 4
 
 MSG_FALTA_KEY = (
-    "No hay proveedor de IA configurado. Elegí uno en Ajustes → Claves "
-    "(sugerido: Google Gemini, tiene nivel gratis; también Claude, OpenAI, OpenRouter u Ollama). "
-    "Los comandos locales siguen funcionando."
+    "Me falta una IA para eso. Conectala en Lexa, en Ajustes › Conexiones: Google Gemini es gratis para empezar. "
+    "Las órdenes simples siguen andando."
 )
 MSG_TOPE = "Llegué al presupuesto mensual de la API."
 MSG_PRIVACIDAD = (
@@ -95,6 +100,67 @@ class ErrorRed(Exception):
 
 class ErrorAPI(Exception):
     """La API respondió con error HTTP u otro fallo."""
+
+
+class ErrorTope(ErrorAPI):
+    """El tope mensual (o no poder medirlo) no deja hacer esta llamada: no sale ningún pedido."""
+
+
+class ErrorCuenta(ErrorAPI):
+    """El problema es de la cuenta de la persona (clave, saldo o límite): el texto dice qué hacer."""
+
+    def __init__(self, texto, motivo):
+        super().__init__(texto)
+        self.motivo = motivo
+
+
+NOMBRES_IA = {"anthropic": "Claude", "gemini": "Gemini", "openai": "ChatGPT", "openrouter": "OpenRouter"}
+_RE_SALDO = re.compile(r"credit balance|insufficient[_ ](?:quota|credits?|balance)|credit_balance|billing_error|payment_required"
+                       r"|spend_limit|prepay\w* credits|depleted", re.I)
+_RE_CLAVE_MALA = re.compile(r"api[_ -]?key (?:not valid|expired|invalid)|valid api key|invalid[_ ](?:x-)?api[_ -]key|incorrect api key|API_KEY_INVALID", re.I)
+
+
+def error_http(proveedor: str, codigo: int, detalle: str = "") -> ErrorAPI:
+    """El error de una IA. Si es de la cuenta (clave, saldo, límite), lo dice en palabras y con la solución."""
+    nombre = NOMBRES_IA.get(proveedor)
+    if nombre:
+        if codigo == 402 or (codigo in (400, 403, 429) and _RE_SALDO.search(detalle or "")):
+            motivo, texto = "saldo", (f"Tu cuenta de {nombre} se quedó sin saldo. Cargale saldo en la página de {nombre}, "
+                                      "o elegí otra IA en Lexa, en Ajustes › Conexiones.")
+        elif codigo == 401 or (codigo in (400, 403) and _RE_CLAVE_MALA.search(detalle or "")):
+            motivo, texto = "clave", f"Tu clave de {nombre} dejó de funcionar. Poné una nueva en Lexa, en Ajustes › Conexiones."
+        elif codigo == 429:
+            motivo, texto = "limite", f"Llegaste al límite de {nombre} por ahora. Probá de nuevo en un rato."
+        else:
+            motivo = ""
+        if motivo:
+            anotar_cuenta(proveedor, motivo)
+            return ErrorCuenta(texto, motivo)
+    detalle = (detalle or "")[:200]
+    quien = "Anthropic" if proveedor == "anthropic" else proveedor
+    return ErrorAPI(f"{quien} devolvió un error ({codigo}).{(' ' + detalle) if detalle else ''}")
+
+
+def _ruta_cuenta() -> Path | None:
+    base = os.environ.get("XDG_RUNTIME_DIR")
+    return Path(base) / "voz" / "ia-cuenta.json" if base else None
+
+
+def anotar_cuenta(proveedor: str, motivo: str = "") -> None:
+    """Deja a la vista de la app qué pasó con la cuenta; sin motivo (la IA contestó), lo borra. Nunca guarda la clave."""
+    ruta = _ruta_cuenta()
+    if ruta is None or _ia_puntual.get() is not None:      # una IA prestada para un pedido no es la de Conexiones
+        return
+    try:
+        if not motivo:
+            ruta.unlink(missing_ok=True)
+            return
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        tmp = ruta.with_name(f".ia-cuenta-{os.getpid()}")
+        tmp.write_text(json.dumps({"proveedor": proveedor, "motivo": motivo, "ts": time.time()}), encoding="utf-8")
+        os.replace(tmp, ruta)
+    except OSError:
+        pass
 
 
 def _parse_env_file(path: Path) -> dict[str, str]:
@@ -143,9 +209,25 @@ def detectar_proveedor(clave: str) -> str:
     return ""
 
 
+_ia_puntual: contextvars.ContextVar[dict | None] = contextvars.ContextVar("ia_puntual", default=None)
+
+
+@contextlib.contextmanager
+def usar_ia(cfg: dict):
+    """Otra IA solo para lo que se pide adentro (y solo en este hilo); el resto de Lexa sigue con la suya.
+    cfg: {proveedor, key, modelo, url}. No pasa por el entorno: los programas que Lexa abre no ven la clave."""
+    ficha = _ia_puntual.set(dict(cfg))
+    try:
+        yield
+    finally:
+        _ia_puntual.reset(ficha)
+
+
 def config_ia() -> dict[str, str]:
     """Proveedor activo: {proveedor, key, modelo, url}. Sin nada configurado: proveedor "" (ninguno).
     Solo LEXA_ANTHROPIC_KEY (config vieja) = Claude."""
+    if _ia_puntual.get() is not None:
+        return dict(_ia_puntual.get())
     env = _env_fusionado()
     prov = (env.get("LEXA_IA_PROVEEDOR") or "").strip().lower()
     key = (env.get("LEXA_IA_KEY") or "").strip()
@@ -207,12 +289,12 @@ def modelo_rapido() -> str:
 
 
 def modelo_charla() -> str:
-    """Modelo de la charla con Lexa: Sonnet por defecto (VOZ_LLM_MODELO_CHARLA lo cambia)."""
+    """Modelo de la charla con Lexa: Sonnet 5.6 por defecto (VOZ_LLM_MODELO_CHARLA lo cambia)."""
     otro = _modelo_otro("charla")
     if otro:
         return otro
     env = _env_fusionado()
-    return (env.get("VOZ_LLM_MODELO_CHARLA") or MODELO_SONNET_DEFAULT).strip() or MODELO_SONNET_DEFAULT
+    return (env.get("VOZ_LLM_MODELO_CHARLA") or MODELO_CHARLA_DEFAULT).strip() or MODELO_CHARLA_DEFAULT
 
 
 def modelo_vision() -> str:
@@ -331,22 +413,16 @@ def avisar_sin_medir_una_vez_por_dia() -> bool:
     return True
 
 
-def permitir(motivo: str = "ia") -> bool:
-    """False si el mes ya gastó ≥ presupuesto (lexa_bot.gasto) o si no se puede medir el gasto
-    (falla cerrado: sin medición no hay IA paga). Nivel 0 (comandos locales) no pasa por acá."""
-    global medicion_fallo
-    del motivo  # reservado para logs futuros
-    medicion_fallo = False
+def _es_gratis() -> bool:
+    """Ollama corre en la compu: no cuesta, así que el tope no lo corta."""
     try:
-        gasto = _gasto_mod()
-        # LEXA_BOT_DATA (si está) lo toma lexa_bot.config.data_dir(); no pasar el dir como uso_path.
-        ok = gasto.llm_permitido()
+        return proveedor_activo() == "ollama"
     except Exception:
-        medicion_fallo = True
-        avisar_sin_medir_una_vez_por_dia()
-        return False  # no se puede medir → cortar niveles pagos (los locales no llaman acá)
-    if ok:
-        return True
+        return False
+
+
+def _avisar_tope() -> None:
+    """Cartel y voz de «se acabó el presupuesto». La voz va SIEMPRE con la local: este aviso no puede gastar xAI."""
     try:
         import voz_aviso
         voz_aviso.aviso("Lexa", MSG_TOPE)
@@ -358,10 +434,79 @@ def permitir(motivo: str = "ia") -> bool:
             [os.environ.get("VOZ_CHARLA_HABLAR") or os.environ.get("VOZ_HABLAR")
              or os.path.expanduser("~/.local/bin/voz-hablar"), MSG_TOPE],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env={**os.environ, "VOZ_TTS": "local"},  # VOZ_TTS del entorno gana sobre config.txt: sin xAI
         )
     except Exception:
         pass
+
+
+def permitir(motivo: str = "ia") -> bool:
+    """False si el mes ya gastó ≥ presupuesto (lexa_bot.gasto) o si no se puede medir el gasto
+    (falla cerrado: sin medición no hay IA paga). Nivel 0 (comandos locales) no pasa por acá.
+    Ollama (local) siempre pasa. Los llamadores pueden seguir usándolo; consultar() vuelve a mirar antes de cada llamada."""
+    global medicion_fallo
+    del motivo  # reservado para logs futuros
+    medicion_fallo = False
+    if _es_gratis():
+        return True
+    try:
+        gasto = _gasto_mod()
+        # LEXA_BOT_DATA (si está) lo toma lexa_bot.config.data_dir(); no pasar el dir como uso_path.
+        ok = gasto.llm_permitido()
+    except Exception:
+        medicion_fallo = True
+        avisar_sin_medir_una_vez_por_dia()
+        return False  # no se puede medir → cortar niveles pagos (los locales no llaman acá)
+    if ok:
+        return True
+    _avisar_tope()
     return False
+
+
+def _tokens_entrada(obj: Any) -> int:
+    """Entrada de un pedido, por arriba: 1 token cada 2 caracteres de texto (en castellano son 3 o 4) y 3000 por imagen."""
+    if isinstance(obj, str):
+        return len(obj) // 2 + 1
+    if isinstance(obj, dict):
+        if obj.get("type") == "image":
+            return 3000
+        return sum(_tokens_entrada(v) for v in obj.values())
+    if isinstance(obj, list):
+        return sum(_tokens_entrada(v) for v in obj)
+    return 0
+
+
+def _costo_usado(model: str, uso: dict) -> float:
+    """USD de lo que ya devolvió la API en esta consultar (precio del modelo; el más caro si no se conoce)."""
+    try:
+        gasto = _gasto_mod()
+        return float(gasto.calcular_usd(model, input_tokens=uso.get("input_tokens", 0), output_tokens=uso.get("output_tokens", 0),
+                                        cache_write_tokens=uso.get("cache_write_tokens", 0),
+                                        cache_read_tokens=uso.get("cache_read_tokens", 0),
+                                        web_search_requests=uso.get("web_search_requests", 0), estimar_si_falta=True) or 0.0)
+    except Exception:
+        return 0.0
+
+
+def _vigilar_tope(model: str, body: dict, web_search: bool, max_uses: int | None, en_curso: float = 0.0) -> None:
+    """Antes de CADA llamada paga: si lo gastado + el peor caso de ESTE pedido supera el tope, no sale (ErrorTope).
+    El peor caso usa max_tokens y el precio del modelo (el más caro si no se conoce). Así el exceso queda acotado
+    a una sola llamada. en_curso: lo que ya costaron las rondas anteriores de ESTA consultar (todavía no están en
+    uso.jsonl, que se escribe al final). Sin poder medir: falla cerrado, como permitir(). Ollama no se mide."""
+    global medicion_fallo
+    if _es_gratis():
+        return
+    try:
+        gasto = _gasto_mod()
+        n_web = (web_max_uses() if max_uses is None else int(max_uses)) if web_search else 0
+        costo = en_curso + gasto.costo_max_ia(model, _tokens_entrada(body), int(body.get("max_tokens") or 0), n_web)
+        ok = gasto.cabe_llamada(costo)
+    except Exception:
+        medicion_fallo = True
+        avisar_sin_medir_una_vez_por_dia()
+        raise ErrorTope(MSG_SIN_MEDIR)
+    if not ok:
+        raise ErrorTope(MSG_TOPE)
 
 
 def _system_blocks(system: str, cache: bool) -> Any:
@@ -455,7 +600,8 @@ def _registrar(modelo: str, uso: dict[str, int], nivel: int | None) -> dict | No
             kwargs["uso_path"] = Path(os.environ["LEXA_BOT_DATA"]) / "uso.jsonl"
         return gasto.registrar(**kwargs)
     except Exception as e:
-        print(f"[voz_llm gasto] {type(e).__name__}: {e}", file=sys.stderr)
+        import voz_seguridad
+        print(voz_seguridad.ocultar(f"[voz_llm gasto] {type(e).__name__}: {e}"), file=sys.stderr)
         return None
 
 
@@ -477,10 +623,10 @@ def _http_messages(body: dict, key: str, timeout: float) -> dict:
     except urllib.error.HTTPError as e:
         detalle = ""
         try:
-            detalle = e.read().decode("utf-8", errors="replace")[:200]
+            detalle = e.read().decode("utf-8", errors="replace")[:1000]
         except Exception:
             pass
-        raise ErrorAPI(f"Anthropic devolvió un error ({e.code}).{(' ' + detalle) if detalle else ''}") from e
+        raise error_http("anthropic", e.code, detalle) from e
     except TimeoutError as e:
         raise ErrorRed(f"Anthropic tardó más de {int(timeout)} segundos.") from e
     except urllib.error.URLError as e:
@@ -589,6 +735,8 @@ def _a_openai(body: dict, proveedor: str, stream: bool = False) -> dict:
             out["tool_choice"] = "none"
     if proveedor == "openai" and str(out["model"]).startswith("gpt-5") and body.get("_sin_pensar"):
         out["reasoning_effort"] = "low"
+    if str(out["model"]).startswith("deepseek") and body.get("_sin_pensar"):
+        out["thinking"] = {"type": "disabled"}  # viene prendido de fábrica (api-docs.deepseek.com/guides/thinking_mode)
     if stream:
         out["stream"] = True
         out["stream_options"] = {"include_usage": True}
@@ -650,10 +798,10 @@ def _errores_compat(e: BaseException, cfg: dict, timeout: float):
     if isinstance(e, urllib.error.HTTPError):
         detalle = ""
         try:
-            detalle = e.read().decode("utf-8", errors="replace")[:200]
+            detalle = e.read().decode("utf-8", errors="replace")[:1000]
         except Exception:
             pass
-        return ErrorAPI(f"{nombre} devolvió un error ({e.code}).{(' ' + detalle) if detalle else ''}")
+        return error_http(nombre, e.code, detalle)
     if isinstance(e, TimeoutError) or "timed out" in str(e).lower():
         return ErrorRed(f"{nombre} tardó más de {int(timeout)} segundos.")
     return ErrorRed("No hay conexión.")
@@ -782,7 +930,7 @@ def _http_flujo(body: dict, key: str, timeout: float, al_texto) -> dict:
         resp = _abrir_flujo(raw, cab, timeout)
         if resp.status >= 400:
             detalle = resp.read()
-            raise ErrorAPI(f"Anthropic devolvió un error ({resp.status}). {detalle[:200]!r}")
+            raise error_http("anthropic", resp.status, detalle[:1000].decode("utf-8", errors="replace"))
         for linea in resp:
             if not linea.startswith(b"data:"):
                 continue
@@ -847,6 +995,17 @@ def _tachar_contenido(contenido: Any) -> Any:
 
 def _tachar_mensajes(mensajes: list[dict]) -> list[dict]:
     return [{**m, "content": _tachar_contenido(m.get("content"))} for m in mensajes]
+
+
+def _sin_pensar(model: str) -> dict:
+    """Lo que se manda para contestar rápido, según lo que acepta cada modelo (platform.claude.com, «Thinking
+    configuration»): Haiku deja apagar el razonamiento; solo Sonnet 5.5 acepta between_tools; el resto (Sonnet 5.6, Opus)
+    rechaza las dos con 400 y va con adaptive, que con esfuerzo bajo casi nunca razona antes de hablar."""
+    if "haiku" in model:
+        return {"thinking": {"type": "disabled"}}
+    if "sonnet-5-5" in model:
+        return {"thinking": {"type": "between_tools"}, "output_config": {"effort": "low"}}
+    return {"thinking": {"type": "adaptive"}, "output_config": {"effort": "low"}}
 
 
 def consultar(
@@ -917,11 +1076,7 @@ def consultar(
     if sin_pensar and not claude:
         body["_sin_pensar"] = True  # lo consume _a_openai
     elif sin_pensar:  # Charla por voz: sin razonamiento previo responde rápido y los tokens van a la respuesta.
-        if "haiku" in model:  # Haiku rechaza between_tools: se apaga el razonamiento del todo.
-            body["thinking"] = {"type": "disabled"}
-        else:
-            body["thinking"] = {"type": "between_tools"}
-            body["output_config"] = {"effort": "low"}
+        body.update(_sin_pensar(model))
     # temperature ya no se manda: la API actual la rechaza con 400 en Haiku y Sonnet 5.5. El parámetro queda por compatibilidad.
 
     tools_body: list[dict] = list(tools) if tools else []
@@ -946,18 +1101,56 @@ def consultar(
     rondas = PAUSE_TURN_MAX + RONDAS_HERRAMIENTAS
     # Lo facturado por respuestas YA recibidas se anota aunque una ronda posterior falle (red caída a mitad
     # del bucle de herramientas): una sola fila, en el finally, sin doble conteo. El uso parcial de la ronda que
-    # falla lo registra quien captura el error (uso_parcial), no esto.
+    # falla (uso_parcial) también entra en esa fila: quien captura el error no lo anota otra vez.
     terminado = False
+    visto = {"chars": 0}  # texto que llegó por streaming (para estimar la salida de una respuesta cortada)
+    if al_texto is not None:
+        _al_texto_medido = al_texto
+
+        def al_texto(trozo):
+            visto["chars"] += len(trozo or "")
+            _al_texto_medido(trozo)
+    if al_texto is not None and herramientas is not None:
+        # Entre rondas (texto, herramienta, texto) la burbuja pegaba "la abro.Uy": un espacio antes del texto nuevo.
+        _dicho = {"ultimo": "", "ronda": -1, "actual": 0}
+        _al_texto_crudo = al_texto
+
+        def al_texto(trozo):
+            if trozo and _dicho["ronda"] != _dicho["actual"]:
+                if _dicho["ultimo"] and not _dicho["ultimo"][-1].isspace() and not trozo[0].isspace():
+                    _al_texto_crudo(" ")
+                _dicho["ronda"] = _dicho["actual"]
+            if trozo:
+                _dicho["ultimo"] = trozo
+            _al_texto_crudo(trozo)
+    else:
+        _dicho = None
     try:
         for ronda in range(rondas):
+            if _dicho is not None:
+                _dicho["actual"] = ronda
             body["messages"] = msgs
             if herramientas is not None and ronda == rondas - 1:
                 body["tool_choice"] = {"type": "none"}  # última vuelta: tiene que contestar con lo que ya sabe
-            if not claude:
-                data = (_http_flujo_compat(body, api_key, timeout, al_texto) if al_texto is not None
-                        else _http_compat(body, api_key, timeout))
-            else:
-                data = _http_flujo(body, api_key, timeout, al_texto) if al_texto is not None else _pedir(body, api_key, timeout)
+            _vigilar_tope(model, body, web_search and claude, max_uses,
+                          en_curso=_costo_usado(model, uso_total))  # antes de cada ronda paga, no solo la primera
+            try:
+                if not claude:
+                    data = (_http_flujo_compat(body, api_key, timeout, al_texto) if al_texto is not None
+                            else _http_compat(body, api_key, timeout))
+                else:
+                    data = _http_flujo(body, api_key, timeout, al_texto) if al_texto is not None else _pedir(body, api_key, timeout)
+            except Exception as e:
+                # Respuesta cortada a la mitad: lo que ya se facturó (y el texto que se alcanzó a dar) se anota acá, una sola vez.
+                parcial = getattr(e, "uso_parcial", None)
+                if parcial:
+                    uso_cortado = _uso_de_respuesta({"usage": parcial})
+                    if not uso_cortado["output_tokens"] and visto["chars"]:
+                        uso_cortado["output_tokens"] = max(1, visto["chars"] // 3)
+                    uso_total = _sumar_uso(uso_total, uso_cortado)
+                raise
+            if ronda == 0:
+                anotar_cuenta("")      # contestó: la cuenta está bien
             uso_total = _sumar_uso(uso_total, _uso_de_respuesta(data))
             content = data.get("content") or []
             parcial = _texto_de_respuesta(data)
@@ -971,6 +1164,8 @@ def consultar(
                 break
             if any(b.get("type") == "server_tool_use" for b in content):
                 herramientas.marcar_lectura()  # lo que vino de la web tampoco puede disparar órdenes
+            # Cuántas herramientas pidió juntas: con más de una, la primera orden no puede dar el turno por terminado.
+            herramientas.juntas = sum(b.get("type") == "tool_use" for b in content)
             resultados = [{"type": "tool_result", "tool_use_id": b["id"], "content": herramientas.correr(b["name"], b.get("input"))}
                           for b in content if b.get("type") == "tool_use"]
             msgs = msgs + [{"role": "assistant", "content": content}, {"role": "user", "content": _tachar_contenido(resultados)}]
@@ -1016,8 +1211,9 @@ def consultar_texto(
     privacidad_web: bool = True,
     al_texto=None,
     herramientas=None,
+    imagen: bytes | None = None,
 ) -> dict:
-    """Atajo: system + historial opcional + mensaje de usuario (texto)."""
+    """Atajo: system + historial opcional + mensaje de usuario (texto). imagen: JPEG que va junto al texto."""
     msgs: list[dict] = []
     for t in historial or []:
         rol = t.get("rol") or t.get("role")
@@ -1026,7 +1222,13 @@ def consultar_texto(
             msgs.append({"role": rol if rol != "model" else "assistant", "content": texto})
         elif rol == "model" and isinstance(texto, str) and texto.strip():
             msgs.append({"role": "assistant", "content": texto})
-    msgs.append({"role": "user", "content": user})
+    if imagen:
+        import base64 as _b64
+        msgs.append({"role": "user", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": _b64.b64encode(imagen).decode()}},
+            {"type": "text", "text": user}]})
+    else:
+        msgs.append({"role": "user", "content": user})
     return consultar(
         system, msgs, modelo=modelo, max_tokens=max_tokens, temperature=temperature, sin_pensar=sin_pensar,
         timeout=timeout, nivel=nivel, cache_system=cache_system, key=key,

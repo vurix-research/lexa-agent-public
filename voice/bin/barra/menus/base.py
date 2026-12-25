@@ -249,7 +249,7 @@ class Layout:
         self.xi, self.wi = self.xi + pad, self.wi - 2 * pad
         self._gap = 0
 
-    def tarjeta_cerrar(self, gap=W.GAP, r=W.CARD_R):
+    def tarjeta_cerrar(self, gap=M.Si(20), r=W.CARD_R):   # 2026-12-20: más aire entre secciones (antes W.GAP)
         i, y0, xi, wi, pad = self._tj
         self.xi, self.wi = xi, wi
         y1 = self.y - self._gap + pad

@@ -89,7 +89,7 @@ def _escritorio(env):
     return partes[0].lower(), partes[0]
 
 
-def detectar_sistema(env=None, hyprwhspr_fn=None, microfono_fn=None):
+def detectar_sistema(env=None, hyprwhspr_fn=None, microfono_fn=None, teclas_fn=None):
     """Qué anda en esta compu. Nunca falla: sin datos devuelve lo que pudo.
 
     Devuelve dict: escritorio, nombre, hyprwhspr, microfono, f12, dictado, mensaje, mic_mensaje.
@@ -112,12 +112,20 @@ def detectar_sistema(env=None, hyprwhspr_fn=None, microfono_fn=None):
             mic = estado_sistema.chequear_microfono().get("estado") == estado_sistema.OK
     except Exception:
         mic = False
-    es_hypr = esc == "hyprland"
-    f12 = es_hypr
-    dictado = es_hypr and hw
-    if es_hypr and hw:
+    f12 = esc == "hyprland"
+    if not f12:   # GNOME, KDE, Cinnamon…: el instalador también carga las teclas ahí
+        try:
+            if teclas_fn is None:
+                from flow_lexa import atajos_escritorio
+                f12 = bool(atajos_escritorio.tiene_actual(env))
+            else:
+                f12 = bool(teclas_fn())
+        except Exception:
+            f12 = False
+    dictado = f12 and hw
+    if dictado:
         msg = tx.SISTEMA_HYPR_OK.format(escritorio=nombre)
-    elif es_hypr:
+    elif f12:
         msg = tx.SISTEMA_HYPR_SIN_HW.format(escritorio=nombre)
     elif nombre:
         msg = tx.SISTEMA_OTRO.format(escritorio=nombre)
@@ -201,6 +209,8 @@ def probar_clave(tipo, valor):
             return claves.probar_groq(valor)
         if tipo == "xai":
             return claves.probar_xai(valor)
+        if tipo == "eleven":
+            return claves.probar_eleven(valor)
         return claves.probar_ia(tipo, valor) if tipo != "anthropic" else claves.probar_anthropic(valor)
     except Exception:
         return claves.SIN_RED
@@ -214,7 +224,7 @@ def resumen_lineas(estado):
     return [
         (tx.ARRANQUE_P_IDIOMA, idioma),
         (tx.IA_TIT, si if (estado.get("ia") or estado.get("anthropic")) else no),
-        (tx.CLAVES_GROQ, si if estado.get("groq") else no),
+        (tx.ARRANQUE_RES_GROQ, si if estado.get("groq") else no),
         (tx.CLAVES_GCAL, si if estado.get("gcal") else no),
         (tx.OBSIDIAN_CARPETA, estado.get("obsidian") or no),
         (tx.ARRANQUE_P_MIC, si if estado.get("microfono") else no),

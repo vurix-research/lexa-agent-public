@@ -277,8 +277,7 @@ def _boton(cr, x, y, w, h, etiqueta, prim, hover=False):
         _W.claro(cr, x, y, w, h, r, .20)
     else:
         _rect_redondo(cr, x, y, w, h, r, C.RELLENO)
-    if hover:
-        _rect_redondo(cr, x, y, w, h, r, C.con_alfa((1, 1, 1), .06) if prim else C.HOVER)
+    _W.hover_suave(cr, x, y, w, h, r, hover, C.con_alfa((1, 1, 1), .06) if prim else C.HOVER)
     tw, th = _medir_t(cr, etiqueta, T_CUERPO, 600, 10 ** 4)
     _poner_t(cr, etiqueta, x + (w - tw) / 2, y + (h - th) / 2, T_CUERPO, C.SOBRE_CLARO if prim else C.TEXTO_C, 600, w)
 

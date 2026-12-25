@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""voz-dibujo "UNA CASA CON ARBOL": Lexa lo dibuja y se ve aparecer trazo por trazo en una ventana del navegador.
+
+La IA rápida escribe el dibujo (alrededor de 1 centavo) y queda en ~/Pictures/Dibujos de Lexa como .html y .svg. Lo que
+escribe la IA no se abre tal cual: se rearma acá con una lista cerrada de formas, sin código, links ni imágenes de afuera.
+VOZ_DIBUJO_PRUEBA=1: no abre nada, imprime el archivo. VOZ_DIBUJO_FAKE=archivo.svg: sin IA.
+"""
+import datetime
+import html
+import os
+import re
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from urllib.parse import unquote_plus
+
+AQUI = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, AQUI)
+FORMAS = {"g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon"}
+ATRIBUTOS = {"d", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry", "width", "height", "points", "transform", "fill", "stroke",
+             "stroke-width", "stroke-linecap", "stroke-linejoin", "opacity", "fill-opacity"}
+VALOR = re.compile(r"[\w\s.,#()%+-]{1,4000}")
+SISTEMA = ("Dibujás en SVG. Contestá solo un <svg viewBox=\"0 0 800 600\"> con entre 15 y 45 formas simples (path, rect, circle, ellipse, line, "
+           "polyline, polygon, g), colores planos en #hex y fondo completo. Ordenalas como las dibujaría una persona: fondo, formas grandes, detalles. "
+           "Sin texto, degradés, estilos, defs ni comentarios.")
+
+
+def hablar(t):
+    if os.environ.get("VOZ_DIBUJO_PRUEBA") == "1":
+        print("[dice]", t)
+    else:
+        subprocess.Popen(["voz-hablar", t], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def limpio(svg):
+    """El dibujo rearmado con lo permitido: (texto svg, cantidad de formas). ValueError si no es un dibujo."""
+    m = re.search(r"<svg\b.*</svg>", svg, re.S)
+    if not m or re.search(r"<!(?:DOCTYPE|ENTITY)", m.group(), re.I):
+        raise ValueError("no es un svg")
+    try:
+        raiz = ET.fromstring(m.group())
+    except ET.ParseError as e:
+        raise ValueError(str(e))
+    n = 0
+
+    def copiar(e):
+        nonlocal n
+        partes = []
+        for h in e:
+            tag = h.tag.rsplit("}", 1)[-1] if isinstance(h.tag, str) else ""
+            if tag not in FORMAS or n > 300:
+                continue
+            at = "".join(f' {k}="{html.escape(v)}"' for k, v in h.attrib.items() if k in ATRIBUTOS and VALOR.fullmatch(v) and "url" not in v.lower())
+            if tag == "g":
+                partes.append(f"<g{at}>{copiar(h)}</g>")
+            else:
+                n += 1
+                partes.append(f'<{tag}{at} class="t" style="animation-delay:{n * 0.13:.2f}s"/>')
+        return "".join(partes)
+    cuerpo = copiar(raiz)
+    if n < 3:
+        raise ValueError("vacío")
+    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600">{cuerpo}</svg>', n
+
+
+def pedir(q):
+    fake = os.environ.get("VOZ_DIBUJO_FAKE")
+    if fake:
+        return Path(fake).read_text(encoding="utf-8")
+    import voz_llm
+    if not voz_llm.permitir("dibujo"):
+        return None
+    return voz_llm.consultar_texto(SISTEMA, f"Dibujá: {q}", modelo=voz_llm.modelo_rapido(), max_tokens=6000, sin_pensar=True, timeout=60).get("texto") or ""
+
+
+def main():
+    q = " ".join(unquote_plus(" ".join(sys.argv[1:])).split())[:200]
+    if not q:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    try:
+        crudo = pedir(q)
+        if crudo is None:       # sin presupuesto: permitir() ya avisó
+            return 1
+        svg, _ = limpio(crudo)
+    except Exception as e:
+        print("voz-dibujo:", type(e).__name__, str(e)[:120], file=sys.stderr)
+        hablar("No me salió el dibujo.")
+        return 1
+    carpeta = Path(os.environ.get("VOZ_DIBUJO_DIR") or Path.home() / "Pictures" / "Dibujos de Lexa")
+    carpeta.mkdir(parents=True, exist_ok=True)
+    base = carpeta / (re.sub(r"[^\w]+", "-", q.lower()).strip("-")[:40] + datetime.datetime.now().strftime("-%Y%m%d-%H%M%S"))
+    base.with_suffix(".svg").write_text(re.sub(r' class="t" style="[^"]*"', "", svg), encoding="utf-8")
+    pagina = base.with_suffix(".html")
+    pagina.write_text(f"""<!DOCTYPE html><html lang="es"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>{html.escape(q)}</title>
+<style>html,body{{margin:0;height:100%;background:#fff}}svg{{display:block;width:100vw;height:100vh}}
+.t{{opacity:0;animation:t .35s ease-out forwards}}@keyframes t{{to{{opacity:1}}}}
+@media (prefers-reduced-motion:reduce){{.t{{animation:none;opacity:1}}}}</style>{svg}</html>
+""", encoding="utf-8")
+    if os.environ.get("VOZ_DIBUJO_PRUEBA") == "1":
+        print(pagina)
+        return 0
+    from importlib.machinery import SourceFileLoader
+    nav = SourceFileLoader("voz_youtube", os.path.join(AQUI, "voz-youtube")).load_module().navegador_por_defecto()
+    abrir = os.path.join(AQUI, "voz-abrir")
+    cmd = [abrir, "--", nav, "--new-window", pagina.as_uri()] if nav and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and os.access(abrir, os.X_OK) \
+        else ["xdg-open", pagina.as_uri()]
+    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

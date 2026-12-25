@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Órdenes con tiempo: "en 20 segundos abrí Spotify", "bajá el volumen en 5 minutos". Sin IA (0 USD).
+  voz-luego poner SEGUNDOS b64:ORDEN   espera, muestra la cuenta final y corre la orden como si la dijeras en ese momento
+  voz-luego cancelar                   descarta todo lo que está esperando
+  voz-luego lista
+La orden vuelve a pasar por `voz --texto`: lo que pide permiso lo sigue pidiendo. No sobrevive a un reinicio.
+Pruebas: VOZ_LUEGO_EJECUTAR reemplaza a voz (recibe la orden)."""
+import base64
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+import voz_path  # noqa: F401,E402
+import voz_aviso  # noqa: E402
+
+CARPETA = os.path.join(voz_aviso._run_base(), "voz", "luego")
+TOPE = 6 * 3600
+MAX_JUNTAS = 10
+
+
+def avisar(msg, segundos=5):
+    print(msg, flush=True)
+    voz_aviso.aviso("Lexa", msg, segundos=segundos, id="lexa")
+
+
+def vivas():
+    """[(pid, dato)] de lo que está esperando; borra lo que quedó de procesos muertos."""
+    r = []
+    try:
+        nombres = os.listdir(CARPETA)
+    except OSError:
+        return r
+    for n in nombres:
+        ruta = os.path.join(CARPETA, n)
+        try:
+            pid = int(n.split(".")[0])
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                if b"voz-luego" not in f.read():
+                    raise OSError
+            with open(ruta, encoding="utf-8") as f:
+                r.append((pid, json.load(f)))
+        except (OSError, ValueError):
+            try:
+                os.unlink(ruta)
+            except OSError:
+                pass
+    return sorted(r, key=lambda x: x[1].get("cuando", 0))
+
+
+def cuanto(s):
+    h, m, s = s // 3600, s % 3600 // 60, s % 60
+    partes = [f"{n} {u}{'' if n == 1 else 's'}" for n, u in ((h, "hora"), (m, "minuto"), (s, "segundo")) if n]
+    return " y ".join(partes) or "un momento"
+
+
+def poner(segundos, orden):
+    if not 1 <= segundos <= TOPE or not orden.strip():
+        avisar("Eso es mucho tiempo: agendalo.")
+        return 2
+    if len(vivas()) >= MAX_JUNTAS:
+        avisar("Ya tengo muchas órdenes esperando.")
+        return 1
+    os.makedirs(CARPETA, mode=0o700, exist_ok=True)
+    fin = time.monotonic() + segundos
+    ruta = os.path.join(CARPETA, f"{os.getpid()}.json")
+
+    def salir(*_):
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, salir)
+    try:
+        with open(ruta, "w", encoding="utf-8") as f:
+            json.dump({"orden": orden, "cuando": time.time() + segundos}, f, ensure_ascii=False)
+        avisar(f"En {cuanto(segundos)}: {orden}")
+        for falta in (3, 2, 1):
+            if segundos > 5:
+                time.sleep(max(0, fin - falta - time.monotonic()))
+                avisar(f"{falta}… {orden}", 2)
+        time.sleep(max(0, fin - time.monotonic()))
+    finally:
+        try:
+            os.unlink(ruta)
+        except OSError:
+            pass
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    fijo = os.environ.get("VOZ_LUEGO_EJECUTAR")
+    return subprocess.run([fijo, orden] if fijo else [os.path.join(BIN, "voz"), "--texto", orden], stdin=subprocess.DEVNULL).returncode
+
+
+def cancelar():
+    v = vivas()
+    for pid, _ in v:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    avisar("Cancelado: " + " · ".join(d.get("orden", "") for _, d in v) if v else "No había nada esperando.")
+    return 0
+
+
+def main(a):
+    if len(a) == 3 and a[0] == "poner" and a[1].isdigit() and a[2].startswith("b64:"):
+        return poner(int(a[1]), base64.urlsafe_b64decode(a[2][4:]).decode("utf-8"))
+    if a == ["cancelar"]:
+        return cancelar()
+    if a == ["lista"]:
+        for _, d in vivas():
+            print(f"{max(0, int(d.get('cuando', 0) - time.time()))} s  {d.get('orden', '')}")
+        return 0
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

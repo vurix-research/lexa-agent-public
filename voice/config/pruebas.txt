@@ -246,7 +246,7 @@ entrá a youtube y buscá recetas de pizza=>setsid -f xdg-open "https://www.yout
 ¿Qué es el chagla?=>setsid -f voz-modo-charla
 mudo chala=>setsid -f voz-modo-charla
 buscame una charla de TED=>voz-buscar "una+charla+de+ted"
-abrí el documento presupuesto=>voz-manos abrir-doc presupuesto
+abrí el documento presupuesto=>setsid -f voz-archivos voz 'abri el documento presupuesto'
 negrita=>voz-manos tecla negrita
 copiá=>voz-manos tecla copiar
 selecciona todo=>voz-manos tecla seleccionar-todo
@@ -456,3 +456,7 @@ Lexa, vivo en San Miguel de Tucumán=>voz-clima 'vivo en San Miguel de Tucuman'
 my city is Austin=>voz-clima 'my city is Austin'
 vivo en una casa linda=>NOMATCH
 abrí la ventana que hace calor=>NOMATCH
+# 17/12/2026: pausar solo si se dijo
+bajá la música=>voz-media bajar
+poné música de Spotify=>voz-media play spotify
+pausá la música de Spotify=>voz-media pausa spotify

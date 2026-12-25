@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Instala Whisper large-v3-turbo en la compu para que Lexa transcriba con la placa de video (whisper.cpp + Vulkan).
+# Baja ~600 MB (el modelo) y compila unos 2 minutos. No necesita sudo: lo que falta para compilar se baja a ~/.cache.
+# Necesita: git, gcc, make, glslc (paquete shaderc) y una placa con Vulkan (vulkan-radeon / vulkan-intel / nvidia).
+# Uso: voz-whisper-instalar            instala y prende el servicio
+#      voz-whisper-instalar --quitar   lo apaga y borra (Lexa vuelve a Groq y Parakeet sola)
+set -euo pipefail
+DEST="${VOZ_WHISPER_DIR:-$HOME/.local/share/voz-lexa/whisper}"
+OBRA="${VOZ_WHISPER_OBRA:-$HOME/.cache/voz-motores}"
+UNITS="$HOME/.config/systemd/user"
+WHISPER_COMMIT=c331e9c          # el medido el 2026-12-24
+MODELO_URL=https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin
+
+if [ "${1:-}" = "--quitar" ]; then
+    systemctl --user disable --now voz-whisper-local.service 2>/dev/null || true
+    rm -f "$UNITS/voz-whisper-local.service" "$DEST/whisper-server" "$DEST/modelo.bin"
+    echo "Listo: Whisper local quitado."
+    exit 0
+fi
+for c in git gcc make glslc; do
+    command -v "$c" >/dev/null || { echo "Falta $c (glslc viene en el paquete shaderc)."; exit 1; }
+done
+mkdir -p "$OBRA/modelos" "$DEST"
+cd "$OBRA"
+if ! command -v cmake >/dev/null && [ ! -x herr/bin/cmake ]; then
+    python3 -m venv herr && herr/bin/pip -q install cmake
+fi
+export PATH="$OBRA/herr/bin:$PATH"
+[ -d whisper.cpp ] || git clone -q https://github.com/ggml-org/whisper.cpp
+git -C whisper.cpp cat-file -e "$WHISPER_COMMIT" 2>/dev/null || git -C whisper.cpp fetch -q --unshallow 2>/dev/null || git -C whisper.cpp fetch -q
+git -C whisper.cpp checkout -q "$WHISPER_COMMIT"
+for r in Vulkan-Headers SPIRV-Headers; do      # solo cabeceras: evitan pedir sudo para instalarlas
+    [ -d "$r" ] || git clone -q --depth 1 "https://github.com/KhronosGroup/$r"
+    cmake -S "$r" -B "$r/build" -DCMAKE_INSTALL_PREFIX="$OBRA/pref" >/dev/null
+    cmake --install "$r/build" >/dev/null
+done
+cmake -S whisper.cpp -B whisper.cpp/build-fijo -DGGML_VULKAN=1 -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$OBRA/pref" -DVulkan_INCLUDE_DIR="$OBRA/pref/include" >/dev/null
+cmake --build whisper.cpp/build-fijo -j "$(nproc)" --target whisper-server >/dev/null
+[ -s modelos/ggml-large-v3-turbo-q5_0.bin ] || curl -fL --progress-bar -o modelos/ggml-large-v3-turbo-q5_0.bin "$MODELO_URL"
+install -m 755 whisper.cpp/build-fijo/bin/whisper-server "$DEST/whisper-server"
+cp -f modelos/ggml-large-v3-turbo-q5_0.bin "$DEST/modelo.bin"
+mkdir -p "$UNITS"
+cat > "$UNITS/voz-whisper-local.service" <<UNIDAD
+[Unit]
+Description=Lexa: Whisper turbo en la compu (transcribe con la placa de video, el audio no sale de acá)
+
+[Service]
+ExecStart=$DEST/whisper-server -m $DEST/modelo.bin --host 127.0.0.1 --port 18177 -t 8 -l es -nt
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+UNIDAD
+systemctl --user daemon-reload
+systemctl --user enable voz-whisper-local.service
+systemctl --user restart voz-whisper-local.service
+echo "Listo: Whisper turbo prendido en la compu. Probalo: voz_whisper_local.py archivo.wav"

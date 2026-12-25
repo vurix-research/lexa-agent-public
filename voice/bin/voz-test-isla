@@ -262,8 +262,8 @@ prueba(f"alto de línea del párrafo = 27.7 (14x1.4xK): {lo.get_size()[1] / isla
 
 # ---- cinta (Opción A "Oído abierto"): alto 56, estado -> escena, tiempo, karaoke, tarjeta aparte
 prueba("cinta: escena registrada con alto 56 px reales (sin K)", isla.ESCENAS["cinta"][0] == 56 and isla.alto_escena("cinta") == 56)
-prueba("cinta: 520 de ancho, 10 px a la tarjeta; otras escenas siguen con PW", isla.CINTA_W == 520 and isla.CINTA_GAP == 10
-       and isla.ancho_escena("cinta") == 520 and isla.ancho_escena("escuchando") == isla.PW)
+prueba("cinta: 520 de ancho, 10 px a la tarjeta; otras escenas siguen con PW", isla.CINTA_W == 300 and isla.TARJETA_W == 520 and isla.CINTA_GAP == 10
+       and isla.ancho_escena("cinta") == 300 and isla.ancho_escena("escuchando") == isla.PW)
 prueba("cinta: oido/escuchando/pensando/hablando con charla on -> prendido",
        all(isla.oido_prendido({"charla": "on", "estado": e}) for e in ("oido", "escuchando", "pensando", "hablando")))
 prueba("cinta: charla off/pausa/sin charla -> no prendido", not any(isla.oido_prendido({"charla": c, "estado": "oido"}) for c in ("off", "pausa", None))
@@ -276,8 +276,8 @@ prueba("cinta: sin oído, escuchando/pensando siguen con su panel", isla.escena_
 prueba("cinta: escena 'cinta' explícita (forzada) se respeta", isla.escena_de({"escena": "cinta", "estado": "oido"}) == "cinta")
 prueba("cinta: tiempo del oído h:mm:ss en mono", [isla.tiempo_oido(s) for s in (0, 59.9, 3725, 36000, None)] == ["0:00:00", "0:00:59", "1:02:05", "10:00:00", "0:00:00"])
 g_ = isla.cinta_geometria()
-prueba("cinta: Nudo centrado a 12+20 px, botón 28 redondo pegado a 14 px del borde, espacio central 64..394",
-       g_["nudo"] == (32.0, 28.0) and g_["boton"] == (478, 14.0, 28) and g_["slot"] == (64, 394) and g_["boton"][0] + g_["boton"][2] <= 520 - 14)
+prueba("cinta: Nudo centrado a 12+20 px, botón 28 redondo pegado a 14 px del borde, espacio central 64..174",
+       g_["nudo"] == (32.0, 28.0) and g_["boton"] == (258, 14.0, 28) and g_["slot"] == (64, 174) and g_["boton"][0] + g_["boton"][2] <= 300 - 14)
 prueba("cinta: palabras del subtítulo (dict, con o sin palabra activa)", isla._palabras_subtitulo({"subtitulo": {"texto": "Hola che", "palabra": 1}}) == (["Hola", "che"], 1)
        and isla._palabras_subtitulo({"subtitulo": "Hola"}) == (["Hola"], None) and isla._palabras_subtitulo({}) == ([], None))
 for est_ in ("oido", "escuchando", "pensando", "hablando"):
@@ -319,7 +319,7 @@ def cuadros_cinta(datos, n=150):
     s_.flush()
     return c_, s_
 ctx_c, sf_c = cuadros_cinta({"estado": "oido", "charla": "on", "oido_seg": 75, "datos": ag})
-prueba(f"cinta: panel a 56 px de alto y 520 de ancho ({ctx_c.ph.valor:.1f} x {ctx_c.pw.valor:.1f})", abs(ctx_c.ph.valor - 56) < 0.5 and abs(ctx_c.pw.valor - 520) < 0.5)
+prueba(f"cinta: panel a 56 px de alto y 300 de ancho ({ctx_c.ph.valor:.1f} x {ctx_c.pw.valor:.1f})", abs(ctx_c.ph.valor - 56) < 0.5 and abs(ctx_c.pw.valor - 300) < 0.5)
 dat_c, st_c = sf_c.get_data(), sf_c.get_stride()
 def opaco(y0, y1, x0=200, x1=700):
     return any(dat_c[y * st_c + x * 4 + 3] for y in range(y0, y1) for x in range(x0, x1))
@@ -331,8 +331,8 @@ prueba("cinta sin tabla: nada debajo de la tira (y>=140)", not opaco(140, 300))
 prueba("cinta sin tabla: la tira sigue en 56 px", abs(ctx_s.ph.valor - 56) < 0.5)
 # la forma de la tira y su botón de apagado
 prueba("cinta: el botón de apagado cae dentro de la tira (rect de superficie)",
-       (lambda r_: 220 <= r_[0] and r_[0] + r_[2] <= 680 and 83 <= r_[1] and r_[1] + r_[3] <= 139)(
-           (isla.CX - isla.CINTA_W / 2 + 418 - 4, isla.BARRA["yb"] + 14 - 4, 36, 36)))
+       (lambda r_: 300 <= r_[0] and r_[0] + r_[2] <= 600 and 83 <= r_[1] and r_[1] + r_[3] <= 139)(
+           (isla.CX - isla.CINTA_W / 2 + 258 - 4, isla.BARRA["yb"] + 14 - 4, 36, 36)))
 
 
 # ---- botón Oído (reemplaza al botón Charla de la barra): "Activar oído" apagado, "Oído" + h:mm:ss prendido

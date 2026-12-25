@@ -7,6 +7,12 @@ Cómo mira: `pactl -f json list source-outputs` (anda con PipeWire y con PulseAu
 escritorio). Es una llamada cuando una app con nombre tiene un stream de entrada conectado a un
 micrófono (no al monitor de un parlante) durante ARRANQUE_S segundos.
 
+Navegadores: tomar el micrófono no alcanza (dictarle a Claude, ChatGPT o un audio de WhatsApp también
+lo toman). Cuentan como llamada solo si hay una pestaña de reunión a la vista (Meet, Zoom, Teams...) o si
+el navegador además está reproduciendo audio (la otra persona), la ventana enfocada no es un chat de IA y no
+hay una serie o un video abierto (Netflix, YouTube...).
+Ver reuniones_web().
+
 No cuenta: el dictado (hyprwhspr, que se ve como un Python sin nombre), Lexa escuchando o charlando (parec / pw-record de los scripts
 voz-*), el propio grabador (pw-record), los nodos de cancelación de eco (lexa_eco_*), medidores de
 volumen ni grabadoras comunes. Lista en IGNORADAS y _es_interno().
@@ -45,9 +51,25 @@ IGNORADAS = frozenset((
     "qpwgraph", "carla", "wireplumber", "pipewire", "gnome-shell", "gnome-control-center",
     "gnome-settings-daemon", "plasmashell", "kmix", "systemsettings", "kwin_wayland", "quickshell",
     "noctalia", "waybar", "xdg-desktop-portal",
-    # Lexa
-    "lexa", "flow-lexa",
+    # Lexa y apps de escritorio de asistentes (dictarles no es una llamada)
+    "lexa", "flow-lexa", "claude", "chatgpt",
 ))
+
+# Claves de navegador: con ellos el micrófono solo no alcanza para decir «llamada» (ver reuniones_web).
+NAVEGADORES = frozenset((
+    "firefox", "firefox-bin", "librewolf", "zen", "zen-bin", "chrome", "google-chrome", "chromium",
+    "brave", "brave-browser", "msedge", "vivaldi-bin", "opera", "epiphany",
+))
+# Título de pestaña (el de la ventana del navegador) que delata una reunión.
+_REUNION = re.compile(r"(^|\s)meet\s*[-–—:]|google meet|\bzoom\b|microsoft teams|\bteams\b|jitsi|webex|"
+                      r"whereby|goto ?meeting|\bhuddle\b|discord|slack|skype|facetime|bluejeans|ringcentral|dialpad|"
+                      r"zoho meeting|streamyard|riverside|livestorm|gather\.town|vdo\.ninja|\bjami\b", re.I)
+# Chats de IA: dictarles o hablarles en modo voz no es una reunión.
+_IA = re.compile(r"\bclaude\b|chatgpt|\bgemini\b|perplexity|\bgrok\b|copilot|notebooklm", re.I)
+
+# Series, películas y videos: lo que suena es el video, no otra persona.
+_VIDEO = re.compile(r"\bnetflix\b|youtube|prime video|disney\s?\+|\b(hbo )?max\b|\bhulu\b|\btwitch\b|crunchyroll|"
+                    r"paramount\+|peacock|apple tv|\bplex\b|jellyfin|\bvimeo\b|\bmubi\b|\bflow tv\b", re.I)
 
 # Rastros en la línea de comandos del proceso dueño del stream: dictado, voz de Lexa, grabador.
 _INTERNOS = ("hyprwhspr", "voz-", "voz_", "flow-lexa", "flow_lexa", "voz-lexa")
@@ -212,6 +234,58 @@ def apps_con_microfono(salidas, fuentes=None, cmdline=_cmdline):
     return list(apps.values())
 
 
+def apps_reproduciendo(entradas):
+    """De `pactl -f json list sink-inputs`, las claves de apps que están sonando (no en pausa)."""
+    out = set()
+    for s in entradas or []:
+        if not isinstance(s, dict) or s.get("corked"):
+            continue
+        p = s.get("properties") or {}
+        quien = identificar(p) if isinstance(p, dict) else None
+        if quien:
+            out.add(quien[0])
+    return out
+
+
+def _es_ventana_navegador(clase, titulo):
+    c = (clase or "").lower()
+    t = (titulo or "").lower()
+    return any(n in c for n in NAVEGADORES) or any(
+        t.endswith(n.lower()) for n in ("Google Chrome", "Chromium", "Brave", "Mozilla Firefox", "LibreWolf",
+                                        "Zen Browser", "Microsoft Edge", "Vivaldi", "Opera"))
+
+
+def reuniones_web(apps, sonando, ventanas):
+    """Deja de `apps` los navegadores que no están en una reunión; las apps nativas pasan igual.
+
+    sonando: claves con audio saliendo (apps_reproduciendo). ventanas: [{clase, titulo, enfocada}] de las
+    ventanas abiertas; vacía si el escritorio no lo dice (entonces decide solo el audio).
+    """
+    webs = [v for v in ventanas or [] if _es_ventana_navegador(v.get("clase"), v.get("titulo"))]
+    hay_reunion = any(_REUNION.search(v.get("titulo") or "") for v in webs)
+    hay_video = any(_VIDEO.search(v.get("titulo") or "") for v in webs)
+    enfocada_ia = any(v.get("enfocada") and _IA.search(v.get("titulo") or "") for v in webs)
+    out = []
+    for a in apps or []:
+        if a["clave"] not in NAVEGADORES:
+            out.append(a)
+        elif hay_reunion or (a["clave"] in sonando and not enfocada_ia and not hay_video):
+            out.append(a)
+    return out
+
+
+def _ventanas():
+    """Ventanas abiertas según Hyprland. Otro escritorio o falla: lista vacía."""
+    cmd = [os.environ.get("FLOW_LEXA_HYPRCTL") or "hyprctl", "clients", "-j"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=2, check=False)
+        d = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else []
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    return [{"clase": str(c.get("class") or ""), "titulo": str(c.get("title") or ""),
+             "enfocada": c.get("focusHistoryID") == 0} for c in d if isinstance(c, dict)]
+
+
 def _pactl(*args):
     cmd = [os.environ.get("FLOW_LEXA_PACTL") or "pactl", "-f", "json", *args]
     try:
@@ -230,7 +304,10 @@ def leer_apps():
         return []
     if not apps_con_microfono(salidas):       # nada parece una llamada: no hace falta mirar las fuentes
         return []
-    return apps_con_microfono(salidas, _pactl("list", "sources") or [])
+    apps = apps_con_microfono(salidas, _pactl("list", "sources") or [])
+    if not any(a["clave"] in NAVEGADORES for a in apps):
+        return apps
+    return reuniones_web(apps, apps_reproduciendo(_pactl("list", "sink-inputs") or []), _ventanas())
 
 
 class Vigia:

@@ -20,6 +20,7 @@ T_ORDEN = 25             # s esperando a `voz --texto`
 T_CHARLA = 40            # s esperando a voz-charla
 CIERRE_ORDEN_S = 20      # el panel de una orden se cierra solo
 ANTIREBOTE_S = 2.5       # la burbuja/oído tardan en abrir o cerrar
+ESPERA_CAMBIO_S = 10     # voz-ir-a anota qué cambió hasta ~7 s después de la orden
 REFRESCO_S = 1.2         # estado() lee archivos y pids: no más seguido
 
 
@@ -102,8 +103,10 @@ def buscar_respuesta(frase, previas, leer=None):
 
 
 def texto_de_orden(o):
-    return lexa.resultado_legible(o.get("frase"), o.get("resultado_crudo") or o.get("resultado"),
-                                  o.get("tipo"), o.get("dato"))
+    """Lo que Lexa entendió: «Entendí: Abrí YouTube · IA». Si no fue una orden, solo el resultado."""
+    que = lexa.resultado_legible(o.get("frase"), o.get("resultado_crudo") or o.get("resultado"),
+                                 o.get("tipo"), o.get("dato"))
+    return tx.BARRA_ENTENDI.format(que=que) if o.get("tipo") in lexa._OK else que
 
 
 def ejecutar_orden(frase, voz=None, leer=None, popen=None, espera_log=1.5, paso=0.25):
@@ -194,6 +197,7 @@ class BarraLexa:
         self._modo = None          # "orden" | "charla"
         self._gen = 0              # invalida cierres automáticos viejos
         self._encima = False
+        self._cambio = None        # t0 de lo que se puede deshacer desde el panel
 
         # Va dentro del recuadro de la página Lexa (montar()): el logo y el estado ya están ahí.
         self.controles = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(12))
@@ -203,7 +207,7 @@ class BarraLexa:
         self.campo = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(10))
         self.campo.add_css_class("campo-lexa")
         self.campo.set_hexpand(True)
-        self.cuerpo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(8))
+        self.cuerpo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)   # sin spacing: cerrado, el panel corría el campo 4 px
         self.cuerpo.set_hexpand(True)
         self.cuerpo.append(self.campo)
         self.widget = self.cuerpo
@@ -249,8 +253,7 @@ class BarraLexa:
         self.campo.append(self._entry)
 
         self._b_charla = Gtk.Button(label=tx.CHARLAR)
-        self._b_charla.add_css_class("boton-principal")
-        self._b_charla.add_css_class("boton-acceso")
+        self._b_charla.add_css_class("boton-vidrio")   # un solo botón destacado: Hablar
         self._b_charla.set_valign(Gtk.Align.CENTER)
         self._b_charla.set_tooltip_text(tx.BARRA_CHARLAR_TIP)
         self._marcar(self._b_charla, self._al_charlar)
@@ -287,6 +290,7 @@ class BarraLexa:
         rev.set_reveal_child(False)
         caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(8))
         caja.add_css_class("panel-lexa")
+        caja.set_margin_top(px(8))
         barra = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(6))
         barra.set_halign(Gtk.Align.END)
         b_cop = Gtk.Button(label=tx.BTN_COPIAR)
@@ -299,6 +303,13 @@ class BarraLexa:
         b_x.set_tooltip_text(tx.BTN_CERRAR)
         self._marcar(b_x, self.cerrar_panel)
         b_x.connect("clicked", lambda *_: self.cerrar_panel())
+        self._b_deshacer = Gtk.Button(label=tx.BTN_DESHACER)
+        self._b_deshacer.add_css_class("boton-vidrio")
+        self._b_deshacer.set_tooltip_text(tx.BARRA_DESHACER_TIP)
+        self._b_deshacer.set_visible(False)
+        self._marcar(self._b_deshacer, self._deshacer)
+        self._b_deshacer.connect("clicked", lambda *_: self._deshacer())
+        barra.append(self._b_deshacer)
         barra.append(b_cop)
         barra.append(b_x)
         self._hilo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(10))
@@ -331,6 +342,19 @@ class BarraLexa:
     def enfocar_campo(self):
         self._entry.grab_focus()
 
+    def escribir(self, frase):
+        """Deja una frase de ejemplo lista en el campo; se manda recién con Enter."""
+        self._entry.set_text(frase)
+        self._entry.grab_focus()
+        self._entry.set_position(-1)
+
+    def mandar(self, frase):
+        """Un ejemplo tocado: se escribe y se manda, sin esperar el Enter."""
+        if self._pensando:
+            return
+        self._entry.set_text(frase)
+        self._al_enter()
+
     def _bloquear(self, si):
         self._pensando = si
         self._entry.set_sensitive(not si)
@@ -349,22 +373,56 @@ class BarraLexa:
         self._items = [(frase, tx.BARRA_PENSANDO)]
         self._bloquear(True)
         self._pintar()
+        inicio = time.time()
 
         def trabajo():
             try:
                 ok, texto = ejecutar_orden(frase)
             except Exception:
                 ok, texto = False, tx.BARRA_NO_ENTENDI
-            self._GLib.idle_add(self._fin_orden, frase, texto)
+            self._GLib.idle_add(self._fin_orden, frase, texto, inicio if ok else None)
         threading.Thread(target=trabajo, daemon=True).start()
 
-    def _fin_orden(self, frase, texto):
+    def _fin_orden(self, frase, texto, inicio=None):
         self._items = [(frase, texto)]
         self._bloquear(False)
         self._pintar()
         self._gen += 1
         self._programar_cierre(self._gen)
+        if inicio is not None:
+            self._esperar_cambio(self._gen, inicio, time.monotonic() + ESPERA_CAMBIO_S)
         return False
+
+    def _esperar_cambio(self, gen, inicio, hasta):
+        """Muestra «Deshacer» cuando queda anotado qué cambió esta orden. Si no cambió nada, no aparece."""
+        def mirar():
+            if gen != self._gen or not self.panel_abierto():
+                return False
+            t0 = lexa.cambio_deshacible()
+            if t0 is not None and t0 >= inicio:
+                self._cambio = t0
+                self._b_deshacer.set_visible(True)
+                return False
+            return time.monotonic() < hasta
+        if mirar():
+            self._GLib.timeout_add(400, mirar)
+
+    def _deshacer(self):
+        t0, self._cambio = self._cambio, None
+        self._b_deshacer.set_visible(False)
+        if t0 is None:
+            return
+
+        def trabajo():
+            ok = lexa.deshacer_orden(t0)
+
+            def fin():
+                if self._modo == "orden" and self._items:
+                    self._items[-1] = (self._items[-1][0], tx.BARRA_DESHECHO if ok else tx.NO_DESHACER)
+                    self._pintar()
+                return False
+            self._GLib.idle_add(fin)
+        threading.Thread(target=trabajo, daemon=True).start()
 
     def _al_charlar(self):
         if self._pensando:
@@ -404,6 +462,8 @@ class BarraLexa:
     # -- panel --
     def _pintar(self):
         Gtk = self._Gtk
+        self._cambio = None
+        self._b_deshacer.set_visible(False)     # vuelve a aparecer solo si esta orden cambió algo
         hijo = self._hilo.get_first_child()
         while hijo is not None:
             sig = hijo.get_next_sibling()

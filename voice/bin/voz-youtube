@@ -3,6 +3,7 @@
 navegador) y abre lo que corresponde en el navegador por defecto del sistema (xdg-open). 0 tokens.
 
 Uso (lo llama voz desde comandos.txt; {q} llega con quote_plus):
+  voz-youtube buscar "la+cobra"   la búsqueda (en la ventana de YouTube ya abierta, si hay)
   voz-youtube poner  "la+cobra"   primer video de la búsqueda
   voz-youtube canal  "la+cobra"   página del canal
   voz-youtube ultimo "la+cobra"   último video del canal
@@ -44,12 +45,36 @@ def primer_video(html):
 
 
 def canal(q):
+    """El canal, recordado en ~/.cache/voz/canales.json: la segunda vez no lo busca (un pedido menos a internet)."""
+    import json
+    path = os.environ.get("VOZ_YOUTUBE_CANALES") or os.path.expanduser("~/.cache/voz/canales.json")
+    usar = not os.environ.get("VOZ_YOUTUBE_HTML") or os.environ.get("VOZ_YOUTUBE_CANALES")
+    clave, sabidos = " ".join(q.casefold().split()), {}
+    if usar:
+        try:
+            with open(path, encoding="utf-8") as f:
+                sabidos = json.load(f)
+            if re.fullmatch(re.escape(BASE) + r"/[\w@./%-]+", sabidos.get(clave) or ""):
+                return sabidos[clave]
+        except (OSError, ValueError, AttributeError):
+            sabidos = {}
     m = RE_CANAL.search(leer(f"{BASE}/results?search_query={quote_plus(q)}&sp={SOLO_CANALES}", "canales.html"))
-    return BASE + m.group(1) if m else None
+    url = BASE + m.group(1) if m else None
+    if url and usar:
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(dict(list({**sabidos, clave: url}.items())[-200:]), f, ensure_ascii=False)
+            os.replace(path + ".tmp", path)
+        except OSError:
+            pass
+    return url
 
 
 def resolver(accion, q):
     busqueda = f"{BASE}/results?search_query={quote_plus(q)}"
+    if accion == "buscar":
+        return busqueda
     if accion == "poner":
         return primer_video(leer(busqueda, "busqueda.html")) or busqueda
     url = canal(q)
@@ -63,7 +88,7 @@ def resolver(accion, q):
 
 
 def main():
-    if len(sys.argv) < 3 or sys.argv[1] not in ("poner", "canal", "ultimo"):
+    if len(sys.argv) < 3 or sys.argv[1] not in ("buscar", "poner", "canal", "ultimo"):
         print(__doc__.strip(), file=sys.stderr)
         sys.exit(2)
     q = unquote_plus(" ".join(sys.argv[2:])).strip()
@@ -73,9 +98,27 @@ def main():
     if os.environ.get("VOZ_YOUTUBE_PRUEBA") == "1":
         print(url)
         return
-    # xdg-open: el navegador por defecto del sistema (respeta $BROWSER).
-    subprocess.Popen(["xdg-open", url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    # Con LibreWolf o Chrome por defecto va por voz-abrir: si YouTube ya está abierto lo usa (no abre otra ventana
+    # en otro workspace); si no, ventana nueva grande en un workspace libre. Otro navegador: xdg-open, como antes.
+    nav = navegador_por_defecto()
+    abrir = os.path.join(os.path.dirname(os.path.realpath(__file__)), "voz-abrir")
+    if nav and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and os.access(abrir, os.X_OK):
+        cmd = [abrir, "--", nav, "--new-window", url]
+    else:
+        cmd = ["xdg-open", url]  # el navegador por defecto del sistema (respeta $BROWSER)
+    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def navegador_por_defecto():
+    if os.environ.get("BROWSER"):
+        return None
+    try:
+        r = subprocess.run(["xdg-settings", "get", "default-web-browser"], capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    d = r.stdout.strip().lower()
+    return "librewolf" if d.startswith("librewolf") else "google-chrome-stable" if d.startswith("google-chrome") else None
 
 
 if __name__ == "__main__":

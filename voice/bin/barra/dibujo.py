@@ -2,10 +2,11 @@
 La ventana GTK (app.py) y el modo `--prueba --png` usan exactamente esta misma función."""
 import math
 import os
+import time
 
 import cairo
 
-from . import colores as C, forma, iconos, medidas as M, texto
+from . import anim, colores as C, forma, iconos, medidas as M, texto
 from .avisos.logica import ticker_dnd
 
 ICONOS_BTN = {"buscar": "buscar"}
@@ -19,10 +20,11 @@ def icono_volumen(vol):
 
 
 def textos_barra(est):
-    """Textos que aparecen en la barra, en un solo lugar (para medir y dibujar)."""
+    """Textos que aparecen en la barra, en un solo lugar (para medir y dibujar).
+    Todo en mayúsculas y con la letra de "Lexa Agent" (uso real, 2026-12-24)."""
     b = est["bateria"]
     return {
-        "hora": est["hora"], "fecha": est["fecha"], "ram": est["ram"]["texto"],
+        "hora": est["hora"], "fecha": est["fecha"].upper(), "ram": est["ram"]["texto"].replace("GiB", "GB"),
         "bat": f"{int(b['pct'])}%" if b.get("presente") else "",
         "vol": f"{int(est['volumen']['pct'])}%",
     }
@@ -53,7 +55,9 @@ def disposicion(est, medir):
     wf = medir(t["fecha"])
     x = btn("fecha", "calendario", x, 2 * M.BB_PAD + wf, texto=t["fecha"]) + M.GAP_IZQ + M.Si(2)
     ws = est["ws"]
-    for i in range(1, ws["n"] + 1):
+    for i in range(1, max(ws["n"], M.WS_FIJOS) + 1):
+        if i > M.WS_FIJOS and i != ws["activo"] and i not in ws["ocupados"]:
+            continue                       # 1..6 siempre (uso real, 2026-12-20); del 7 en adelante solo si tienen ventanas
         w = M.WS_CELDA_ACT if i == ws["activo"] else M.WS_CELDA
         items.append(dict(id=f"ws{i}", tipo="ws", n=i, x=x, y=cy - M.BB_H / 2, w=w, h=M.BB_H,
                           activo=(i == ws["activo"]), ocupado=(i in ws["ocupados"])))
@@ -70,7 +74,7 @@ def disposicion(est, medir):
     pc = M.Si(8)          # padding de los botones con texto dentro de la cápsula
     ic = M.ICONO_BARRA
     partes = []
-    partes.append(("ram", "control", dict(icono="ram", texto=t["ram"]), 2 * pc + ic + M.BB_GAP + medir(t["ram"])))
+    partes.append(("ram", "control", dict(icono="ram", texto=t["ram"]), 2 * pc + ic + M.BB_GAP + medir(t["ram"])))   # el usuario quiere la RAM a la vista (2026-12-20)
     if est["bateria"].get("presente"):
         partes.append(("bat", "bateria", dict(bateria=True, texto=t["bat"]),
                        2 * pc + iconos.ancho_bateria(ic) + M.BB_GAP + medir(t["bat"])))
@@ -170,6 +174,42 @@ def _pastilla(cr, x, y, w, h, r=None):
     cr.close_path()
 
 
+RUEDAN = {"hora", "fecha", "ram", "bat"}      # el volumen ya cuenta suave (app.animar_volumen): no rueda
+
+
+def _texto_rueda(cr, it, x, cy, col):
+    """Texto de un botón de la barra. En hora, fecha, RAM y batería los caracteres que cambian ruedan (como iOS): el
+    viejo sube y se apaga, el nuevo entra desde abajo; si el número bajó, al revés. Lo que no cambia queda quieto."""
+    s = it["texto"]
+    r = anim.rodar(("b", it["id"]), s) if it["id"] in RUEDAN else None
+    if r is None:
+        texto.dibujar_centrado(cr, s, x, cy, M.T_BARRA, col, 500, False, True, True)
+        return
+    viejo, u = r
+    n = 0
+    while n < min(len(s), len(viejo)) and s[n] == viejo[n]:
+        n += 1
+    fijo = s[:n]
+    wf = texto.medir(cr, fijo, M.T_BARRA, 500, False, True, True) if fijo else 0
+    if fijo:
+        texto.dibujar_centrado(cr, fijo, x, cy, M.T_BARRA, col, 500, False, True, True)
+    try:
+        sube = float("".join(ch for ch in s if ch.isdigit()) or 0) >= float("".join(ch for ch in viejo if ch.isdigit()) or 0)
+    except ValueError:
+        sube = True
+    e = 1 - (1 - min(1.0, u)) ** 3
+    d = M.T_BARRA * .8 * (1 if sube else -1)
+    cr.save()
+    cr.rectangle(x + wf - 2, it["y"], it["w"], it["h"])
+    cr.clip()
+    a = col[3] if len(col) > 3 else 1.0
+    if viejo[n:]:
+        texto.dibujar_centrado(cr, viejo[n:], x + wf, cy - d * e, M.T_BARRA, col[:3] + (a * (1 - e),), 500, False, True, True)
+    if s[n:]:
+        texto.dibujar_centrado(cr, s[n:], x + wf, cy + d * (1 - e), M.T_BARRA, col[:3] + (a * e,), 500, False, True, True)
+    cr.restore()
+
+
 def _pintar_pieza(cr, it, est, ui):
     cy = it["y"] + it["h"] / 2
     if it["tipo"] == "cap":
@@ -198,13 +238,16 @@ def _pintar_pieza(cr, it, est, ui):
         cr.translate(it["x"] + it["w"] / 2, cy)
         cr.scale(esc[1], esc[1])
         cr.translate(-(it["x"] + it["w"] / 2), -cy)
-    # btn: fondo por estado (menú abierto > presionado > hover)
-    if est.get("menu") == it.get("menu") and it.get("menu"):
+    # btn: fondo por estado (menú abierto > presionado > hover); el hover aparece y se va con fundido (anim.nivel)
+    abierto = bool(est.get("menu") == it.get("menu") and it.get("menu"))
+    apretado = ui.get("presionado") == it["id"]
+    k = anim.nivel(("b", it["id"]), ui.get("hover") == it["id"] and not abierto and not apretado)
+    if abierto:
         fondo = C.SEL
-    elif ui.get("presionado") == it["id"]:
+    elif apretado:
         fondo = C.PRESS
-    elif ui.get("hover") == it["id"]:
-        fondo = C.HOVER
+    elif k > 0.002:
+        fondo = C.HOVER[:3] + (C.HOVER[3] * k,)
     else:
         fondo = None
     if fondo:
@@ -218,23 +261,26 @@ def _pintar_pieza(cr, it, est, ui):
     solo_icono = "texto" not in it
     if it.get("bateria"):
         b = est["bateria"]
-        pad = (it["w"] - iconos.ancho_bateria(ic) - M.BB_GAP - texto.medir(cr, it["texto"], M.T_BARRA, 500, False, True)) / 2
+        pad = (it["w"] - iconos.ancho_bateria(ic) - M.BB_GAP - texto.medir(cr, it["texto"], M.T_BARRA, 500, False, True, True)) / 2
         rell = C.OK if b.get("cargando") else (C.PELIGRO if b["pct"] <= 15 else None)
         iconos.dibujar_bateria(cr, x + pad, cy - ic / 2, ic, b["pct"], col, rell)
-        texto.dibujar_centrado(cr, it["texto"], x + pad + iconos.ancho_bateria(ic) + M.BB_GAP, cy, M.T_BARRA, col, 500, False, True)
+        _texto_rueda(cr, it, x + pad + iconos.ancho_bateria(ic) + M.BB_GAP, cy, col)
         return
     if it.get("icono"):
         if solo_icono:
             ix = x + (it["w"] - ic) / 2
         else:
-            wt = texto.medir(cr, it["texto"], M.T_BARRA, 500, False, True)
+            wt = texto.medir(cr, it["texto"], M.T_BARRA, 500, False, True, True)
             pad = (it["w"] - ic - M.BB_GAP - wt) / 2
             ix = x + pad
-        iconos.dibujar(cr, it["icono"], ix, cy - ic / 2, ic, col, trazo=1.3)
+        if it["id"] == "vol" and it["icono"] != "volNo":
+            iconos.dibujar_volumen(cr, ix, cy - ic / 2, ic, col, est["volumen"].get("pct", 0), trazo=1.3)
+        else:
+            iconos.dibujar(cr, it["icono"], ix, cy - ic / 2, ic, col, trazo=1.3)
         if not solo_icono:
-            texto.dibujar_centrado(cr, it["texto"], ix + ic + M.BB_GAP, cy, M.T_BARRA, col, 500, False, True)
+            _texto_rueda(cr, it, ix + ic + M.BB_GAP, cy, col)
     elif not solo_icono:
-        texto.dibujar_centrado(cr, it["texto"], x + M.BB_PAD, cy, M.T_BARRA, col, 500, False, True)
+        _texto_rueda(cr, it, x + M.BB_PAD, cy, col)
     if it.get("badge"):
         bx = it["x"] + it["w"] - M.BADGE_OFF - M.BADGE / 2
         by = it["y"] + M.BADGE_OFF + M.BADGE / 2 - M.Si(2)
@@ -310,6 +356,99 @@ class _ReservaChip:
         self.mod._ticker_item = self.orig
 
 
+WS_DUR = 0.38          # s: la pastilla del escritorio activo viaja al nuevo
+
+
+def _ease_out(u):
+    return 1 - (1 - u) ** 3
+
+
+def _ease_io(u):
+    return 4 * u ** 3 if u < .5 else 1 - (-2 * u + 2) ** 3 / 2
+
+
+def sin_animacion():
+    return os.environ.get("LEXA_SIN_ANIMACION") == "1"
+
+
+class Escritorios:
+    """Puntos de escritorios + pastilla del activo, animados (2026-12-20, detalle del reel: el borde de adelante sale
+    primero y el de atrás lo alcanza). Los puntos se corren suave a su lugar nuevo y los que aparecen/se van funden."""
+
+    def __init__(self):
+        self.obj, self.desde, self.t0 = None, None, 0.0
+
+    @staticmethod
+    def _foto(items):
+        cy = None
+        d = {}
+        for it in items:
+            cy = it["y"] + it["h"] / 2
+            d[it["n"]] = (it["x"] + it["w"] / 2, bool(it["activo"]), bool(it["ocupado"]))
+        return d, cy
+
+    def animando(self):
+        return self.obj is not None and time.monotonic() - self.t0 < WS_DUR
+
+    def _actual(self, u):
+        """Foto interpolada (para arrancar una animación nueva desde donde va la vieja)."""
+        if self.desde is None or u >= 1:
+            return self.obj
+        out = {}
+        for n, (c, a, o) in self.obj.items():
+            c0 = self.desde.get(n, (c,))[0]
+            out[n] = (c0 + (c - c0) * _ease_io(u), a, o)
+        return out
+
+    def dibujar(self, cr, items):
+        if not items:
+            return
+        foto, cy = self._foto(items)
+        ahora = time.monotonic()
+        if self.obj is None or sin_animacion():
+            self.obj, self.desde, self.t0 = foto, None, ahora - WS_DUR
+        elif foto != self.obj:
+            u0 = min(1.0, (ahora - self.t0) / WS_DUR)
+            self.desde, self.obj, self.t0 = self._actual(u0) or foto, foto, ahora
+            M.ANIM_HASTA[0] = max(M.ANIM_HASTA[0], ahora + WS_DUR + .05)
+        u = min(1.0, (ahora - self.t0) / WS_DUR)
+        desde = self.desde if (self.desde and u < 1) else self.obj
+        e = _ease_io(u)
+        r = M.WS_PUNTO / 2
+        # puntos (todos menos el activo); los que aparecen o se van funden
+        for n in sorted(set(self.obj) | set(desde)):
+            if n in self.obj:
+                c1, a1, o1 = self.obj[n]
+                c0 = desde.get(n, (c1,))[0]
+                alfa = 1.0 if n in desde else e
+            else:
+                c0, _a, o1 = desde[n]
+                c1, a1, alfa = c0, False, 1 - e
+            if a1 and alfa >= 1:
+                continue                                  # el activo lo pinta la pastilla
+            col = C.WS_LLENO if o1 else C.WS_VACIO
+            c = c0 + (c1 - c0) * e
+            _pastilla(cr, c - r, cy - r, M.WS_PUNTO, M.WS_PUNTO)
+            cr.set_source_rgba(col[0], col[1], col[2], col[3] * alfa)
+            cr.fill()
+        # pastilla del activo: dos bordes con curvas distintas -> se estira en el viaje y llega redonda
+        act1 = next((c for c, a, _o in self.obj.values() if a), None)
+        if act1 is None:
+            return
+        act0 = next((c for c, a, _o in desde.values() if a), act1)
+        hw = M.WS_ACT_W / 2
+        ida = 1 if act1 >= act0 else -1
+        rapido = act0 + (act1 - act0) * _ease_out(min(1.0, u * 1.4))
+        lento = act0 + (act1 - act0) * e
+        izq, der = (lento, rapido) if ida > 0 else (rapido, lento)
+        _pastilla(cr, izq - hw, cy - r, (der - izq) + 2 * hw, M.WS_PUNTO)
+        cr.set_source_rgba(*C.WS_ACTIVO)
+        cr.fill()
+
+
+_N_BARRA = [0]
+
+
 class Barra:
     """Pinta la barra. Cachea (ImageSurface) todo lo estático (sombra, vidrio, botones) y repinta cada
     cuadro solo la fila de Lexa (Nudo girando, ticker). Funciona sobre cualquier cairo.Context."""
@@ -325,10 +464,13 @@ class Barra:
         self._sombra_k = None
         self._items_clave, self._items = None, None    # disposición de la barra: no depende de la forma del panel
         self._fin_clave, self._fin = None, M.FILA_X + M.FILA_W
+        self._ws = Escritorios()
+        _N_BARRA[0] += 1
+        self._n = _N_BARRA[0]
 
     def items(self, est, cr=None):
         cr = cr or _scratch()
-        return disposicion(est, lambda s: texto.medir(cr, s, M.T_BARRA, 500, False, True))
+        return disposicion(est, lambda s: texto.medir(cr, s, M.T_BARRA, 500, False, True, True))
 
     def _sombra_compuesta(self, sp):
         """Sombra completa (sin recorte) para la forma de reposo `sp`, cacheada: el `mask` bilineal sobre toda la superficie
@@ -349,7 +491,9 @@ class Barra:
             self._pz = cairo.ImageSurface(cairo.FORMAT_ARGB32, M.SUPERFICIE_W, M.ALTO_PIEZAS)
             cr = cairo.Context(self._pz)
             for it in self._items:
-                if it["id"] == ui.get("_aparte"):      # el botón pulsado se pinta en la capa viva (escala por cuadro)
+                if it["id"] == ui.get("_aparte") or it["id"] in ui.get("_vivos", ()):   # pulsado / hover o número en movimiento:
+                    continue                                                                # se pintan en la capa viva
+                if it["tipo"] == "ws":                 # 2026-12-20: los escritorios van en la capa viva (se deslizan)
                     continue
                 cr.save()
                 _pintar_pieza(cr, it, est, ui)
@@ -387,6 +531,9 @@ class Barra:
             cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
             cr.clip()
             cr.set_source_surface(self._sombra_compuesta(sp), 0, 0)
+            # SOURCE (la zona ya está limpia): con OVER, cairo redondea distinto sobre una capa nueva que sobre una
+            # limpiada y la capa reutilizada difería en 1 de alfa (se notó al marcar más la sombra, 2026-12-20)
+            cr.set_operator(cairo.OPERATOR_SOURCE)
             cr.paint()
             cr.restore()
             forma.pintar_vidrio(cr, pw, ph, cx, self.prueba)
@@ -410,6 +557,10 @@ class Barra:
             ui = {k: v for k, v in ui.items() if k != "escala"}
             if pulsado:
                 ui["_aparte"] = esc[0]
+        anim.ESPACIO[0] = ("barra", self._n)           # cada Barra lleva sus propias transiciones (las pruebas crean varias)
+        vivos = tuple(sorted(k[1] for k in anim.activos(anim.ESPACIO[0]) if isinstance(k, tuple) and k[0] == "b"))
+        if vivos:
+            ui = dict(ui, _vivos=vivos)
         capa = self._capa_estatica(est, ui, pw, ph, cx, animando)
         if self._fin_clave != self._clave:              # capa cacheada: el fin de la fila es el de esa disposición
             self._fin_clave, self._fin = self._clave, fin_fila()
@@ -420,12 +571,18 @@ class Barra:
         cr.rectangle(0, 0, M.SUPERFICIE_W, self._alto)      # el resto de la capa está vacío
         cr.fill()
         cr.restore()
+        for it in (self._items or ()):
+            if it["id"] in vivos and not (pulsado and it["id"] == esc[0]):
+                cr.save()
+                _pintar_pieza(cr, it, est, ui)
+                cr.restore()
         if pulsado:
             it = next((i for i in (self._items or ()) if i["id"] == esc[0]), None)
             if it is not None:
                 cr.save()
                 _pintar_pieza(cr, it, est, dict(ui, escala=esc))
                 cr.restore()
+        self._ws.dibujar(cr, [i for i in (self._items or ()) if i["tipo"] == "ws"])
         _ULT[0] = datos_fila(est)
         ch = rect_chip(est, cr)
         with _TickerFijo(est.get("linea_isla") or est.get("ticker_fijo")), _ReservaChip(ch[0] - voz_isla.S(12) if ch else None):

@@ -16,8 +16,9 @@ OAuth as a **desktop app** (loopback + PKCE). Lexa and the Claude connector writ
 3. App name: `Lexa`. Support email: yours.
 4. **Scopes** → no need to add them by hand: flow-lexa only asks for
    `calendar.events` and `calendar.calendarlist.readonly`.
-5. **Test users** → **Add** → test user = **your own Gmail account**.
-   Without it, Google blocks the sign-in.
+5. **Audience → Publish app** → Confirm. If it stays in *Testing*, Google ends the permission every 7 days
+   (and only a listed test user can sign in). When signing in, "Google hasn't verified this app" is expected:
+   it is your own app → **Advanced → Go to Lexa**.
 6. Save.
 
 ## 3. "Desktop app" credential
@@ -63,6 +64,6 @@ The subcommands are in Spanish: `hoy` today, `manana` tomorrow, `semana` week, `
 | What you see | What to do |
 |---|---|
 | 403 / API disabled | Step 1: Calendar API enabled in **this** project. |
-| Access blocked | Step 2: your Gmail is in **test users**. |
+| Access blocked | Step 2: the app is **published** (or your Gmail is a test user). |
 | No internet | Lexa shows the cache. |
-| Token revoked | Run `flow-lexa cal login` again. |
+| Google connection expired | Agenda → **Reconnect Google**. If it happens every 7 days, publish the app (step 2). |

@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+# Enseñarle tu voz a Lexa: con la burbuja abierta obedece solo a quien la entrenó. Ver voz_huella.py.
+#   voz-huella aprender        graba 5 frases y guarda tu huella (la primera vez baja el modelo, 26 MB)
+#   voz-huella aprender --voz  lo mismo sin terminal: Lexa dice cada frase y la muestra en una tarjeta ("Lexa, aprendé mi voz")
+#   voz-huella probar          graba una frase y dice si te reconoce
+#   voz-huella estado          si está activa
+#   voz-huella apagar|prender  la deja en pausa o la vuelve a usar, sin borrarla
+#   voz-huella borrar          borra tu huella: Lexa vuelve a escuchar a todos
+# El audio de las frases queda en memoria y no se guarda. VOZ_ESCUCHA_MIC reemplaza el micrófono (pruebas).
+import array
+import math
+import os
+import shlex
+import subprocess
+import sys
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+import voz_huella as huella
+
+VENV = os.path.expanduser("~/.local/share/lexa-escucha/venv/bin/python")
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache/voz/run"), "voz")
+PAUSA = os.path.join(RUN, "reescuchando")  # voz-escucha suelta el micrófono mientras este archivo existe
+CUADRO = 3200       # 0,1 s
+ESPERA_VOZ = 100    # 10 s para empezar a hablar
+FIN = 12            # 1,2 s de silencio cierra la frase
+MAXIMO = 120        # 12 s
+MIN_FRASE = 1.2     # segundos de voz que tiene que tener cada frase
+ENTRE_SI = 0.45     # dos frases de la misma persona se parecen al menos esto
+FRASES = ("Lexa, abrí Spotify y poné algo tranquilo.",
+          "Lexa, ¿qué tengo en el calendario mañana a la tarde?",
+          "Lexa, anotá una tarea para llamar al contador el viernes.",
+          "Lexa, mirá la pantalla y decime qué significa este error.",
+          "Lexa, buscame un vuelo barato para la semana que viene.")
+
+
+def rms(c):
+    a = array.array("h", c[:len(c) // 2 * 2])
+    return math.sqrt(sum(x * x for x in a) / len(a)) if a else 0.0
+
+
+def grabar():
+    """Una frase: espera la voz y corta con el silencio. b"" si no se oyó nada."""
+    cmd = shlex.split(os.environ.get("VOZ_ESCUCHA_MIC") or
+                      f"parec --format=s16le --rate={huella.RATE} --channels=1 --latency-msec=100")
+    mic = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        piso, antes, frase, quietos, espera = None, [], [], 0, 0
+        while espera < ESPERA_VOZ and len(frase) < MAXIMO and quietos < FIN:
+            c = mic.stdout.read(CUADRO)
+            if not c:
+                break
+            nivel = rms(c)
+            piso = nivel if piso is None else min(piso, nivel)
+            voz = nivel > max(piso * 2.5, 120.0)
+            if frase:
+                frase.append(c)
+                quietos = 0 if voz else quietos + 1
+            elif voz:
+                frase = [*antes, c]
+            else:
+                antes = [*antes, c][-5:]
+                espera += 1
+        return b"".join(frase)
+    finally:
+        mic.terminate()
+        mic.wait()
+        mic.stdout.close()
+
+
+MUDO = os.environ.get("VOZ_HUELLA_MUDO") == "1"   # pruebas: nada de voz ni tarjetas, solo texto
+
+
+def decir(texto, tarjeta="", segundos=12):
+    """Modo sin terminal: lo muestra en una tarjeta y lo dice en voz alta (espera a que termine, así el micrófono no la oye)."""
+    print(texto, flush=True)
+    if MUDO:
+        return
+    try:
+        import voz_aviso
+        voz_aviso.aviso("Lexa", tarjeta or texto, segundos=segundos, id="lexa-huella")
+        subprocess.run([os.path.join(BIN, "voz-hablar"), texto], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=30)
+    except (ImportError, OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def con_pausa(f):
+    """Corre f con la burbuja sin micrófono: las frases empiezan con "Lexa" y si no, las obedecería."""
+    os.makedirs(RUN, mode=0o700, exist_ok=True)
+    try:
+        os.close(os.open(PAUSA, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except FileExistsError:
+        print("Lexa está escuchando otra cosa. Esperá unos segundos y probá de nuevo.")
+        return 1
+    try:
+        return f()
+    finally:
+        os.remove(PAUSA)
+
+
+def aprender(voz=False):
+    if not huella.modelo_ok():
+        (decir if voz else print)("Bajando el modelo de voz (26 MB, una sola vez)…")
+        if not huella.bajar_modelo():
+            (decir if voz else print)("No pude bajar el modelo. Revisá internet y probá de nuevo.")
+            return 1
+    if voz:
+        decir("Voy a decirte cinco frases. Repetilas con tu voz de siempre, sin música de fondo.", segundos=8)
+    else:
+        print("Leé cada frase en voz alta, como le hablás siempre a Lexa. Sin música ni tele de fondo.\n")
+    clips, huellas, fallos = [], [], 0
+    while len(clips) < len(FRASES):
+        n, frase = len(clips) + 1, FRASES[len(clips)]
+        if voz:   # Lexa la dice y la muestra; recién cuando termina de hablar se abre el micrófono
+            decir(f"Decí: {frase}", f"{n} de {len(FRASES)}\n{frase}", segundos=14)
+        else:
+            print(f"{n} de {len(FRASES)}:  {frase}", flush=True)
+        c = grabar()
+        problema = None
+        if huella.segundos_de_voz(c) < MIN_FRASE:
+            problema = "Te escuché muy poco."
+        else:
+            h = huella.huella(c)
+            if huellas and max(float(h @ x) for x in huellas) < ENTRE_SI:
+                problema = "Sonó distinto a las otras frases."
+        if problema:
+            fallos += 1
+            if fallos >= 5:
+                (decir if voz else print)(f"{problema} No guardé nada: probá en un lugar más silencioso.")
+                return 1
+            (decir if voz else print)(f"{problema} Otra vez.")
+            continue
+        clips.append(c)
+        huellas.append(h)
+        if not voz:
+            print("   Bien.")
+    huella.guardar(clips)
+    if os.path.exists(huella.APAGADA):
+        os.remove(huella.APAGADA)
+    if voz:
+        decir("Listo, ya conozco tu voz. Con la burbuja abierta te obedezco solo a vos.")
+    else:
+        print("\nListo. Con la burbuja abierta, Lexa te obedece solo a vos. Para comprobarlo: voz-huella probar")
+    return 0
+
+
+def probar():
+    if not os.path.exists(huella.DUENO) or not os.path.exists(huella.MODELO):
+        print("Todavía no conozco tu voz. Corré: voz-huella aprender")
+        return 1
+    print("Decí una frase cualquiera…", flush=True)
+    p = huella.parecido(grabar())
+    if p is None:
+        print("Fue muy corta para saber. Probá con una frase más larga.")
+        return 1
+    print(f"{'Sos vos' if p >= huella.umbral() else 'No reconozco esa voz'} (parecido {p:.2f}, mínimo {huella.umbral():.2f}).")
+    return 0 if p >= huella.umbral() else 1
+
+
+def estado():
+    if not os.path.exists(huella.DUENO):
+        print("Sin huella: Lexa escucha a todos.")
+    elif huella.activa():
+        print("Activa: con la burbuja abierta, Lexa te obedece solo a vos.")
+    else:
+        print("En pausa: Lexa escucha a todos." if os.path.exists(huella.APAGADA) else "Falta el modelo: Lexa escucha a todos.")
+    return 0
+
+
+def main():
+    args = [a for a in sys.argv[1:] if a != "--voz"]
+    voz = len(args) != len(sys.argv) - 1 and args == ["aprender"]   # --voz solo vale con aprender
+    que = args[0] if len(args) == 1 and (voz or len(sys.argv) == 2) else ""
+    if que in ("aprender", "probar"):
+        try:
+            import numpy  # noqa: F401
+            import onnxruntime  # noqa: F401
+        except ImportError:
+            if not os.path.exists(VENV):
+                print("Falta instalar la burbuja de Lexa.")
+                return 1
+            if os.path.realpath(sys.prefix) != os.path.dirname(os.path.dirname(VENV)):
+                os.execv(VENV, [VENV, os.path.realpath(__file__), *sys.argv[1:]])
+            print("Instalando lo que falta (una sola vez)…", flush=True)
+            if subprocess.run([VENV, "-m", "pip", "install", "-q", "numpy", "onnxruntime"]).returncode:
+                print("No pude instalarlo. Revisá internet y probá de nuevo.")
+                return 1
+            os.execv(VENV, [VENV, os.path.realpath(__file__), *sys.argv[1:]])
+        return con_pausa((lambda: aprender(voz)) if que == "aprender" else probar)
+    if que == "estado":
+        return estado()
+    if que == "apagar" and os.path.exists(huella.DUENO):
+        open(huella.APAGADA, "w").close()
+        return estado()
+    if que in ("prender", "borrar"):
+        for ruta in (huella.APAGADA, *([huella.DUENO] if que == "borrar" else [])):
+            if os.path.exists(ruta):
+                os.remove(ruta)
+        return estado()
+    if que == "apagar":
+        return estado()
+    print("uso: voz-huella aprender | probar | estado | apagar | prender | borrar", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    # Antes de cargar onnxruntime: si no, intenta mandar telemetría a Microsoft.
+    os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("\nCancelado.")
+        sys.exit(130)

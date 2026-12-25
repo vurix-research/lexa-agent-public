@@ -19,8 +19,8 @@ class _Resp:
         return b"{}"
 
 
-def _det(env, hw=False, mic=True):
-    return arranque.detectar_sistema(env=env, hyprwhspr_fn=lambda: hw, microfono_fn=lambda: mic)
+def _det(env, hw=False, mic=True, teclas=False):
+    return arranque.detectar_sistema(env=env, hyprwhspr_fn=lambda: hw, microfono_fn=lambda: mic, teclas_fn=lambda: teclas)
 
 
 def test_pasos_son_ocho():
@@ -31,27 +31,35 @@ def test_pasos_son_ocho():
 def test_hyprland_con_hyprwhspr():
     d = _det({"HYPRLAND_INSTANCE_SIGNATURE": "abc", "XDG_CURRENT_DESKTOP": "Hyprland"}, hw=True)
     assert d["escritorio"] == "hyprland" and d["f12"] and d["dictado"]
-    assert d["mensaje"] == "Hyprland detectado: F12 y dictado disponibles."
+    assert d["mensaje"] == "Tu escritorio es Hyprland. Las teclas de Lexa y el dictado ya funcionan."
     assert d["microfono"] and "detectado" in d["mic_mensaje"]
 
 
 def test_hyprland_sin_hyprwhspr():
     d = _det({"XDG_CURRENT_DESKTOP": "Hyprland", "HYPRLAND_INSTANCE_SIGNATURE": "x"}, hw=False)
     assert d["f12"] and not d["dictado"]
-    assert "hyprwhspr" in d["mensaje"]
+    assert "dictado" in d["mensaje"]
 
 
 def test_gnome_y_derivados():
     d = _det({"XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}, mic=False)
     assert d["nombre"] == "GNOME" and not d["f12"] and not d["dictado"]
-    assert d["mensaje"].startswith("GNOME detectado: la app funciona")
+    assert d["mensaje"].startswith("Tu escritorio es GNOME: Lexa funciona")
     assert not d["microfono"]
     assert _det({"XDG_CURRENT_DESKTOP": "KDE"})["nombre"] == "KDE Plasma"
 
 
+def test_gnome_con_las_teclas_ya_cargadas_no_manda_a_ajustes():
+    env = {"XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}
+    d = _det(env, hw=True, teclas=True)
+    assert d["f12"] and d["dictado"] and "Ajustes" not in d["mensaje"]
+    d = _det(env, hw=False, teclas=True)
+    assert d["f12"] and not d["dictado"] and "Falta instalar el dictado" in d["mensaje"]
+
+
 def test_desconocido_y_entorno_vacio():
     d = _det({})
-    assert d["escritorio"] == "" and "la app funciona" in d["mensaje"]
+    assert d["escritorio"] == "" and "Lexa funciona" in d["mensaje"]
     d2 = _det({"XDG_CURRENT_DESKTOP": "Raro"})
     assert d2["nombre"] == "Raro"
 
@@ -59,7 +67,7 @@ def test_desconocido_y_entorno_vacio():
 def test_deteccion_nunca_falla():
     def boom():
         raise RuntimeError("x")
-    d = arranque.detectar_sistema(env={}, hyprwhspr_fn=boom, microfono_fn=boom)
+    d = arranque.detectar_sistema(env={}, hyprwhspr_fn=boom, microfono_fn=boom, teclas_fn=boom)
     assert d["hyprwhspr"] is False and d["microfono"] is False
 
 

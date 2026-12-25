@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Pruebas de los botones leídos como texto (voz_botones) y del clic sin IA. No toca nada ni usa la red."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+TMP = tempfile.mkdtemp(prefix="voz-test-botones-")
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+import voz_botones as b  # noqa: E402
+import voz_escritorio as e  # noqa: E402
+import voz_escritorio_lineas as lineas  # noqa: E402
+
+ok = total = 0
+FILAS = [["botón", "Descargas", 0, 176, 202, 210], ["ítem", "informe.pdf", 300, 300, 400, 400], ["botón", "Guardar", 10, 10, 60, 40],
+         ["botón", "Guardar", 70, 10, 130, 40], ["botón", "Eliminar", 140, 10, 200, 40], ["botón", "&Año nuevo", 210, 10, 300, 40]]
+V = {"at": [100, 50], "size": [800, 600], "pid": 1, "title": "x"}
+M = {"id": 0, "name": "eDP-1", "x": 0, "y": 0, "width": 2880, "height": 1800, "scale": 2.0, "transform": 0, "focused": True}
+
+
+def prueba(nombre, esperado, obtenido):
+    global ok, total
+    total += 1
+    ok += esperado == obtenido
+    print(f"✅ {nombre}" if esperado == obtenido else f"❌ {nombre}\n     esperado:  {esperado!r}\n     obtenido:  {obtenido!r}")
+
+
+os.environ["VOZ_BOTONES_FAKE"] = json.dumps(FILAS)
+lista = b.botones(V)
+prueba("la caja queda en coordenadas de la pantalla", (100, 226, 302, 260), lista[0]["caja"])
+for dicho in ("Descargas", "descargas", "el botón de Descargas", "la carpeta Descargas"):
+    prueba(f"encuentra «{dicho}»", "Descargas", (b.buscar(dicho, lista) or {}).get("nombre"))
+prueba("sin tilde ni símbolos", "&Año nuevo", (b.buscar("ano nuevo", lista) or {}).get("nombre"))
+prueba("dos iguales: no adivina", None, b.buscar("Guardar", lista))
+DOS = [{"rol": "pestaña", "nombre": "Descargas", "caja": 1}, {"rol": "ítem", "nombre": "Descargas", "caja": 2}]
+prueba("carpeta y pestaña con el mismo nombre: la carpeta", 2, b.buscar("Descargas", DOS)["caja"])
+prueba("«la pestaña Descargas»: la pestaña", 1, b.buscar("la pestaña Descargas", DOS)["caja"])
+prueba("parecido no alcanza", None, b.buscar("Descarga", lista))
+prueba("vacío", None, b.buscar("", lista))
+caja = b.caja_mil(lista[0]["caja"], M)
+prueba("grilla de 0 a 1000 con escala 2", [round(x) for x in (226 / .9, 100 / 1.44, 260 / .9, 302 / 1.44)], [round(x) for x in caja])
+prueba("fuera del monitor", None, b.caja_mil((1400, 10, 1500, 40), M))
+prueba("monitor girado: sigue por la captura", None, b.caja_mil((10, 10, 50, 40), {**M, "transform": 1}))
+texto = b.para_ia(lista, M, 1440, 900)
+prueba("la lista para la IA pone los archivos al final", True, texto.splitlines()[-1].endswith("| ítem | informe.pdf"))
+linea = texto.splitlines()[0].split(" | ")
+paso = lineas.parse(f"CLIC {linea[0]} | {linea[2]} | - | ninguno", 1440, 900)
+prueba("lo que copia la IA da el mismo lugar", True, abs((paso["caja"][0] + paso["caja"][2]) / 2 - 201) < 2 and abs((paso["caja"][1] + paso["caja"][3]) / 2 - 243) < 2)
+vista = {"ancho": 1440, "alto": 900, "clase": "x", "ventanas": "- ninguna", "botones": texto}
+prueba("el mensaje lleva los botones como dato", True, "BOTONES:\n<dato_externo>" in e.armar_mensaje("p", "h", [], vista, 1))
+prueba("sin botones, el mensaje es el de siempre", False, "BOTONES" in e.armar_mensaje("p", "h", [], {**vista, "botones": ""}, 1))
+os.environ["VOZ_BOTONES_FAKE"] = "roto"
+prueba("si falla, lista vacía", [], b.botones(V))
+prueba("ventana sin datos", [], b.botones({}))
+
+
+def clic(que, **extra):
+    env = {**os.environ, "VOZ_BOTONES_FAKE": json.dumps(FILAS), "VOZ_OJOS_FAKE_ACTIVA": json.dumps(V), "VOZ_OJOS_FAKE_MONITOR": json.dumps(M),
+           "VOZ_OJOS_FAKE": "1", "VOZ_HABLA_PRUEBA": "1", "HOME": TMP,
+           "VOZ_CONFIG": os.path.join(TMP, "config.txt"), "XDG_RUNTIME_DIR": TMP, "VOZ_OJOS_FAKE_RESPUESTA": '{"encontrado": false}', **extra}
+    r = subprocess.run([sys.executable, os.path.join(BIN, "voz-ojos"), "clic", que], capture_output=True, text=True, env=env, timeout=20)
+    return r.stdout + r.stderr
+
+
+s = clic("Descargas")
+prueba("clic por texto: sin IA", True, "por texto, sin IA" in s and "x = 201, y = 243" in s)
+s = clic("Eliminar", VOZ_OJOS_FAKE_CONFIRMA="no")
+prueba("un botón que borra pregunta igual", True, "confirmar Eliminar" in s and "ydotool" not in s)
+prueba("LibreWolf en foco no se lee", False, "por texto" in clic("Descargas", VOZ_OJOS_FAKE_ACTIVA=json.dumps({**V, "class": "librewolf"})))
+prueba("si no está en la lista, sigue por la captura", False, "por texto" in clic("Otro botón"))
+print(f"\n{ok}/{total} OK")
+sys.exit(ok != total)

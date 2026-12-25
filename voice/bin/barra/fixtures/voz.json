@@ -314,7 +314,7 @@
   },
   "capacidades": {
     "titulo": "Qué puedo hacer",
-    "resumen": "pedímelo con F12 o en la charla",
+    "resumen": "decilo con F12 o en la charla",
     "grupos": [
       {
         "nombre": "Tu día",
@@ -322,17 +322,19 @@
           {
             "id": "agenda",
             "titulo": "Agenda",
-            "ejemplo": "“¿Qué tengo hoy?”"
-          },
-          {
-            "id": "reuniones",
-            "titulo": "Reuniones",
-            "ejemplo": "“Meteme en la reunión”"
+            "ejemplo": "“¿Qué tengo hoy?”",
+            "abre": "hoy"
           },
           {
             "id": "correo",
             "titulo": "Correo",
-            "ejemplo": "“¿Algo importante en el mail?”"
+            "ejemplo": "“¿Algo importante en el mail?”",
+            "abre": "correo"
+          },
+          {
+            "id": "recordatorios",
+            "titulo": "Recordatorios",
+            "ejemplo": "“Recordame llamar al dentista”"
           },
           {
             "id": "clima",
@@ -345,64 +347,58 @@
         "nombre": "Hacer cosas",
         "items": [
           {
-            "id": "orden",
-            "titulo": "Órdenes con F12",
-            "ejemplo": "“Subí el volumen y abrí Spotify”"
-          },
-          {
-            "id": "recordatorios",
-            "titulo": "Recordatorios",
-            "ejemplo": "“Recordame llamar al dentista”"
+            "id": "buscar",
+            "titulo": "Abrir y buscar",
+            "ejemplo": "“Abrí Spotify”",
+            "abre": "buscar"
           },
           {
             "id": "musica",
             "titulo": "Música",
-            "ejemplo": "“Poné algo para estudiar”"
+            "ejemplo": "“Poné música de Drake”",
+            "abre": "musica"
           },
           {
-            "id": "ruta",
-            "titulo": "Cómo llegar",
-            "ejemplo": "“¿Cuánto tardo a la biblioteca?”"
+            "id": "luego",
+            "titulo": "Más tarde",
+            "ejemplo": "“En 20 segundos abrí Spotify”"
+          },
+          {
+            "id": "volver",
+            "titulo": "Volver atrás",
+            "ejemplo": "“Volvé como estaba”"
           }
         ]
       },
       {
-        "nombre": "Pensar con vos",
+        "nombre": "Conversar",
         "items": [
           {
             "id": "charla",
             "titulo": "Charla",
-            "ejemplo": "“Ayudame a ordenar la tarde”"
+            "ejemplo": "“Ayudame a ordenar la tarde”",
+            "abre": "charla"
           },
           {
-            "id": "buscar",
-            "titulo": "Buscar en internet",
-            "ejemplo": "“¿Qué dice la gente de…?”"
+            "id": "notas",
+            "titulo": "Memoria",
+            "ejemplo": "“Acordate de que calzo 42”"
           },
           {
-            "id": "clase",
-            "titulo": "Modo clase",
-            "ejemplo": "“Grabá y resumí la clase”"
+            "id": "video",
+            "titulo": "Series y videos",
+            "ejemplo": "“Pasá al siguiente episodio”"
           }
         ]
       },
       {
-        "nombre": "Memoria y pausa",
+        "nombre": "Descansar",
         "items": [
           {
-            "id": "notas",
-            "titulo": "Notas y memoria",
-            "ejemplo": "“Acordate de que calzo 42”"
-          },
-          {
-            "id": "resumen",
-            "titulo": "Resumen",
-            "ejemplo": "“Resumime lo que estoy viendo”"
-          },
-          {
             "id": "juego",
-            "titulo": "Tres en raya",
-            "ejemplo": "“Juguemos algo”"
+            "titulo": "Juegos",
+            "ejemplo": "Memoria, trivia y cálculo",
+            "abre": "juego"
           }
         ]
       }
@@ -520,25 +516,13 @@
     }
   },
   "juego": {
-    "dato": "Vos sos X, ella O",
-    "tablero": [
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      ""
-    ],
-    "gana": [],
-    "dice": "Empezá vos. Prometo no ser muy buena.",
-    "marcador": {
-      "v": 0,
-      "l": 0,
-      "e": 0
-    }
+    "modo_juego": "memoria",
+    "figs": ["sol", "luna", "estrella", "corazon", "rayo", "gota", "hoja", "nube"],
+    "cartas": ["A", "C", "B", "D", "E", "A", "F", "H", "G", "B", "C", "E", "H", "D", "G", "F"],
+    "vistas": [6],
+    "hechas": [0, 5, 2, 9],
+    "jugadas": 4,
+    "dice": "Ahora la segunda."
   },
   "correo": {
     "resumen": "23 nuevos, 3 importan",

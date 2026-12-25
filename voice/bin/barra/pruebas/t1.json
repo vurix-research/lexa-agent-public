@@ -85,17 +85,17 @@
    "tol": 8
   },
   {
-   "nombre": "hairline (960,11) >= vidrio+15 por canal",
+   "nombre": "sin borde gris: (960,11) es el mismo negro que el vidrio (2026-12-20)",
    "xy": [
     960,
     11
    ],
-   "mas_claro_que": [
+   "rgb": [
     8,
     8,
     10
    ],
-   "min": 15
+   "tol": 2
   },
   {
    "nombre": "(5,45) fuera de la barra != vidrio",

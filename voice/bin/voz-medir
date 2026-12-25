@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+# Mide la latencia de Lexa de punta a punta leyendo los logs reales (solo lectura).
+#   voz-medir [N] [--desde HH:MM]   últimas N interacciones (por defecto 15) + mediana, mínimo y máximo por tramo
+# Fuentes:
+#   /run/user/<uid>/voz/voz-debug.log  "[vivo] en la compu", "[charla] texto=", "[tiempos] groq= primer_texto= primer_audio="
+#   ~/.config/voz/log.txt              "AAAA-MM-DD HH:MM:SS | pedido | OK-CHARLA: ..." (órdenes con hora exacta de segundo)
+# Tiempos de [tiempos] y de "en la compu" son desde que terminó de hablar (t_fin). Los de log.txt tienen 1 s de resolución.
+# Salida cruda: ~/.cache/voz/medidas.jsonl (se reescribe en cada corrida).
+# Lo que falta en los logs para medir más: ver el final del reporte (voz-medir --faltan).
+import datetime as dt
+import json
+import os
+import re
+import statistics
+import sys
+
+DEBUG = os.environ.get("VOZ_MEDIR_DEBUG") or f"/run/user/{os.getuid()}/voz/voz-debug.log"
+LOG = os.environ.get("VOZ_MEDIR_LOG") or os.path.expanduser("~/.config/voz/log.txt")
+SALIDA = os.environ.get("VOZ_MEDIR_SALIDA") or os.path.expanduser("~/.cache/voz/medidas.jsonl")
+VENTANA_ORDEN_S = 120   # una orden de log.txt se asocia a la charla si cae en los 2 minutos siguientes
+
+FALTAN = """Para medir más, agregar estas líneas (no se editaron archivos):
+  1. Orden ejecutada con tiempo desde t_fin: en voz-modo-charla-vivo, al terminar la acción de la charla
+     (donde hoy se escribe la marca OK-CHARLA en log.txt), log(f"[orden] ejecutada ms={(time.monotonic()-t_fin):.2f} tipo={estado}").
+     Hoy sale solo la hora de segundo en log.txt; con esta línea sale con centésimas.
+  2. Fin de voz a burbuja: en voz-modo-charla-vivo, en panel(respuesta, texto) o al mostrar el texto en pantalla,
+     log(f"[burbuja] mostrada ms={(time.monotonic()-t_fin):.2f}").
+  3. Id por turno: incluir un número de turno en [charla] y [tiempos] (voz-modo-charla-vivo, log(...) de ambas) para no emparejarlos por orden de aparición."""
+
+RE_LINEA = re.compile(r"^(\d\d):(\d\d):(\d\d) (.*)$")
+RE_TIEMPOS = re.compile(r"\[tiempos\] groq=(\S+) primer_texto=(\S+) primer_audio=(\S+)")
+RE_EXTRA = re.compile(r"\b(frase|orden|xai|voz_resto)=(\S+)")
+RE_PAUSA = re.compile(r"\[vivo\] pausa de (\d+\.\d+)s")
+RE_EN_LA_COMPU = re.compile(r"\[vivo\] en la compu (\d+\.\d+)s")
+RE_CHARLA = re.compile(r"\[charla\] texto=(.*?) tipo=(\S+)")
+
+
+def _seg(valor):
+    """'0.63s' -> 0.63; '-' o basura -> None."""
+    m = re.match(r"^(\d+(?:\.\d+)?)s$", valor or "")
+    return float(m.group(1)) if m else None
+
+
+def leer_debug(ruta):
+    """Líneas del debug con fecha reconstruida: el archivo termina cuando se modificó por última vez."""
+    try:
+        with open(ruta, encoding="utf-8", errors="replace") as f:
+            crudas = f.read().splitlines()
+        mtime = dt.datetime.fromtimestamp(os.path.getmtime(ruta))
+    except OSError:
+        return []
+    filas = []
+    for linea in crudas:
+        m = RE_LINEA.match(linea)
+        if m:
+            filas.append((int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)))
+    # Hacia atrás: si una hora es mayor que la siguiente, el día anterior (cruce de medianoche).
+    out, actual = [], mtime
+    for h, mi, s, texto in reversed(filas):
+        candidato = actual.replace(hour=h, minute=mi, second=s, microsecond=0)
+        if candidato > actual:
+            candidato -= dt.timedelta(days=1)
+        out.append((candidato, texto))
+        actual = candidato
+    return list(reversed(out))
+
+
+def leer_log(ruta):
+    """(fecha_hora, texto_pedido, marca) de cada orden que dejó la charla."""
+    filas = []
+    try:
+        with open(ruta, encoding="utf-8", errors="replace") as f:
+            for linea in f:
+                partes = linea.rstrip("\n").split(" | ", 2)
+                if len(partes) != 3:
+                    continue
+                try:
+                    cuando = dt.datetime.strptime(partes[0], "%Y-%m-%d %H:%M:%S")
+                except ValueError:
+                    continue
+                filas.append((cuando, partes[1].strip(), partes[2].strip()))
+    except OSError:
+        pass
+    return filas
+
+
+def interacciones(debug):
+    """Una por cada [charla] (un pedido). Los de charla normal traen una línea [tiempos]; las órdenes no
+    (no pasan por el flujo de voz), por eso se cierra cada pedido al llegar el siguiente [charla].
+    t_fin sale de la línea "en la compu" que va antes del [charla]."""
+    out = []
+    pendiente = None
+    vivo = None        # (dt, segundos_que_tardo_la_compu)
+    pausa = None       # silencio que cerró la frase
+    for cuando, texto in debug:
+        m = RE_CHARLA.search(texto)
+        if m:
+            if pendiente:
+                out.append(pendiente)
+            pendiente = {
+                "hora": cuando,
+                "texto": m.group(1).strip("'\""),
+                "tipo": m.group(2),
+                "t_fin": vivo[0] if vivo else None,
+                "texto_compu_s": vivo[1] if vivo else None,
+                "groq_s": None, "primer_texto_s": None, "primer_audio_s": None,
+                "pausa_s": pausa, "frase_s": None, "xai_s": None, "voz_resto_s": None,
+                "esperar_frase_s": None, "voz_s": None, "entender_s": None,
+            }
+            vivo = pausa = None
+            continue
+        m = RE_PAUSA.search(texto)
+        if m:
+            pausa = float(m.group(1))
+            continue
+        m = RE_EN_LA_COMPU.search(texto)
+        if m:
+            vivo = (cuando, float(m.group(1)))
+            continue
+        m = RE_TIEMPOS.search(texto)
+        if m and pendiente:
+            pendiente["groq_s"] = _seg(m.group(1))
+            pendiente["primer_texto_s"] = _seg(m.group(2))
+            pendiente["primer_audio_s"] = _seg(m.group(3))
+            extra = {k: _seg(v) for k, v in RE_EXTRA.findall(texto)}
+            p = pendiente
+            p["frase_s"], p["xai_s"], p["voz_resto_s"] = extra.get("frase"), extra.get("xai"), extra.get("voz_resto")
+            # Tramos: entender = de la transcripción al primer texto de la IA; esperar la frase = hasta que hay una oración
+            # para decir; voz = de ahí al primer sonido (xai_s es la parte de xAI). Con una orden en el medio no se separan.
+            if extra.get("orden") is None:
+                if p["primer_texto_s"] is not None:
+                    p["entender_s"] = round(p["primer_texto_s"] - (p["groq_s"] or 0), 2)
+                if p["frase_s"] is not None and p["primer_texto_s"] is not None:
+                    p["esperar_frase_s"] = round(p["frase_s"] - p["primer_texto_s"], 2)
+                if p["frase_s"] is not None and p["primer_audio_s"] is not None:
+                    p["voz_s"] = round(p["primer_audio_s"] - p["frase_s"], 2)
+            out.append(pendiente)
+            pendiente = None
+    if pendiente:
+        out.append(pendiente)
+    return out
+
+
+def asociar_ordenes(filas, log):
+    """Para cada interacción con orden, la marca de log.txt del mismo pedido, dentro de la ventana."""
+    for f in filas:
+        f["orden_s"] = None
+        f["marca"] = ""
+        if not f["texto"]:
+            continue
+        if not f["t_fin"]:     # la vía de Groq no deja línea "en la compu": t_fin aproximado = hora del pedido
+            f["t_fin"] = f["hora"]
+        for cuando, pedido, marca in log:
+            if pedido != f["texto"]:
+                continue
+            delta = (cuando - f["t_fin"]).total_seconds()
+            if -5 <= delta <= VENTANA_ORDEN_S:
+                f["orden_s"] = round(delta, 1)   # 1 s de resolución: t_fin viene de la hora de una línea del debug
+                f["marca"] = marca.split(":")[0]
+                break
+    return filas
+
+
+def resumen(valores):
+    v = [x for x in valores if x is not None]
+    if not v:
+        return None
+    return {"n": len(v), "mediana": round(statistics.median(v), 2), "min": round(min(v), 2), "max": round(max(v), 2)}
+
+
+def main(args):
+    if args == ["--faltan"]:
+        print(FALTAN)
+        return 0
+    desde = None
+    if "--desde" in args:
+        i = args.index("--desde")
+        desde = dt.datetime.combine(dt.date.today(), dt.datetime.strptime(args[i + 1], "%H:%M").time())
+        args = args[:i] + args[i + 2:]
+    n = int(args[0]) if args and args[0].isdigit() else (10 ** 6 if desde else 15)
+    debug = leer_debug(DEBUG)
+    if not debug:
+        print(f"voz-medir: no hay log de Lexa en {DEBUG} (¿está corriendo Lexa?)")
+        return 1
+    filas = asociar_ordenes(interacciones(debug), leer_log(LOG))
+    if not filas:
+        print("voz-medir: el debug no tiene líneas [tiempos]; no hay interacciones para medir.")
+        return 1
+
+    if desde:
+        filas = [f for f in filas if f["hora"] >= desde]
+        if not filas:
+            print(f"voz-medir: no hay interacciones desde las {desde:%H:%M}.")
+            return 1
+    ultimas = filas[-n:]
+    print(f"Últimas {len(ultimas)} interacciones (segundos desde que terminaste de hablar):")
+    print(f"{'hora':8} {'compu':>6} {'texto':>10} {'audio':>6} {'orden':>6}  pedido")
+    for f in ultimas:
+        def s(v):
+            return f"{v:.2f}" if v is not None else "-"
+        orden = f"{f['orden_s']:.1f}" if f["orden_s"] is not None else "-"
+        print(f"{f['hora']:%H:%M:%S} {s(f['texto_compu_s']):>6} {s(f['primer_texto_s']):>10} "
+              f"{s(f['primer_audio_s']):>6} {orden:>6}  {f['texto'][:60]}")
+
+    print("\nResumen (n, mediana, mín, máx):")
+    metricas = [
+        ("pausa que cierra la frase", "pausa_s"),
+        ("texto de la compu (STT local)", "texto_compu_s"),
+        ("entender (hasta el primer texto)", "entender_s"),
+        ("esperar la primera frase", "esperar_frase_s"),
+        ("voz (de la frase al sonido)", "voz_s"),
+        ("  de eso, xAI", "xai_s"),
+        ("primer texto de Claude", "primer_texto_s"),
+        ("primer audio", "primer_audio_s"),
+        ("orden ejecutada (log.txt, 1 s)", "orden_s"),
+        ("groq (STT nube, si se usó)", "groq_s"),
+    ]
+    for nombre, clave in metricas:
+        r = resumen([f[clave] for f in ultimas])
+        if r:
+            print(f"  {nombre:32} n={r['n']:<3} mediana={r['mediana']:<6} mín={r['min']:<6} máx={r['max']}")
+        else:
+            print(f"  {nombre:32} sin datos (ver: voz-medir --faltan)")
+    print("  fin de voz a burbuja             sin dato en los logs (ver: voz-medir --faltan)")
+
+    os.makedirs(os.path.dirname(SALIDA), exist_ok=True)
+    with open(SALIDA, "w", encoding="utf-8") as f:
+        for fila in ultimas:
+            crudo = dict(fila, hora=fila["hora"].isoformat(timespec="seconds"),
+                         t_fin=fila["t_fin"].isoformat(timespec="seconds") if fila["t_fin"] else None)
+            f.write(json.dumps(crudo, ensure_ascii=False) + "\n")
+    print(f"\nCrudo: {SALIDA} ({len(ultimas)} líneas)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

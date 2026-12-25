@@ -399,6 +399,35 @@ prueba("deshacer: llama cal deshacer", True, any("cal deshacer" in x for x in fl
 rc, out, lineas, flow = correr("ordenar", extra={"VOZ_TARJETA_RESPUESTA": "si"})
 prueba("ordenar Sí: aplica", True, any("cal ordenar" in x and "--aplicar" in x for x in flow))
 
+print("--- mover: día y hora de verdad (2026-12-22: iba al día siguiente o a la madrugada) ---")
+# Hoy es sábado 24 de octubre de 2026, 15:00; Dentista es hoy a las 10 y Gym a las 18.
+for frase, ini, dice in [
+    ("mové el dentista al viernes a las 11", "2026-10-30T11:00", "al viernes 30 a las 11 de la mañana"),
+    ("mové el dentista para el viernes a las 11 de la mañana", "2026-10-30T11:00", "al viernes 30 a las 11 de la mañana"),
+    ("mové el dentista al jueves a las 3 de la tarde", "2026-10-29T15:00", "al jueves 29 a las 3 de la tarde"),
+    ("mové el dentista para mañana", "2026-10-25T10:00", "a mañana a las 10 de la mañana"),
+    ("cambiá el dentista a las 5", "2026-10-24T17:00", "a hoy a las 5 de la tarde"),
+    ("move dentista to friday at 11 am", "2026-10-30T11:00", "al viernes 30 a las 11 de la mañana"),
+    ("mové el dentista al lunes 2 de noviembre a las 9 y media", "2026-11-02T09:30", "al lunes 2 de noviembre a las 9 y media de la mañana"),
+    ("pasá el gym para las 8", "2026-10-24T20:00", "a hoy a las 8 de la noche"),
+]:
+    _, cmd, n, _ = cmds(frase)
+    prueba(f"{frase}: es mover, sin IA", (True, 0), (cmd.startswith("voz-agenda mover "), n))
+    rc, out, lineas, flow = correr("mover", cmd.split(" ", 2)[-1].strip('"'), extra={"VOZ_TARJETA_RESPUESTA": "si"})
+    prueba(f"{frase}: guarda", True, any("cal mover" in x and f"--inicio {ini}" in x for x in flow))
+    prueba(f"{frase}: pregunta con día y momento", True, any(f"{dice}?" in x for x in lineas))
+    rc, out, lineas, flow = correr("mover", cmd.split(" ", 2)[-1].strip('"'), extra={"VOZ_TARJETA_RESPUESTA": "no"})
+    prueba(f"{frase}: No = no mueve", False, any("cal mover" in x for x in flow))
+correr("mover", q("dentista a manana a la noche"))
+prueba("mover a la noche sin hora: la pregunta", True, "hora" in open(PEND).read())
+rc, out, lineas, flow = correr("responder", q("a las 9"), extra={"VOZ_TARJETA_RESPUESTA": "si"})
+prueba("mover: contestó la hora y no perdió el día", True, any("--inicio 2026-10-25T21:00" in x for x in flow))
+for frase in ("cambiá la canción a las 5", "mové esta ventana al workspace 3", "pasá la canción"):
+    prueba(f"{frase}: no es calendario", False, cmds(frase)[1].startswith("voz-agenda"))
+prueba("agendar 'viernes' sin 'el': la app recibe el día", "cine el viernes a las 11 de la manana",
+       va._para_flow("cine viernes a las 11 de la manana"))
+prueba("agendar: la fecha manda", "cine el 2 de enero a las 7", va._para_flow("cine el sabado 2 de enero a las 7"))
+
 print("--- pendiente sí/no por voz ---")
 va.guardar_pendiente({"tipo": "agregar", "accion": "agregar", "texto": "manana a las 10 dentista",
                       "titulo": "Dentista", "t": __import__("time").time()})

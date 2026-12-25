@@ -25,6 +25,7 @@ _EN_UI = {
     "Listo": "Done",
     "Cerrar esfera": "Close orb",
     "Decí «Lexa» y lo que necesites": "Say “Lexa” and what you need",
+    "Decí «Lexa»": "Say “Lexa”",
 }
 _IDIOMA_CACHE = [0.0, "es"]
 
@@ -566,21 +567,18 @@ def dibujar_aviso(cr, datos, ancho, alto, t, progreso):
             cr.new_path()
         _con_entrada(cr, progreso, 1 + i, parrafo)
     botones = [str(b) for b in (datos or {}).get("botones") or []][:2]
+    principal = (datos or {}).get("principal", 0)   # índice del botón principal (antes: siempre el primero)
     for i, ((bx, by, bw, bh), nombre) in enumerate(zip(g["botones"], botones)):
         def boton(i=i, bx=bx, by=by, bw=bw, bh=bh, nombre=nombre):
-            cr.new_path()
-            r = bh / 2.0
-            cr.arc(bx + r, by + r, r, math.pi / 2, 3 * math.pi / 2)
-            cr.arc(bx + bw - r, by + r, r, -math.pi / 2, math.pi / 2)
-            cr.close_path()
-            if i == 0:
+            # Esquinas 8 como los botones de la barra (antes píldora); secundario con relleno suave, no contorno.
+            _rect_redondo(cr, bx, by, bw, bh, min(bh / 2.0, S(8)))
+            if i == principal:
                 cr.set_source_rgba(*BTN_RELLENO, 1)
                 cr.fill()
                 col = BTN_TEXTO
             else:
-                cr.set_source_rgba(*TXT, 0.45)
-                cr.set_line_width(S(1.5))
-                cr.stroke()
+                cr.set_source_rgba(*TXT, 0.12)
+                cr.fill()
                 col = TXT
             w = medir(cr, nombre, T14, 600)
             texto(cr, nombre, bx + (bw - w) / 2.0, by + (bh - T14 * 1.3) / 2.0, T14, col, 600)
@@ -589,7 +587,8 @@ def dibujar_aviso(cr, datos, ancho, alto, t, progreso):
 
 # ---------------------------------------------------------------- cinta (Opción A "Oído abierto", maqueta docs/diseno-cinta)
 # Medidas de la maqueta en px reales (no pasan por K): tira de 460 x 56 pegada bajo la barra, como el panel.
-CINTA_W, CINTA_H = 520, 56
+CINTA_W, CINTA_H = 300, 56   # 300 (era 520): El usuario la pidió cerca de la mitad, 2026-12-17
+TARJETA_W = 520              # la tarjeta de tablas sigue con su ancho: en 300 no entra una agenda
 CINTA_GAP = 10          # separación entre la tira y la tarjeta de tablas
 CINTA_NUDO = 40         # caja del Nudo, a la izquierda
 CINTA_BTN = 28          # botón redondo de apagado, a la derecha
@@ -809,7 +808,7 @@ def dibujar_cinta(cr, datos, ancho, alto, t, progreso):
     elif est == "hablando":
         _karaoke(cr, w, cy, datos, t)
     else:
-        _texto_centrado(cr, _t("Decí «Lexa» y lo que necesites"), 0, cy, 15.5, TXT3)
+        _texto_centrado(cr, _t("Decí «Lexa»"), 0, cy, 15.5, TXT3)
     cr.restore()
     if datos.get("oido_on", True):         # sin oído prendido (una orden por F12) no hay hora ni botón de apagado
         hora_fin = g["hora_fin"]
@@ -846,7 +845,7 @@ def alto_tarjeta(datos):
     return 0 if t is None else TARJETA_CAB + TARJETA_FILA * len(t[1]) + 10
 
 
-def dibujar_tarjeta(cr, datos, ancho=CINTA_W):
+def dibujar_tarjeta(cr, datos, ancho=TARJETA_W):
     """Tarjeta aparte bajo la tira (10 px): título en mono lavanda y filas hora / título / 'en X'. Devuelve su alto."""
     t = tabla_de(datos)
     if t is None:
@@ -1022,12 +1021,12 @@ def _nombre_boton(modo):
     return "Oído"
 
 
-SW_W, SW_H = S(30), S(15)      # interruptor del botón Oído (pista); la perilla se desliza de izquierda (apagado) a derecha (prendido)
+SW_W, SW_H = S(32), S(17)      # interruptor (2026-12-20: un poco más grande, proporción iOS) del botón Oído (pista); la perilla se desliza de izquierda (apagado) a derecha (prendido)
 
 
 def ancho_boton(cr, modo):
     """Botón Oído = la palabra "Oído" + un interruptor que se desliza. Ancho fijo para los tres modos."""
-    return 2 * BC_BORDE + 2 * BC_PAD + medir(cr, "Oído", T12, 400) + BC_GAP + SW_W
+    return 2 * BC_BORDE + 2 * BC_PAD + medir(cr, "Oído", T16, 400) + BC_GAP + SW_W
 
 
 NM_TEXTO = "No molestar"
@@ -1039,25 +1038,63 @@ def ancho_boton_max(cr=None):
     return max(ancho_boton(cr, m) for m in ("on", "off", "pausa"))
 
 
+SW_DUR = 0.42                   # s del deslizamiento de la perilla
+_SW = {"on": None, "t0": 0.0, "desde": 0.0}
+
+
+def _ease_out(u):
+    return 1 - (1 - u) ** 3
+
+
+def _ease_io(u):
+    return 4 * u ** 3 if u < .5 else 1 - (-2 * u + 2) ** 3 / 2
+
+
+def _sw_bordes(on, ahora=None):
+    """(delantero, trasero, avance) de la perilla en 0..1 (0 = izquierda). El borde delantero sale primero y el trasero
+    lo alcanza: a mitad de camino la perilla se estira como una píldora y al llegar vuelve a ser redonda."""
+    ahora = time.monotonic() if ahora is None else ahora
+    obj = 1.0 if on else 0.0
+    if os.environ.get("LEXA_SIN_ANIMACION") == "1":          # reducir movimiento / pruebas: sin deslizamiento
+        _SW.update(on=on, t0=ahora - SW_DUR, desde=obj)
+        return obj, obj, 1.0
+    if _SW["on"] is None:
+        _SW.update(on=on, t0=ahora - SW_DUR, desde=obj)
+    elif _SW["on"] != on:                                   # cambio (o cambio a mitad de otro): arranca desde donde está
+        d, tr, _u = _sw_bordes(_SW["on"], ahora)
+        _SW.update(on=on, t0=ahora, desde=(d + tr) / 2)
+    u = min(1.0, max(0.0, (ahora - _SW["t0"]) / SW_DUR))
+    a = _SW["desde"]
+    return a + (obj - a) * _ease_out(min(1.0, u * 1.45)), a + (obj - a) * _ease_io(u), u
+
+
 def _boton(cr, x, y, w, h, modo, t):
+    """Botón Oído = la palabra "Oído" + un interruptor premium: la pista funde de gris a lavanda y la perilla se estira
+    mientras se desliza (reel de detalles caros, 2026-12-20)."""
     b = BC_BORDE
     on = modo == "on"
     cy = y + h / 2
     ix = x + b + BC_PAD
-    base = _linea_base(cr, cy, T12, 500)
-    wt = texto_base(cr, "Oído", ix, base, T12, TXT + (0.62,), 400)
+    base = _linea_base(cr, cy, T16, 600)                     # mismo tamaño que el resto de la barra (2026-12-24)
+    wt = texto_base(cr, "Oído", ix, base, T16, TXT + (0.62,), 400)
     sx, sy = ix + wt + BC_GAP, cy - SW_H / 2
-    _pildora(cr, sx, sy, SW_W, SW_H)                 # pista: gris oscuro apagado, lavanda prendido
-    if on:
-        cr.set_source_rgba(*LAV, 0.85)
-    else:
-        cr.set_source_rgba(*TXT, 0.13)
+    dl, tr, _u = _sw_bordes(on)
+    p = (dl + tr) / 2                                       # cuánto está "prendida" la pista
+    _pildora(cr, sx, sy, SW_W, SW_H)                        # pista: gris apagado -> lavanda prendido
+    cr.set_source_rgba(*TXT, 0.14 * (1 - p))
+    cr.fill_preserve()
+    cr.set_source_rgba(*LAV, 0.9 * p)
     cr.fill()
     r = SW_H / 2 - S(2)
-    px = sx + SW_H / 2 + (SW_W - SW_H if on else 0)
+    c0, c1 = sx + SW_H / 2, sx + SW_W - SW_H / 2            # centros de la perilla en los extremos
+    xa, xb = c0 + (c1 - c0) * dl, c0 + (c1 - c0) * tr
+    k0, k1 = min(xa, xb) - r, max(xa, xb) + r
     cr.new_path()
-    cr.arc(px, cy, r, 0, 2 * math.pi)
-    cr.set_source_rgba(*TXT, 1) if on else cr.set_source_rgba(*TXT, 0.78)
+    _pildora(cr, k0, cy - r + S(.6), k1 - k0, 2 * r)        # sombra suave debajo de la perilla
+    cr.set_source_rgba(0, 0, 0, 0.28)
+    cr.fill()
+    _pildora(cr, k0, cy - r, k1 - k0, 2 * r)
+    cr.set_source_rgba(*TXT, 0.80 + 0.20 * p)
     cr.fill()
 
 
@@ -1337,7 +1374,7 @@ def render_superficie(cr, estado, t, ctx, fila=True):
         # tabla: tarjeta aparte bajo la tira, fuera del recorte del panel (10 px de separación)
         if ctx.escena == "cinta" and prog > -0.001 and alfa > 0 and tabla_de(ctx.datos_ult):
             cr.save()
-            cr.translate(CX - CINTA_W / 2, yb + CINTA_H + CINTA_GAP)
+            cr.translate(CX - TARJETA_W / 2, yb + CINTA_H + CINTA_GAP)
             cr.push_group()
             dibujar_tarjeta(cr, ctx.datos_ult)
             cr.pop_group_to_source()

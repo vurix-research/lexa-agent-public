@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Compara motores de transcripción con tu voz: las frases grabadas con voz-prueba-voz (NN.wav + NN.txt).
+Uso: voz-medir-voz [motor ...] [--salida archivo.json]
+Motores: parakeet (el de la compu), canary y canary-flash (en la compu, con el idioma fijo), whisper-local,
+         whisper-gpu (Whisper turbo con la placa de video: el principal de Lexa, voz_whisper_local),
+         groq-turbo, groq-large, y los dos con +vocab (tu vocabulario como pista).
+Mide palabras mal (de cada 100), nombres y apps bien escritos, y segundos por frase. Con "+arreglo" se ve además el
+texto ya pasado por las correcciones de Lexa (voz_oido + vocabulario).
+Lo de la compu no sale de acá. Groq es el servicio que ya usás; cada frase gasta un pedido del cupo del día."""
+import json
+import os
+import re
+import sys
+import time
+import unicodedata
+import uuid
+import wave
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+sys.dont_write_bytecode = True
+import voz_path  # noqa: F401,E402
+import voz_oido  # noqa: E402
+import voz_oir  # noqa: E402
+import voz_vocabulario  # noqa: E402
+
+DIR = os.environ.get("VOZ_PRUEBA_VOZ") or os.path.expanduser("~/.local/share/voz-lexa/prueba-voz")
+VENV = os.path.expanduser("~/.local/share/hyprwhspr/venv/bin/python")
+LOCALES = {"canary": ("nemo-canary-1b-v2", "int8"), "canary-flash": ("istupakov/canary-1b-flash-onnx", "int8"),
+           "whisper-local": ("onnx-community/whisper-large-v3-turbo", "q4")}
+GROQ = {"groq-turbo": "whisper-large-v3-turbo", "groq-large": "whisper-large-v3"}
+MINIMO_CUPO = 12        # pedidos que le quedan al dictado después de la prueba
+PAUSA_GROQ = 3.5        # segundos entre pedidos: menos de 20 por minuto
+_NUM = {"uno": "1", "dos": "2", "tres": "3", "cuatro": "4", "cinco": "5", "seis": "6", "siete": "7", "ocho": "8",
+        "nueve": "9", "diez": "10", "treinta": "30", "cincuenta": "50"}
+
+
+def plano(t):
+    t = unicodedata.normalize("NFKD", str(t or "").lower())
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    t = re.sub(r"dos mil veintiseis", "2026", t)
+    return [_NUM.get(w, w) for w in re.findall(r"[a-zñ0-9]+", t)]
+
+
+def distancia(a, b):
+    fila = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        previa, fila[0] = fila[0], i
+        for j, y in enumerate(b, 1):
+            previa, fila[j] = fila[j], min(fila[j] + 1, fila[j - 1] + 1, previa + (x != y))
+    return fila[-1]
+
+
+def claves(referencia):
+    """Los términos del vocabulario que aparecen en la frase: nombres, apps y palabras en inglés."""
+    r = "".join(plano(referencia))
+    return [t for t in voz_vocabulario.terminos() if "".join(plano(t)) in r and len("".join(plano(t))) >= 3]
+
+
+def tiene(texto, termino):
+    return "".join(plano(termino)) in "".join(plano(texto))
+
+
+def arreglar(texto):
+    return voz_vocabulario.corregir(voz_oido.arreglar(texto))
+
+
+def groq(wav, modelo, pista):
+    if not voz_oir.cabe_groq(wav, modelo):
+        raise SystemExit("Se acabó el presupuesto del mes: no mido Groq (las pruebas de la compu sí corren).")
+    with open(voz_oir.CRED, encoding="utf-8") as f:
+        key = json.load(f)["groq"]
+    with open(voz_oir.CONFIG, encoding="utf-8") as f:
+        cfg = json.load(f)
+    campos = {"model": modelo, "response_format": "text", "language": cfg.get("language") or "es", "prompt": pista}
+    lim = uuid.uuid4().hex
+    cuerpo = b"".join(f'--{lim}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode() for k, v in campos.items())
+    with open(wav, "rb") as f:
+        cuerpo += (f'--{lim}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n'
+                   "Content-Type: audio/wav\r\n\r\n").encode() + f.read() + f"\r\n--{lim}--\r\n".encode()
+    cab = {"Authorization": f"Bearer {key}", "Content-Type": f"multipart/form-data; boundary={lim}", "User-Agent": "lexa-agent"}
+    codigo, cabeceras, datos = voz_oir._post(cfg["rest_endpoint_url"], cuerpo, cab)
+    texto = datos.decode("utf-8", "replace")
+    voz_oir.revisar(modelo, codigo, cabeceras, texto)
+    return texto.strip()
+
+
+def pista_actual():
+    with open(voz_oir.CONFIG, encoding="utf-8") as f:
+        return json.load(f).get("whisper_prompt_es") or ""
+
+
+def pista_vocab():
+    return "Órdenes y dictado en español rioplatense, con nombres y términos en inglés: " + voz_vocabulario.apunte(650) + "."
+
+
+def motor(nombre):
+    """Función wav -> texto, o None si no se puede usar."""
+    base, _, extra = nombre.partition("+")
+    if base == "parakeet":
+        if voz_oir.respaldo is None:
+            return None
+        voz_oir.respaldo.precalentar()
+
+        def f(wav):
+            with open(wav, "rb") as fh:
+                return voz_oir.respaldo.local(fh.read()) or ""
+        return f
+    if base == "whisper-gpu":
+        import voz_whisper_local
+        if not voz_whisper_local.disponible():
+            print("   whisper-gpu: no está instalado (voz-whisper-instalar)")
+            return None
+
+        def f(wav):
+            t = voz_whisper_local.leer(wav)
+            if t is None:
+                raise OSError("no contestó")
+            return t
+        return f
+    if base in LOCALES:
+        try:
+            import onnx_asr
+            import onnxruntime
+        except ImportError:
+            return None
+        op = onnxruntime.SessionOptions()
+        op.intra_op_num_threads = 6
+        modelo, q = LOCALES[base]
+        m = onnx_asr.load_model(modelo, quantization=q, providers=["CPUExecutionProvider"], sess_options=op)
+        return lambda wav: m.recognize(wav, language="es")
+    if base in GROQ:
+        modelo = GROQ[base]
+        quedan = voz_oir.respaldo.quedan(modelo) if voz_oir.respaldo else None
+        n = len([f for f in os.listdir(DIR) if f.endswith(".wav")])
+        if quedan is not None and quedan - n < MINIMO_CUPO:
+            print(f"   {nombre}: quedan {quedan} pedidos de hoy y la prueba usa {n}; lo salteo para no dejar al dictado sin cupo.")
+            return None
+        pista = pista_vocab() if extra == "vocab" else pista_actual()
+
+        def f(wav):
+            time.sleep(PAUSA_GROQ)      # Groq corta si llegan muchos pedidos por minuto
+            return groq(wav, modelo, pista)
+        f.pausa = PAUSA_GROQ
+        return f
+    return None
+
+
+def main():
+    args = sys.argv[1:]
+    salida = None
+    if "--salida" in args:
+        i = args.index("--salida")
+        salida = args[i + 1]
+        del args[i:i + 2]
+    if any(a.partition("+")[0] in LOCALES for a in args) or not args:
+        try:
+            import onnx_asr  # noqa: F401
+        except ImportError:
+            if os.path.exists(VENV) and os.path.realpath(sys.prefix) != os.path.dirname(os.path.dirname(VENV)):
+                os.execv(VENV, [VENV, os.path.realpath(__file__), *sys.argv[1:]])
+    motores = args or ["parakeet", "canary", "groq-large", "groq-large+vocab", "groq-turbo"]
+    frases = []
+    for f in sorted(os.listdir(DIR)):
+        if f.endswith(".wav") and os.path.exists(os.path.join(DIR, f[:-4] + ".txt")):
+            with open(os.path.join(DIR, f[:-4] + ".txt"), encoding="utf-8") as fh:
+                ref = fh.read().strip()
+            with wave.open(os.path.join(DIR, f)) as w:
+                seg = w.getnframes() / w.getframerate()
+            if seg > 0.5:
+                frases.append((f[:-4], os.path.join(DIR, f), ref, seg))
+    if not frases:
+        print(f"No hay frases grabadas en {DIR}. Corré voz-prueba-voz.")
+        return 1
+    filas, resumen = [], []
+    for nombre in motores:
+        try:
+            f = motor(nombre)
+        except Exception as e:      # noqa: BLE001
+            print(f"   {nombre}: no arrancó ({type(e).__name__}: {str(e)[:120]})")
+            continue
+        if f is None:
+            continue
+        try:
+            f(frases[0][1])         # la primera vez carga el modelo o abre la conexión: no se cuenta
+        except Exception as e:      # noqa: BLE001
+            print(f"   {nombre}: falló ({type(e).__name__}: {str(e)[:120]})")
+            continue
+        err = err2 = total = bien = bien2 = cuantas = fallas = 0
+        tiempos = []
+        for n, wav, ref, seg in frases:
+            t0 = time.monotonic()
+            try:
+                texto = " ".join((f(wav) or "").split())
+            except Exception as e:      # noqa: BLE001
+                fallas += 1
+                print(f"   {nombre} frase {n}: falló ({type(e).__name__}: {str(e)[:80]}), no se cuenta")
+                continue
+            dt = time.monotonic() - t0 - getattr(f, "pausa", 0)
+            limpio = arreglar(texto)
+            r = plano(ref)
+            k = claves(ref)
+            d, d2 = distancia(r, plano(texto)), distancia(r, plano(limpio))
+            err, err2, total = err + d, err2 + d2, total + len(r)
+            bien, bien2, cuantas = bien + sum(tiene(texto, t) for t in k), bien2 + sum(tiene(limpio, t) for t in k), cuantas + len(k)
+            tiempos.append(dt)
+            filas.append({"motor": nombre, "frase": n, "ref": ref, "texto": texto, "arreglado": limpio, "errores": d,
+                          "errores_arreglado": d2, "seg": round(dt, 2), "audio": round(seg, 1)})
+        if not tiempos:
+            print(f"   {nombre}: no contestó ninguna frase")
+            continue
+        tiempos.sort()
+        resumen.append((nombre, 100 * err / total, 100 * err2 / total, bien, bien2, cuantas, tiempos[len(tiempos) // 2], tiempos[-1]))
+        print(f"   {nombre}: listo ({len(tiempos)} frases)", flush=True)
+    print(f"\n{len(frases)} frases, {sum(len(plano(r)) for _, _, r, _ in frases)} palabras.\n")
+    print(f"{'motor':<18} {'mal/100':>8} {'con arreglo':>12} {'nombres':>9} {'con arreglo':>12} {'mediana':>8} {'peor':>6}")
+    for nombre, e, e2, b, b2, c, med, peor in resumen:
+        print(f"{nombre:<18} {e:8.1f} {e2:12.1f} {b:>6}/{c:<2} {b2:>9}/{c:<2} {med:7.2f}s {peor:5.2f}s")
+    if salida:
+        with open(salida, "w", encoding="utf-8") as fh:
+            json.dump(filas, fh, ensure_ascii=False, indent=1)
+        print(f"\nDetalle frase por frase: {salida}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

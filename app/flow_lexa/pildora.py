@@ -1,4 +1,5 @@
-"""Píldora de vidrio flotante (GTK4 layer-shell) mientras se graba una llamada.
+"""Píldora chica flotante (GTK4 layer-shell) mientras se graba: punto, tiempo, ondas y parar.
+Al tocarla se abre un panel con lo que se dice (pildora_vivo.py); al tocarla de nuevo, se cierra.
 Proceso aparte: `flow-lexa pildora --t0 MONOTONIC`. Namespace flow-lexa-llamada.
 Detener escribe el archivo de parada. Esc/cerrar NO detiene la grabación.
 
@@ -17,7 +18,10 @@ from flow_lexa import textos as tx
 
 NS = "flow-lexa-llamada"
 AVISO = tx.AVISO_CONSENT
-MARGEN = px(24)
+MARGEN = 12              # lugar para la sombra
+AVISO_INICIO_SEG = 6     # al empezar recuerda avisar a la otra persona; después queda solo el tiempo
+AVISO_LARGO_SEG = 10     # «Llevás 2 h grabando» se ve este rato
+TICK_MS = 100
 MARGEN_INF_DEFAULT = 40
 CSS = CSS_PILDORA
 DRAG_UMBRAL = 4
@@ -31,18 +35,31 @@ class Estado:
 
 
 class EstadoPildora:
-    """Escondida = puntito rojo + tiempo. Expandida = aviso + botones."""
+    """Cerrada = solo la píldora. Abierta = además el panel con lo que se dice."""
 
-    def __init__(self, escondida=False):
-        self.escondida = bool(escondida)
+    def __init__(self, abierta=False):
+        self.abierta = bool(abierta)
 
-    def esconder(self):
-        self.escondida = True
-        return self.escondida
+    def alternar(self):
+        self.abierta = not self.abierta
+        return self.abierta
 
-    def expandir(self):
-        self.escondida = False
-        return self.escondida
+
+def aviso_visible(elapsed, aviso_seg=0):
+    """Texto corto que se ve un rato en lugar de las ondas, o "" casi siempre."""
+    if elapsed < AVISO_INICIO_SEG:
+        return tx.PILDORA_AVISO
+    if aviso_seg and aviso_seg <= elapsed < aviso_seg + AVISO_LARGO_SEG:
+        return tx.LLEVAS_H.format(h=horas_enteras(aviso_seg))
+    return ""
+
+
+def acomodar(base, w, h, mon_w, mon_h):
+    """Dónde va la ventana de w×h para que la píldora (base = x, y, w, h cerrada) no se mueva.
+    Crece parejo a los costados; hacia arriba si la píldora está en la mitad de abajo."""
+    bx, by, bw, bh = base
+    y = by - (h - bh) if by + bh / 2 > mon_h / 2 else by
+    return clamp_posicion(bx - (w - bw) / 2, y, mon_w, mon_h, w, h)
 
 
 def _marca(seg):
@@ -271,10 +288,11 @@ def _parse_args(argv):
     return t0, max_seg, aviso_seg
 
 
-def detener():
-    """Crea el archivo de parada que lee el grabador. No cierra esta ventana."""
+def detener(cancelar=False):
+    """Crea el archivo de parada que lee el grabador. No cierra esta ventana. Con `cancelar`, lo grabado
+    va a la papelera sin transcribir ni resumir."""
     from flow_lexa.grabador import pedir_detener, stop_path
-    pedir_detener()
+    pedir_detener(cancelar=cancelar)
     try:
         return stop_path().is_file()
     except OSError:
@@ -390,22 +408,10 @@ def _monitor_tam(win, Gdk, LayerShell=None):
 
 
 def _wid_tam(w):
-    try:
-        ww = int(w.get_width() or 0)
-        hh = int(w.get_height() or 0)
-    except Exception:
-        ww = hh = 0
-    if ww <= 1:
-        try:
-            ww = int(w.get_allocated_width() or 0)
-        except Exception:
-            ww = 0
-    if hh <= 1:
-        try:
-            hh = int(w.get_allocated_height() or 0)
-        except Exception:
-            hh = 0
-    return max(ww, 80), max(hh, 40)
+    """Tamaño que pide el contenido ahora (no espera a que el compositor lo dibuje)."""
+    from gi.repository import Gtk
+    ancho = w.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
+    return max(ancho, 1), max(w.measure(Gtk.Orientation.VERTICAL, ancho)[1], 1)
 
 
 def aplicar_posicion(win, LayerShell, Edge, x, y):
@@ -437,14 +443,49 @@ def cursor_global():
     return None
 
 
-def _es_boton(widget):
+def _es_control(widget):
+    """True en un botón, el campo de preguntar o el panel: ahí no se arrastra ni se cierra."""
     from gi.repository import Gtk
     w = widget
     while w is not None:
-        if isinstance(w, Gtk.Button):
+        if isinstance(w, (Gtk.Button, Gtk.Editable)) or w.has_css_class("panel-grab"):
             return True
-        w = w.get_parent() if hasattr(w, "get_parent") else None
+        w = w.get_parent()
     return False
+
+
+class Ondas:
+    """Cinco barritas con el volumen reciente (la voz más fuerte de las dos). Quietas = silencio."""
+
+    N, ALTO_MIN, ALTO_MAX = 5, 3, 16
+
+    def __init__(self, Gtk):
+        self.root = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
+        self.root.add_css_class("ondas-grab")
+        self.root.set_valign(Gtk.Align.CENTER)
+        self.root.set_size_request(-1, self.ALTO_MAX)
+        self.niveles = [0.0] * self.N
+        self.barras = []
+        for _i in range(self.N):
+            b = Gtk.Box()
+            b.set_valign(Gtk.Align.CENTER)
+            b.set_size_request(3, self.ALTO_MIN)
+            self.root.append(b)
+            self.barras.append(b)
+
+    def sumar(self, nivel):
+        self.niveles = self.niveles[1:] + [max(0.0, min(1.0, float(nivel or 0.0)))]
+        for b, n in zip(self.barras, self.niveles):
+            alto = self.ALTO_MIN + (self.ALTO_MAX - self.ALTO_MIN) * math.sqrt(n)
+            b.set_size_request(3, int(round(alto)))
+
+
+def nivel_grabacion(carpeta):
+    """Volumen de ahora, 0..1: el más alto entre el micrófono y la otra persona."""
+    from flow_lexa import grabador
+    if carpeta is None:
+        return 0.0
+    return max(grabador.nivel_pista_viva(carpeta / p) or 0.0 for p in ("yo.wav", "otra.wav"))
 
 
 def _cursor(widget, nombre):
@@ -493,9 +534,9 @@ def mostrar(t0=None, on_detener=None, max_seg=0, evento=None, aviso_seg=0):
     app = Gtk.Application(application_id="ar.lexa.flow.pildora",
                           flags=Gio.ApplicationFlags.NON_UNIQUE)
     Estado.app = app
-    ui = EstadoPildora(False)
+    ui = EstadoPildora()
     pos = {"x": 0, "y": 0, "sx": 0, "sy": 0, "arrastre": False,
-           "doble": False, "mid": "default"}
+           "doble": False, "tocada": False, "mid": "default", "base": None, "tam": None}
 
     cerrando = {"v": False}
 
@@ -529,6 +570,10 @@ def mostrar(t0=None, on_detener=None, max_seg=0, evento=None, aviso_seg=0):
                 on_detener()
             except Exception:
                 pass
+        solo_cerrar()
+
+    def al_cancelar(*_a):
+        detener(cancelar=True)
         solo_cerrar()
 
     def al_senal(_sig, _frm):
@@ -569,82 +614,87 @@ def mostrar(t0=None, on_detener=None, max_seg=0, evento=None, aviso_seg=0):
         Gtk4LayerShell.set_exclusive_zone(win, -1)
         Edge = Gtk4LayerShell.Edge
 
+        def _btn_cursor(b):
+            _cursor(b, "pointer")
+            return b
+
+        card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+        card.add_css_class("grab-chica")
+        card.set_halign(Gtk.Align.CENTER)
+        card.set_tooltip_text(tx.PILDORA_TIP)
+        punto = Gtk.Box()
+        punto.add_css_class("punto-rojo")
+        punto.set_valign(Gtk.Align.CENTER)
+        card.append(punto)
+        lab_t = Gtk.Label(label="0:00")
+        lab_t.add_css_class("tiempo-grab")
+        card.append(lab_t)
+        lab_a = Gtk.Label(label=tx.PILDORA_AVISO)
+        lab_a.add_css_class("aviso-grab")
+        lab_a.set_visible(False)
+        card.append(lab_a)
+        ondas = Ondas(Gtk)
+        card.append(ondas.root)
+        btn = _btn_cursor(Gtk.Button())
+        btn.add_css_class("parar-grab")
+        btn.set_tooltip_text(tx.ACCION_DETENER)
+        btn.update_property([Gtk.AccessibleProperty.LABEL], [tx.ACCION_DETENER])
+        btn.set_size_request(HIT_MIN, HIT_MIN)
+        btn.set_valign(Gtk.Align.CENTER)
+        circulo = Gtk.CenterBox()
+        circulo.add_css_class("circulo-parar")
+        circulo.set_halign(Gtk.Align.CENTER)
+        circulo.set_valign(Gtk.Align.CENTER)
+        cuadrado = Gtk.Box()
+        cuadrado.add_css_class("cuadrado-parar")
+        cuadrado.set_halign(Gtk.Align.CENTER)
+        cuadrado.set_valign(Gtk.Align.CENTER)
+        circulo.set_center_widget(cuadrado)
+        btn.set_child(circulo)
+        btn.connect("clicked", al_detener)
+        card.append(btn)
+        b_x = _btn_cursor(Gtk.Button.new_from_icon_name("window-close-symbolic"))
+        b_x.add_css_class("cancelar-grab")
+        b_x.set_tooltip_text(tx.PILDORA_CANCELAR)
+        b_x.update_property([Gtk.AccessibleProperty.LABEL], [tx.PILDORA_CANCELAR])
+        b_x.set_size_request(HIT_MIN, HIT_MIN)
+        b_x.set_valign(Gtk.Align.CENTER)
+        b_x.connect("clicked", al_cancelar)
+        card.append(b_x)
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(6))
+        for lado in ("start", "end", "top", "bottom"):
+            getattr(outer, f"set_margin_{lado}")(MARGEN)
+        outer.append(card)
+        carpeta = None
+        try:  # lo que se dice, preguntar y marcar (ver pildora_vivo.py); nace cerrado
+            from flow_lexa import ajustes as _aj_vivo, grabador as _gb_vivo, vivo as _vivo_m
+            from flow_lexa.pildora_vivo import PanelVivo
+            carpeta = _gb_vivo.leer_sesion()
+            panel = PanelVivo(
+                Gtk, GLib, carpeta, px, lambda w: _cursor(w, "pointer"),
+                ajustes_on=_aj_vivo.transcripcion_viva(),
+                privacidad_vista=_vivo_m.privacidad_vista(),
+            )
+            panel.root.set_visible(False)
+            outer.append(panel.root)
+        except Exception:
+            panel = None
+
         mw0, mh0, mid0 = _monitor_tam(None, Gdk, Gtk4LayerShell)
         pos["mid"] = mid0
-        ww0, hh0 = px(420) + 2 * MARGEN, px(72)
-        saved = None
+        bw, bh = _wid_tam(outer)   # cerrada y sin aviso: el tamaño de referencia
         try:
             saved = leer_posicion(mid0)
         except Exception:
             saved = None
         if saved is None:
-            x0, y0 = posicion_default(mw0, mh0, ww0, hh0)
+            x0, y0 = posicion_default(mw0, mh0, bw, bh)
         else:
-            x0, y0 = clamp_posicion(saved[0], saved[1], mw0, mh0, ww0, hh0)
-        pos["x"], pos["y"] = x0, y0
+            x0, y0 = clamp_posicion(saved[0], saved[1], mw0, mh0, bw, bh)
+        pos["base"] = (x0, y0, bw, bh)
         pos["c0"] = None
-        aplicar_posicion(win, Gtk4LayerShell, Edge, x0, y0)
 
-        def punto_rojo():
-            p = Gtk.Box()
-            p.add_css_class("punto-rojo")
-            p.set_valign(Gtk.Align.CENTER)
-            return p
-
-        def _btn_cursor(b):
-            _cursor(b, "pointer")
-            return b
-
-        card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(18))
-        card.add_css_class("pildora")
-        card.append(punto_rojo())
-        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        col.set_hexpand(True)
-        lab_t = Gtk.Label(label=tx.GRABANDO_CERO)
-        lab_t.add_css_class("titulo-pildora")
-        lab_t.set_xalign(0)
-        lab_a = Gtk.Label(label=AVISO)
-        lab_a.add_css_class("aviso-pildora")
-        lab_a.set_xalign(0)
-        col.append(lab_t)
-        col.append(lab_a)
-        card.append(col)
-        btn_hide = _btn_cursor(Gtk.Button(label="–"))
-        btn_hide.add_css_class("boton-esconder")
-        btn_hide.set_tooltip_text(tx.ESCONDER)
-        btn_hide.set_valign(Gtk.Align.CENTER)
-        btn_hide.set_size_request(HIT_MIN, HIT_MIN)
-        card.append(btn_hide)
-        btn = _btn_cursor(Gtk.Button(label=tx.BTN_DETENER))
-        btn.add_css_class("boton-detener")
-        btn.set_size_request(-1, HIT_MIN)
-        btn.connect("clicked", al_detener)
-        card.append(btn)
-
-        mini = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(10))
-        mini.add_css_class("pildora")
-        mini.add_css_class("mini")
-        mini.append(punto_rojo())
-        lab_mini = Gtk.Label(label="0:00")
-        lab_mini.add_css_class("tiempo-mini")
-        lab_mini.set_xalign(0)
-        mini.append(lab_mini)
-        btn_mini = _btn_cursor(Gtk.Button(label=tx.BTN_DETENER))
-        btn_mini.add_css_class("boton-detener")
-        btn_mini.add_css_class("mini")
-        btn_mini.set_size_request(-1, HIT_MIN)
-        btn_mini.connect("clicked", al_detener)
-        mini.append(btn_mini)
-        mini.set_visible(False)
-
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        outer.set_margin_start(MARGEN)
-        outer.set_margin_end(MARGEN)
-        outer.set_margin_top(px(8))
-        outer.set_margin_bottom(MARGEN)
-        card.set_size_request(px(420), -1)
-        outer.append(card)
-        outer.append(mini)
         rev = Gtk.Revealer()
         try:
             tipo = (Gtk.RevealerTransitionType.CROSSFADE
@@ -666,58 +716,58 @@ def mostrar(t0=None, on_detener=None, max_seg=0, evento=None, aviso_seg=0):
             ww, hh = _wid_tam(outer)
             return mw, mh, ww, hh
 
-        def aplicar_xy(nx, ny, guardar=False):
+        def aplicar_xy(nx, ny):
             mw, mh, ww, hh = med()
-            nx, ny = clamp_posicion(nx, ny, mw, mh, ww, hh)
-            pos["x"], pos["y"] = nx, ny
-            aplicar_posicion(win, Gtk4LayerShell, Edge, nx, ny)
-            if guardar:
-                try:
-                    guardar_posicion(nx, ny, pos["mid"])
-                except Exception:
-                    pass
-            return nx, ny
+            pos["x"], pos["y"] = clamp_posicion(nx, ny, mw, mh, ww, hh)
+            aplicar_posicion(win, Gtk4LayerShell, Edge, pos["x"], pos["y"])
 
-        def reubicar():
-            aplicar_xy(pos["x"], pos["y"])
+        def reubicar(*_a):
+            """Si cambió el tamaño (aviso, panel, texto nuevo), la píldora queda en su lugar."""
+            mw, mh, ww, hh = med()
+            pos["tam"] = (ww, hh)
+            # El panel va del lado hacia donde crece: arriba de la píldora en la mitad de abajo.
+            _x, by, _w, alto = pos["base"]
+            if panel is not None:
+                if by + alto / 2 > mh / 2:
+                    outer.reorder_child_after(card, panel.root)
+                else:
+                    outer.reorder_child_after(panel.root, card)
+            pos["x"], pos["y"] = acomodar(pos["base"], ww, hh, mw, mh)
+            aplicar_posicion(win, Gtk4LayerShell, Edge, pos["x"], pos["y"])
             return False
 
-        def aplicar_ui():
-            card.set_visible(not ui.escondida)
-            mini.set_visible(ui.escondida)
-            lab_a.set_visible(not ui.escondida)
-            GLib.idle_add(reubicar)
-
-        def al_esconder(*_a):
-            ui.esconder()
-            aplicar_ui()
-
-        def al_expandir():
-            ui.expandir()
-            aplicar_ui()
+        def fijar_base(bx, by):
+            pos["base"] = (int(bx), int(by), bw, bh)
+            try:
+                guardar_posicion(bx, by, pos["mid"])
+            except Exception:
+                pass
+            reubicar()
 
         def al_default():
-            mw, mh, ww, hh = med()
-            dx, dy = posicion_default(mw, mh, ww, hh)
-            aplicar_xy(dx, dy, guardar=True)
+            mw, mh, _w, _h = med()
+            fijar_base(*posicion_default(mw, mh, bw, bh))
 
-        btn_hide.connect("clicked", al_esconder)
+        def al_alternar():
+            if panel is None:
+                return
+            panel.root.set_visible(ui.alternar())
+            if ui.abierta:
+                panel.actualizar_texto()
+            reubicar()
 
-        def al_map(*_a):
-            GLib.idle_add(reubicar)
-
-        win.connect("map", al_map)
-        outer.connect("notify::width", lambda *_: reubicar())
-        outer.connect("notify::height", lambda *_: reubicar())
+        win.connect("map", lambda *_a: GLib.idle_add(reubicar))
 
         drag = Gtk.GestureDrag()
         drag.set_button(1)
 
         def al_drag_begin(g, x, y):
+            pos["tocada"] = False
             destino = outer.pick(x, y, Gtk.PickFlags.DEFAULT)
-            if destino is None or _es_boton(destino):
+            if destino is None or _es_control(destino):
                 g.set_state(Gtk.EventSequenceState.DENIED)
                 return
+            pos["tocada"] = True
             pos["sx"], pos["sy"] = pos["x"], pos["y"]
             pos["c0"] = cursor_global()
             pos["arrastre"] = False
@@ -727,7 +777,7 @@ def mostrar(t0=None, on_detener=None, max_seg=0, evento=None, aviso_seg=0):
             _cursor(win, "grabbing")
 
         def al_drag_update(_g, dx, dy):
-            if not es_arrastre(dx, dy) and not pos["arrastre"]:
+            if not pos["tocada"] or (not es_arrastre(dx, dy) and not pos["arrastre"]):
                 return
             pos["arrastre"] = True
             cur = cursor_global()
@@ -740,18 +790,24 @@ def mostrar(t0=None, on_detener=None, max_seg=0, evento=None, aviso_seg=0):
             aplicar_xy(nx, ny)
 
         def al_drag_end(_g, _dx, _dy):
+            # GTK avisa el final también cuando el gesto se rechazó por caer en un botón. Si acá se abría el
+            # panel, la píldora se movía con el dedo todavía apretado y el botón perdía el clic.
+            if not pos["tocada"]:
+                return
+            pos["tocada"] = False
             outer.remove_css_class("arrastrando")
             _cursor(outer, "grab")
             _cursor(win, "default")
             if pos["arrastre"]:
+                pos["arrastre"] = False
                 mw, mh, ww, hh = med()
-                nx, ny = magnetismo(pos["x"], pos["y"], mw, mh, ww, hh)
-                aplicar_xy(nx, ny, guardar=True)
+                abajo = pos["base"][1] + bh / 2 > mh / 2
+                bx = pos["x"] + (ww - bw) / 2
+                by = pos["y"] + (hh - bh if abajo else 0)
+                fijar_base(*magnetismo(bx, by, mw, mh, bw, bh))
                 return
-            if pos.get("doble"):
-                return
-            if ui.escondida:
-                al_expandir()
+            if not pos.get("doble"):
+                al_alternar()
 
         drag.connect("drag-begin", al_drag_begin)
         drag.connect("drag-update", al_drag_update)
@@ -765,9 +821,10 @@ def mostrar(t0=None, on_detener=None, max_seg=0, evento=None, aviso_seg=0):
             if n_press != 2:
                 return
             destino = outer.pick(x, y, Gtk.PickFlags.DEFAULT)
-            if destino is None or _es_boton(destino):
+            if destino is None or _es_control(destino):
                 return
             pos["doble"] = True
+            al_alternar()   # deshace el primer clic: el doble solo la devuelve a su lugar
             al_default()
 
         click.connect("pressed", al_click)
@@ -786,10 +843,22 @@ def mostrar(t0=None, on_detener=None, max_seg=0, evento=None, aviso_seg=0):
 
         def tick():
             elapsed = time.monotonic() - t0
-            lab_t.set_text(texto_pildora(elapsed, aviso_seg))
-            lab_mini.set_text(_marca(elapsed))
-            if aviso_seg and elapsed >= float(aviso_seg):
-                lab_a.set_text(tx.LLEVAS_H.format(h=horas_enteras(aviso_seg)))
+            marca = _marca(elapsed)
+            if lab_t.get_text() != marca:
+                lab_t.set_text(marca)
+            aviso = aviso_visible(elapsed, float(aviso_seg or 0))
+            if aviso:
+                lab_a.set_text(aviso)
+            lab_a.set_visible(bool(aviso))
+            ondas.root.set_visible(not aviso)
+            try:
+                ondas.sumar(nivel_grabacion(carpeta))
+                if panel is not None and ui.abierta:
+                    panel.tick()
+            except Exception:
+                pass
+            if not pos["arrastre"] and _wid_tam(outer) != pos["tam"]:
+                reubicar()
             if max_seg and elapsed >= float(max_seg):
                 solo_cerrar()
                 return False
@@ -802,7 +871,8 @@ def mostrar(t0=None, on_detener=None, max_seg=0, evento=None, aviso_seg=0):
                     pass
             return True
 
-        GLib.timeout_add(200, tick)
+        tick()
+        GLib.timeout_add(TICK_MS, tick)
         win.present()
         GLib.idle_add(lambda: rev.set_reveal_child(True) or False)
 

@@ -2,7 +2,7 @@
 segmentado, vacío y anillo de foco. Cairo puro, sin GTK; texto con los mismos ayudantes que los avisos."""
 import math
 
-from . import colores as C, iconos, medidas as M
+from . import anim, colores as C, iconos, medidas as M
 from .avisos import vista as V
 
 Si = M.Si
@@ -15,7 +15,7 @@ DESL_H, DESL_R = Si(28), Si(14)                                           # 40, 
 BTN_H, BTN_CHICO = Si(32), Si(28)                                         # 45, 40
 T_TIT, T_SEC, T_MONO, T_GRUPO, T_HDR, T_GRANDE = Si(14), Si(13), Si(12), Si(12), Si(15), Si(34)   # 20, 18, 17, 17, 21, 48
 ICONO_G = Si(14)                                                          # 20 (icono en círculo)
-T_TILE, T_TILE_SUB, T_SEC_ET, T_FUENTE_ET = Si(13), Si(12), Si(12), Si(11)   # 18, 17, 17, 16
+T_TILE, T_TILE_SUB, T_SEC_ET, T_FUENTE_ET = Si(13), Si(12), Si(12), Si(12)   # 18, 17, 17, 17 (2026-12-20: sin el 11 suelto; escala 12·13·14·15·34)
 T_FILA_SUB = Si(12)                                                        # 17
 T_CODE, LH_CODE = Si(12), Si(18)                                          # 17, 25: código del pie (12 px / 1.5)
 FUENTE_PAD_X, FUENTE_PAD_ARR, FUENTE_PAD_AB, FUENTE_GAP = Si(20), Si(10), Si(12), Si(3)   # 28, 14, 17, 4
@@ -64,8 +64,17 @@ def texto_der(cr, s, xr, y, px, col, peso=400, mono=False):
     return w
 
 
+def hover_suave(cr, x, y, w, h, r, hover, col=None):
+    """Fondo de hover con fundido (anim.nivel: entra en 120 ms, sale en 220 ms). La clave es el rectángulo."""
+    k = anim.nivel(("w", round(x), round(y), round(w), round(h)), bool(hover))
+    if k > 0.002:
+        col = col or C.HOVER
+        rect_redondo(cr, x, y, w, h, r, col[:3] + (col[3] * k,))
+
+
 def anillo_foco(cr, x, y, w, h, r):
-    """Foco de teclado: contorno lav de 2 px alrededor de la zona."""
+    """Foco de teclado: contorno lav de 2 px alrededor de la zona; se desliza desde el control anterior (anim.foco)."""
+    x, y, w, h, r = anim.foco(x, y, w, h, r)
     cr.save()
     cr.new_path()
     r = min(r, h / 2, w / 2)
@@ -85,8 +94,7 @@ def fondo_zona(cr, x, y, w, h, r, hover=False, sel=False, foco=False, base=None)
         rect_redondo(cr, x, y, w, h, r, base)
     if sel:
         rect_redondo(cr, x, y, w, h, r, C.SEL)
-    elif hover:
-        rect_redondo(cr, x, y, w, h, r, C.HOVER)
+    hover_suave(cr, x, y, w, h, r, hover and not sel)
     if foco:
         anillo_foco(cr, x, y, w, h, r)
 
@@ -145,8 +153,7 @@ def desl(cr, x, y, w, frac, icono=None, h=DESL_H, foco=False, hover=False):
     frac = max(0.0, min(1.0, frac))
     rect_redondo(cr, x, y, w, h, h / 2, C.con_alfa((1, 1, 1), .09))
     filete_in(cr, x, y, w, h, h / 2, .05, False)
-    if hover:
-        rect_redondo(cr, x, y, w, h, h / 2, C.HOVER)
+    hover_suave(cr, x, y, w, h, h / 2, hover)
     # v4 .desl .lleno: ancho = alto + (ancho - alto) * v (el icono siempre queda sobre lo claro)
     rect_redondo(cr, x, y, h + (w - h) * frac, h, h / 2, C.con_alfa((1, 1, 1), .38))     # relleno glassy (blanco translúcido); antes .92 sólido con icono oscuro
     if icono:
@@ -158,10 +165,10 @@ def desl(cr, x, y, w, frac, icono=None, h=DESL_H, foco=False, hover=False):
 
 def btn(cr, x, y, w, h, etiqueta, prim=False, hover=False, foco=False, peligro=False):
     V._boton(cr, x, y, w, h, etiqueta, prim, hover)
-    if peligro:
-        rect_redondo(cr, x, y, w, h, h / 2, C.con_alfa(C.PELIGRO[:3], .18))
+    if peligro:   # mismo radio que el botón (R_SEL): antes píldora h/2 encima de un botón de esquinas 8
+        rect_redondo(cr, x, y, w, h, R_SEL, C.con_alfa(C.PELIGRO[:3], .18))
     if foco:
-        anillo_foco(cr, x - 2, y - 2, w + 4, h + 4, h / 2 + 2)
+        anillo_foco(cr, x - 2, y - 2, w + 4, h + 4, R_SEL + 2)
 
 
 def tile(cr, x, y, w, h, icono, titulo, sub, on, hover=False, foco=False, deshabilitado=False):
@@ -169,8 +176,7 @@ def tile(cr, x, y, w, h, icono, titulo, sub, on, hover=False, foco=False, deshab
     oscuro si está encendido; relleno .12 si no). Título 500 13 px, secundario c3 12 px con elipsis."""
     rect_redondo(cr, x, y, w, h, TILE_R, C.TILE)
     filete_in(cr, x, y, w, h, TILE_R)
-    if hover and not deshabilitado:
-        rect_redondo(cr, x, y, w, h, TILE_R, C.HOVER)
+    hover_suave(cr, x, y, w, h, TILE_R, hover and not deshabilitado)
     cy = y + h / 2
     d = TILE_ICONO
     xi = x + Si(10)
@@ -190,6 +196,32 @@ def tile(cr, x, y, w, h, icono, titulo, sub, on, hover=False, foco=False, deshab
         anillo_foco(cr, x, y, w, h, TILE_R)
 
 
+SEG_DUR = 0.32
+_SEG = {}                 # (x, y, w) -> {"sel", "desde" (posición 0..n-1 de partida), "t0"}
+ANIM_HASTA = M.ANIM_HASTA   # hasta cuándo hay una animación de widgets en curso (app.tick sigue pidiendo cuadros)
+
+
+def _seg_pos(clave, sel):
+    """(borde_rapido, borde_lento) de la selección en unidades de opción: el borde de adelante sale primero y el de
+    atrás lo alcanza (detalle del reel). Sin animación (LEXA_SIN_ANIMACION=1) salta."""
+    import os
+    import time
+    ahora = time.monotonic()
+    st = _SEG.get(clave)
+    if st is None or os.environ.get("LEXA_SIN_ANIMACION") == "1":
+        _SEG[clave] = {"sel": sel, "desde": float(sel), "t0": ahora - SEG_DUR}
+        return float(sel), float(sel)
+    if st["sel"] != sel:
+        r, l = _seg_pos(clave, st["sel"])
+        _SEG[clave] = st = {"sel": sel, "desde": (r + l) / 2, "t0": ahora}
+        ANIM_HASTA[0] = max(ANIM_HASTA[0], ahora + SEG_DUR + .05)
+    u = min(1.0, max(0.0, (ahora - st["t0"]) / SEG_DUR))
+    a, b = st["desde"], float(sel)
+    rap = a + (b - a) * (1 - (1 - min(1.0, u * 1.4)) ** 3)
+    len_ = a + (b - a) * (4 * u ** 3 if u < .5 else 1 - (-2 * u + 2) ** 3 / 2)
+    return rap, len_
+
+
 def segmentado(cr, x, y, w, h, etiquetas, sel, foco=False, hover=None, iconos_=None):
     """Control segmentado (v4 .segi): pastilla tile con filete; la opción activa rellena clara (texto oscuro); icono
     opcional de 14 px antes de cada etiqueta (500 13 px)."""
@@ -200,12 +232,13 @@ def segmentado(cr, x, y, w, h, etiquetas, sel, foco=False, hover=None, iconos_=N
     m = Si(3)
     ancho = (w - 2 * m) / n
     px = Si(13)
+    if sel is not None and 0 <= sel < n:          # la selección se desliza a la opción nueva (2026-12-20)
+        rap, len_ = _seg_pos((round(x), round(y), round(w)), sel)
+        a0, a1 = min(rap, len_), max(rap, len_)
+        claro(cr, x + m + a0 * ancho, y + m, ancho * (1 + a1 - a0), h - 2 * m, R_SEL, .20)
     for i, e in enumerate(etiquetas):
         ox = x + m + i * ancho
-        if i == sel:
-            claro(cr, ox, y + m, ancho, h - 2 * m, R_SEL, .20)
-        elif hover == i:
-            rect_redondo(cr, ox, y + m, ancho, h - 2 * m, R_SEL, C.HOVER)
+        hover_suave(cr, ox, y + m, ancho, h - 2 * m, R_SEL, hover == i and i != sel)
         col = C.SOBRE_CLARO if i == sel else C.C2
         tw, th = medir(cr, e, px, 500)
         ic = iconos_[i] if iconos_ and i < len(iconos_) else None
@@ -254,8 +287,8 @@ def filete_in(cr, x, y, w, h, r, alfa=.06, luz_arriba=True):
 
 def tarjeta(cr, x, y, w, h, r=Si(14)):
     """Tarjeta interna (v4 .clima-c / .reu-c): fondo tile + filete interior."""
-    rect_redondo(cr, x, y, w, h, r, C.TILE)
-    filete_in(cr, x, y, w, h, r)
+    # 2026-12-20: todo negro (OLED). Antes: rect_redondo(..., C.TILE) + filete_in(...)
+    return
 
 
 def sec_et(cr, x, y, w, izq, der=None, col_der=None):
@@ -283,8 +316,7 @@ def btn_chico(cr, x, y, h, etiqueta, icono=None, prim=False, hover=False, foco=F
     else:
         rect_redondo(cr, x, y, w, h, R_SEL, C.RELLENO)
         filete_in(cr, x, y, w, h, R_SEL, .08, False)
-    if hover:
-        rect_redondo(cr, x, y, w, h, R_SEL, C.HOVER)
+    hover_suave(cr, x, y, w, h, R_SEL, hover)
     col = C.SOBRE_CLARO if prim else C.TEXTO_C
     xt = x + pad
     if icono:

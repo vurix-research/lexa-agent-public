@@ -132,8 +132,6 @@ def test_estadisticas_racha_y_grafico():
         assert e["racha_dias"] == 3
         assert e["palabras_total"] == 60  # sin edición
         assert e["palabras_hoy"] == 30
-        assert e["wpm"] == 150
-        assert e["minutos_ahorrados"] == round(60 / 40 - 60 / 150)
         assert len(e["por_dia"]) == 7
         assert e["por_dia"][-1] == ["2026-10-24", 30]
         assert e["por_dia"][0][0] == "2026-10-18"
@@ -257,8 +255,8 @@ def test_css_escala_fuente_y_esquinas():
     from flow_lexa.pildora import CSS as CSS_PILDORA
     assert css.ESCALA_FUENTE == 1.2
     assert css.CONTENIDO_MAX == 1600
-    assert css.RADIO_BOTON == 8
-    assert css.RADIO_TARJETA == 12
+    assert css.RADIO_BOTON == 12
+    assert css.RADIO_TARJETA == 16
     assert css.px(14) == 17
     assert css.px(15) == 18
     assert css.px(13) == 16

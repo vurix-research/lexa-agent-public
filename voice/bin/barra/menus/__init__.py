@@ -25,11 +25,11 @@ def fixture(nombre, ahora=None):
     return m.fixture(ahora) if nombre == "bateria" else m.fixture()
 
 
-def cargando(nombre):
+def cargando(nombre, ancho=None):
     """Menú provisional (cabecera + 'Cargando…') con el ancho del menú real, mientras llegan los datos."""
     from .. import medidas as M
     from .base import Layout
-    L = Layout(nombre, M.MENUS[nombre][0])
+    L = Layout(nombre, ancho or M.MENUS[nombre][0])
     L.cabecera({"hoy": "Hoy", "calendario": "Calendario", "correo": "Correo", "red": "Red", "audio": "Sonido",
                 "bateria": "Batería", "control": "Centro de control", "apagar": "Sesión", "buscar": "Buscar", "musica": "Música"}[nombre])
     L.vacio("Cargando…")

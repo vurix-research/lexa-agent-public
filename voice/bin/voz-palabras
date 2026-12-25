@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+# Lexa aprende sola tu vocabulario: apps, proyectos y nombres que decís seguido. Sin IA y sin red.
+#   voz-palabras            suma las palabras nuevas a ~/.config/voz/vocabulario.txt
+#   voz-palabras --ver      muestra qué sumaría, sin escribir
+# Una palabra entra solo si cumple las dos cosas:
+#   1) la dijiste MIN_VECES o más, en MIN_DIAS días distintos (bien oída, o casi igual: "Bersel" por "Vercel");
+#   2) existe escrita en la compu: una app instalada, una carpeta de proyecto o el título de una nota.
+# Así no aprende los errores de la transcripción ("Slexia", "Plexa"), que se oyen pero no están escritos en ningún lado.
+# Lee las órdenes (log.txt) y los dictados (historial.jsonl); de ahí solo cuenta palabras, no guarda ni muestra frases.
+# Lo de trabajo, los mails y las claves se saltean. Si borrás una palabra de vocabulario.txt, no vuelve a entrar.
+import collections
+import configparser
+import glob
+import json
+import os
+import re
+import shutil
+import sys
+from importlib.machinery import SourceFileLoader
+import importlib.util
+
+AQUI = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, AQUI)
+import voz_vocabulario as voc  # noqa: E402
+
+
+def _cargar(nombre, ruta):
+    c = SourceFileLoader(nombre, ruta)
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader(nombre, c))
+    c.exec_module(m)
+    return m
+
+
+ap = _cargar("voz_aprender", os.path.join(AQUI, "voz-aprender"))
+
+CASA = os.path.expanduser("~")
+LOG = os.environ.get("VOZ_PALABRAS_LOG") or f"{CASA}/.config/voz/log.txt"
+DICTADOS = os.environ.get("VOZ_PALABRAS_DICTADOS") or f"{CASA}/.local/state/voz/historial.jsonl"
+ESTADO = os.environ.get("VOZ_PALABRAS_ESTADO") or f"{CASA}/.config/voz/palabras-estado.json"
+APPS = (os.environ.get("VOZ_PALABRAS_APPS") or f"/usr/share/applications:{CASA}/.local/share/applications").split(":")
+NOTAS = os.environ.get("VOZ_PALABRAS_NOTAS") or f"{CASA}/cerebro"
+PROYECTOS = os.environ.get("VOZ_PALABRAS_PROYECTOS") or CASA
+MIN_VECES, MIN_DIAS = 3, 2
+MAX_POR_VEZ = 5
+MAX_CARACTERES = 640     # la pista que acepta la transcripción es corta: pasado esto, las del final no llegan
+TITULO = "# Aprendidas solas (voz-palabras): borrá la que no quieras y no vuelve."
+_PRIVADO = re.compile(r"mail|correo|contrase|clave|password|token|tarjeta|@", re.I)
+_PALABRA = re.compile(r"[^\W\d_]+")
+_FIN = re.compile(r"[.!?¿¡:\n]\s*$")
+
+
+def oidas():
+    """[(día, frase)] de órdenes y dictados."""
+    out = []
+    try:
+        with open(LOG, encoding="utf-8", errors="replace") as f:
+            for linea in f:
+                p = linea.rstrip("\n").split(" | ")
+                if len(p) >= 3 and re.match(r"\d{4}-\d\d-\d\d", p[0]):
+                    out.append((p[0][:10], p[1]))
+    except OSError:
+        pass
+    try:
+        with open(DICTADOS, encoding="utf-8", errors="replace") as f:
+            for linea in f:
+                try:
+                    d = json.loads(linea)
+                except ValueError:
+                    continue
+                if not isinstance(d, dict):
+                    continue
+                dia = next((str(d[k])[:10] for k in ("fecha", "hora", "ts", "t") if d.get(k)), "")
+                frase = next((d[k] for k in ("texto", "text", "final") if isinstance(d.get(k), str)), "")
+                if dia and frase:
+                    out.append((dia, frase))
+    except OSError:
+        pass
+    return [(d, f) for d, f in out if not _PRIVADO.search(f) and not ap.es_trabajo(f)]
+
+
+def escritas():
+    """Nombres propios que existen en la compu, de una o dos palabras: {plano: como se escribe}."""
+    nombres = []
+    for carpeta in APPS:
+        for ruta in glob.glob(os.path.join(carpeta, "*.desktop")):
+            c = configparser.ConfigParser(interpolation=None, strict=False)
+            try:
+                c.read(ruta, encoding="utf-8")
+                s = c["Desktop Entry"]
+            except (configparser.Error, KeyError, OSError, UnicodeError):
+                continue
+            if s.get("NoDisplay", "").lower() != "true":
+                nombres.append(s.get("Name", ""))
+    for ruta in glob.glob(os.path.join(NOTAS, "**", "*.md"), recursive=True):
+        nombres.append(os.path.basename(ruta)[:-3])
+    for ruta in glob.glob(os.path.join(PROYECTOS, "*", ".git")):
+        n = os.path.basename(os.path.dirname(ruta))
+        nombres.append(n if any(x.isupper() for x in n) else n.replace("-", " ").title())
+    out = {}
+    for n in nombres:
+        n = " ".join(n.split())
+        partes = n.split()
+        if not 1 <= len(partes) <= 2 or not all(_PALABRA.fullmatch(p) and p[0].isupper() for p in partes):
+            continue
+        if len(n.replace(" ", "")) >= voc.MIN_LETRAS and not _PRIVADO.search(n) and not ap.es_trabajo(n):
+            out.setdefault(voc._plano(n), n)
+    return out
+
+
+def contar(frases, nombres):
+    """{plano: (veces, días)}. Una palabra sola cuenta si la transcripción la puso con mayúscula en medio de la frase:
+    "Memoria" es una nota, pero "la memoria" es una palabra común."""
+    suenan = {}
+    for p in nombres:
+        s = voc._suena(p).replace(" ", "")
+        if len(s) >= voc.MIN_LETRAS:
+            suenan.setdefault(s, p)
+    veces, dias = collections.Counter(), collections.defaultdict(set)
+    for dia, frase in frases:
+        ms = list(_PALABRA.finditer(frase))
+        i = 0
+        while i < len(ms):
+            for n in (2, 1):
+                g = ms[i:i + n]
+                if len(g) < n or n == 2 and frase[g[0].end():g[1].start()] != " ":
+                    continue
+                antes = frase[:g[0].start()]
+                if n == 1 and (not g[0].group()[0].isupper() or not antes.strip() or _FIN.search(antes)):
+                    continue
+                junto = voc._plano(" ".join(m.group() for m in g))
+                if n == 1 and junto in voc.COMUNES or n == 2 and any(voc._plano(m.group()) in voc.RELLENO for m in g):
+                    continue
+                p = junto if junto in nombres else suenan.get(voc._suena(junto).replace(" ", ""))
+                if p:
+                    veces[p] += 1
+                    dias[p].add(dia)
+                    i += n - 1
+                    break
+            i += 1
+    return {p: (v, len(dias[p])) for p, v in veces.items()}
+
+
+def leer_estado():
+    try:
+        with open(ESTADO, encoding="utf-8") as f:
+            d = json.load(f)
+        return set(d.get("aprendidas") or [])
+    except (OSError, ValueError, AttributeError):
+        return set()
+
+
+def nuevas():
+    nombres = escritas()
+    ya = {voc._plano(t) for t in voc.terminos()} | leer_estado()
+    # "Chrome" ya está dentro de "Google Chrome"
+    sueltas = {w for t in ya for w in t.split()}
+    cuenta = contar(oidas(), nombres)
+    orden = sorted(cuenta.items(), key=lambda kv: (-kv[1][0], kv[0]))
+    libre = MAX_CARACTERES - len(", ".join(voc.terminos()))
+    out = []
+    for p, (v, d) in orden:
+        if v < MIN_VECES or d < MIN_DIAS or p in ya or p in sueltas:
+            continue
+        libre -= len(nombres[p]) + 2
+        if libre < 0 or len(out) >= MAX_POR_VEZ:
+            break
+        out.append((nombres[p], v, d))
+    return out
+
+
+def guardar(palabras):
+    ruta = voc.ARCHIVO
+    try:
+        with open(ruta, encoding="utf-8") as f:
+            texto = f.read()
+        shutil.copy2(ruta, ruta + ".bak")
+    except FileNotFoundError:
+        texto = ""
+    if texto and not texto.endswith("\n"):
+        texto += "\n"
+    if TITULO not in texto:
+        texto += TITULO + "\n"
+    texto += "".join(p + "\n" for p in palabras)
+    for destino, contenido in ((ruta, texto), (ESTADO, json.dumps(
+            {"aprendidas": sorted(leer_estado() | {voc._plano(p) for p in palabras})}, ensure_ascii=False))):
+        os.makedirs(os.path.dirname(destino), exist_ok=True)
+        tmp = f"{destino}.{os.getpid()}.tmp"
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            f.write(contenido)
+        os.replace(tmp, destino)
+
+
+def main():
+    lista = nuevas()
+    if not lista:
+        print("Sin palabras nuevas.")
+        return 0
+    for p, v, d in lista:
+        print(f"{p}: {v} veces en {d} días")
+    if "--ver" not in sys.argv:
+        guardar([p for p, _, _ in lista])
+        print(f"Sumé {len(lista)} a {voc.ARCHIVO}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

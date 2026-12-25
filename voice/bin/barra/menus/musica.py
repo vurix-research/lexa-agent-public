@@ -6,7 +6,7 @@ PENDIENTE: la cola real de Spotify no sale de MPRIS (Spotify no implementa Track
 (`GET /me/player/queue`, OAuth). Mientras, `datos["cola"]` se muestra si alguien la llena; si está vacía no se dibuja."""
 import time
 
-from .. import caratula, colores as C, estado as E, medidas as M, widgets as W
+from .. import anim, caratula, colores as C, estado as E, iconos, medidas as M, widgets as W
 from ..fuentes import musica as F
 from .base import Layout
 
@@ -88,12 +88,82 @@ def pct_progreso(datos, ahora=None):
     return 0.0 if dur <= 0 else max(0.0, min(100.0, 100.0 * F.posicion(datos, ahora) / dur))
 
 
-def construir(datos, ahora=None, cr=None):
-    L = Layout(NOMBRE, ANCHO, cr)
+CH_TAPA, CH_BTN, CH_PP = M.Si(84), M.Si(40), M.Si(50)
+
+
+def _chica(L, datos):
+    """Música en las pestañas de Lexa: dos renglones. Arriba tapa, tema y controles; abajo el avance y el volumen."""
+    xi, wi = L.xi, L.wi
+    sonando = bool(datos.get("sonando"))
+    titulo, artista, tapa = datos.get("titulo") or "", datos.get("artista") or "", datos.get("tapa") or ""
+    pos, dur, pct = F.posicion(datos), float(datos.get("dur") or 0), pct_progreso(datos)
+    vol = datos.get("vol") if datos.get("vol") is not None else 100
+    g, y0 = M.Si(6), L.y
+    xs, x = [], xi + wi
+    for id_, d in (("next", CH_BTN), ("pp", CH_PP), ("prev", CH_BTN)):
+        x -= d
+        xs.append((id_, x, d))
+        L.zona(id_, "btn", (x, y0 + (CH_TAPA - d) / 2, d, d))
+        x -= g
+    xt = xi + CH_TAPA + M.Si(16)
+    wt = x - M.Si(8) - xt
+
+    def tema(cr, m, ui, y):
+        caratula.pintar(cr, xi, y, CH_TAPA, M.Si(12), tapa, titulo, True, 1.0)
+        h1, h2 = W.medir(cr, titulo, M.Si(18), 600, wt)[1], W.medir(cr, artista or " ", M.Si(15), 400, wt)[1]
+        yt = y + (CH_TAPA - h1 - h2 - M.Si(2)) / 2
+        W.texto(cr, titulo, xt, yt, M.Si(18), C.TEXTO_C, 600, wt)
+        W.texto(cr, artista, xt, yt + h1 + M.Si(2), M.Si(15), C.C2, 400, wt)
+        cy = y + CH_TAPA / 2
+        for id_, bx, d in xs:
+            if id_ == "pp":
+                W.circulo(cr, bx + d / 2, cy, d / 2, (1, 1, 1, 1) if ui.get("hover") == id_ else C.TEXTO_C)
+                icono_relleno(cr, "pausa" if sonando else "play", bx + d / 2, cy, M.Si(17), C.INV)
+            else:
+                W.hover_suave(cr, bx, cy - d / 2, d, d, d / 2, ui.get("hover") == id_)
+                icono_relleno(cr, id_, bx + d / 2, cy, M.Si(16), C.TEXTO_C)
+            if ui.get("foco") == id_:
+                W.anillo_foco(cr, bx, cy - d / 2, d, d, d / 2)
+    L.bloque(CH_TAPA, tema, M.Si(14))
+
+    px, h = M.Si(12), M.Si(20)
+    izq, der = F.fmt_tiempo(pos), "-" + F.fmt_tiempo(max(0, dur - pos))
+    wn = W.medir(L.cr, "-00:00", px, 400, mono=True)[0] + M.Si(8)
+    wv, ic = M.Si(84), M.Si(15)
+    xv = xi + wi - wv
+    x1 = xv - ic - M.Si(8) - M.Si(20) - wn
+    xs0, ws = xi + wn, x1 - xi - wn
+    L.zona("seek", "desl", (xs0, L.y, ws, h), valor=pct)
+    L.zona("vol", "desl", (xv, L.y, wv, h), valor=vol)
+
+    def abajo(cr, m, ui, y):
+        th = W.medir(cr, "0", px, 400, mono=True)[1]
+        W.texto(cr, izq, xi, y + (h - th) / 2, px, C.C3, 400, wn, True)
+        W.texto(cr, der, x1 + M.Si(8), y + (h - th) / 2, px, C.C3, 400, wn, True)
+        iconos.dibujar_volumen(cr, xv - ic - M.Si(8), y + (h - ic) / 2, ic, C.C2, vol)
+        for id_, bx, bw, v in (("seek", xs0, ws, pct), ("vol", xv, wv, vol)):
+            k = anim.nivel(("desl", id_), id_ in (ui.get("hover"), ui.get("foco")))
+            a = M.Si(4) + M.Si(2) * k
+            W.rect_redondo(cr, bx, y + (h - a) / 2, bw, a, a / 2, C.con_alfa(C.TEXTO_C, .14))
+            if v > 0:
+                W.rect_redondo(cr, bx, y + (h - a) / 2, max(a, bw * v / 100), a, a / 2, C.TEXTO_C)
+            if k > .02:
+                W.circulo(cr, bx + max(a / 2, bw * v / 100), y + h / 2, M.Si(6) * k, C.TEXTO_C)
+    L.bloque(h, abajo)
+
+
+def construir(datos, ahora=None, cr=None, ancho=None):
+    """`ancho`: el del panel de Lexa cuando se abre desde sus pestañas (versión chica)."""
+    L = Layout(NOMBRE, ancho or ANCHO, cr)
     if not datos.get("presente"):
         L.cabecera("Música")
         L.vacio("Hay un reproductor abierto: poné algo" if datos.get("abierto") else "No suena nada ahora")
         L.botones([{"id": "abrir", "texto": "Abrir Spotify", "prim": True}])
+        return L.fin()
+    if ancho:
+        _chica(L, datos)
+        if datos.get("_aviso"):
+            L.texto_libre(datos["_aviso"], W.T_MONO, C.C3, 1)
         return L.fin()
     xi, wi = L.xi, L.wi
     sonando = bool(datos.get("sonando"))
@@ -162,8 +232,7 @@ def construir(datos, ahora=None, cr=None):
                 W.circulo(cr, cx_, cy, d / 2, (1, 1, 1, 1) if hov else C.TEXTO_C)
                 icono_relleno(cr, "pausa" if sonando else "play", cx_, cy, M.Si(20) + 6, C.INV)
             else:
-                if hov:
-                    W.circulo(cr, cx_, cy, d / 2, C.HOVER)
+                W.hover_suave(cr, cx_ - d / 2, cy - d / 2, d, d, d / 2, hov)
                 icono_relleno(cr, id_, cx_, cy, M.Si(20), C.TEXTO_C)
             if foc:
                 W.anillo_foco(cr, cx_ - d / 2, cy - d / 2, d, d, d / 2)

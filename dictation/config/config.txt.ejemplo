@@ -28,6 +28,6 @@ DICTADO_DOBLE_MS=400
 # Dictados de hasta N palabras (sin "perdón", "o sea"…) se limpian en local, sin IA: más rápido. 0 = siempre IA (Haiku).
 DICTADO_IA_DESDE=10
 # F12 (orden para Lexa): corta solo con este silencio después de hablar. 0 = solo tocando / soltando la tecla.
-DICTADO_ORDEN_SILENCIO_MS=1500
+DICTADO_ORDEN_SILENCIO_MS=1200
 # Copia del audio de cada dictado en RAM (últimas 3, 30 min) para "voz-recuperar". 0 = no guardar.
 DICTADO_RESPALDO=1

@@ -65,7 +65,7 @@ def entorno(llavero=None):
             "FLOW_LEXA_TEST": "1",
         })
         for k in ("LEXA_SIN_LLAVERO", "LEXA_CLAVES_SIN_CIFRAR", "VOZ_ENV", "LEXA_IA_KEY",
-                  "LEXA_IA_PROVEEDOR", "LEXA_ANTHROPIC_KEY", "GROQ_API_KEY", "XAI_API_KEY"):
+                  "LEXA_IA_PROVEEDOR", "LEXA_ANTHROPIC_KEY", "GROQ_API_KEY", "XAI_API_KEY", "ELEVENLABS_API_KEY"):
             os.environ.pop(k, None)
         if llavero is None:
             os.environ["LEXA_SIN_LLAVERO"] = "1"
@@ -226,8 +226,10 @@ def test_borrar_datos_con_claves_vacia_el_llavero():
         assert not fuera, "rutas fuera de la carpeta de prueba: %s" % fuera
         claves.guardar_ia("anthropic", IA)
         claves.guardar_xai(XAI)
-        assert any("lavero" in r or "keyring" in r for r in borrar_datos.rutas(claves=True))
-        assert not any("lavero" in r or "keyring" in r for r in borrar_datos.rutas(claves=False))
+        from flow_lexa import textos as _tx
+        tx_llavero = _tx.BORRAR_DATOS_LLAVERO   # el texto ya no dice «llavero»: se compara con el texto mismo
+        assert any(r == tx_llavero for r in borrar_datos.rutas(claves=True))
+        assert not any(r == tx_llavero for r in borrar_datos.rutas(claves=False))
         borrar_datos.borrar_todo(claves=False)
         assert ll.d, "sin tildar claves no se tocan"
         borrar_datos.borrar_todo(claves=True)

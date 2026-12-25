@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 class _SinModulo:
-    SECRETOS = ("LEXA_IA_KEY", "LEXA_ANTHROPIC_KEY", "GROQ_API_KEY", "XAI_API_KEY")
+    SECRETOS = ("LEXA_IA_KEY", "LEXA_ANTHROPIC_KEY", "GROQ_API_KEY", "XAI_API_KEY", "ELEVENLABS_API_KEY")
 
     def disponible(self):
         return False

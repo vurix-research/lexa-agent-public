@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+# Abre algo para usarlo ya: espera la ventana nueva, la manda a un workspace libre (o al que pediste), te lleva ahí
+# y la deja maximizada. Si lo pedís es para usarlo ahora, no para que quede chiquito entre tus ventanas.
+#   voz-abrir [--ws N] -- COMANDO...      p. ej. voz-abrir -- librewolf --new-window https://www.youtube.com
+# Workspace libre: el que estás si no tiene ventanas; si no, el primero vacío del 1 al 10; si no hay, el que estás.
+# Hyprland no aplica reglas de "abrí en tal workspace" cuando el navegador ya estaba abierto (la ventana la abre el
+# proceso viejo, no el nuevo): por eso se espera la ventana y se la mueve después.
+# Si no aparece una ventana nueva en ESPERA s (la app ya estaba abierta y solo se enfocó), no toca nada.
+# Si ya hay una ventana de ese sitio (p. ej. YouTube) y no pediste workspace: la reusa, sin ventana ni workspace nuevo.
+# Pruebas: VOZ_ABRIR_PRUEBA=1 no lanza nada e imprime el workspace elegido.
+import os
+import subprocess
+import sys
+import time
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+import voz_path  # noqa: F401,E402
+import voz_ventanas as vv  # noqa: E402
+
+ESPERA = 10.0
+WS_MAX = 10
+
+
+def elegir_ws(workspaces, actual):
+    """Workspace libre: el actual si está vacío; si no, el primero vacío del 1 al 10; si no hay, el actual."""
+    ocupados = {w.get("id") for w in workspaces if w.get("windows", 0) > 0}
+    if actual and actual not in ocupados:
+        return actual
+    return next((n for n in range(1, WS_MAX + 1) if n not in ocupados), actual)
+
+
+def hypr(lua):
+    return subprocess.run(["hyprctl", "dispatch", lua], capture_output=True, text=True, timeout=3).returncode == 0
+
+
+def esperar(ok, segundos):
+    fin = time.monotonic() + segundos
+    while time.monotonic() < fin:
+        r = ok()
+        if r:
+            return r
+        time.sleep(0.1)
+    return None
+
+
+CLASES = {"librewolf": ("librewolf",), "google-chrome-stable": ("google-chrome", "google-chrome-stable")}
+PERFIL_REUSO = "--profile-directory=Profile 2"
+
+
+def sitio(url):
+    """'https://www.youtube.com/results?…' -> 'youtube'; 'https://es.wikipedia.org/…' -> 'wikipedia'."""
+    from urllib.parse import urlparse
+    partes = (urlparse(url).hostname or "").split(".")
+    return partes[-2] if len(partes) >= 2 else ""
+
+
+def es_inicio(url):
+    from urllib.parse import urlparse
+    u = urlparse(url)
+    return u.path in ("", "/") and not u.query
+
+
+def ventana_del_sitio(clientes, a):
+    """Si ya hay una ventana del navegador mostrando ese sitio (p. ej. YouTube), la de uso más reciente; si no, None.
+    Con un perfil de Chrome no se reusa (desde afuera no se sabe de qué perfil es cada ventana), salvo el personal:
+    YouTube, Google y lo público van ahí (uso real, 2026-12-21) y reusar la ventana abierta es lo que pidió."""
+    if not a or a[0] not in CLASES or any(x.startswith("--profile-directory") and x != PERFIL_REUSO for x in a):
+        return None
+    urls = [x for x in a[1:] if x.startswith(("http://", "https://"))]
+    nombre = sitio(urls[0]) if len(urls) == 1 else ""
+    if len(nombre) < 3:
+        return None
+    for c in clientes:  # ya vienen de la última usada a la más vieja
+        if str(c.get("class") or "").lower() in CLASES[a[0]] and nombre in str(c.get("title") or "").lower():
+            return c
+    return None
+
+
+def reusar(c, a):
+    """YouTube ya abierto: no abre otra ventana en otro workspace. Te lleva a esa ventana y, si es una búsqueda o un
+    video, lo abre ahí como pestaña nueva (el navegador la pone en la última ventana que usaste, que es esta)."""
+    d = c["address"]
+    # Abrir es para usarlo ya (uso real, 2026-12-18): si comparte workspace con otras ventanas (YouTube al lado de la
+    # terminal), se va sola a uno libre; siempre queda maximizada. Misma ventana y misma pestaña.
+    ws_c = (c.get("workspace") or {}).get("id")
+    acompanada = any((o.get("workspace") or {}).get("id") == ws_c and o["address"] != d and not vv.es_lexa(o)
+                     for o in vv.clientes())
+    if acompanada:
+        destino = elegir_ws(vv.hypr("workspaces") or [], None)
+        if destino and destino != ws_c:
+            hypr(f'hl.dsp.window.move({{ window = "address:{d}", workspace = {destino}, follow = false }})')
+            hypr(f"hl.dsp.focus({{ workspace = {destino} }})")
+    hypr(f'hl.dsp.focus({{ window = "address:{d}" }})')
+    hypr(f'hl.dsp.window.fullscreen({{ window = "address:{d}", mode = "maximized", action = "set" }})')
+    url = next(x for x in a[1:] if x.startswith(("http://", "https://")))
+    if es_inicio(url):
+        return 0  # "abrí YouTube" con YouTube abierto: solo te lleva
+    # En la MISMA pestaña, como haría una persona (pedido del usuario 2026-12-18: no llenar de pestañas). Solo si el foco
+    # quedó de verdad en esa ventana: si no, se escribiría en otra app y va como pestaña nueva.
+    if esperar(lambda: (vv.hypr("activewindow") or {}).get("address") == d, 0.6):
+        try:
+            for paso in (["wtype", "-M", "ctrl", "-k", "l", "-m", "ctrl"], ["wtype", "-d", "2", url],
+                         ["wtype", "-k", "Return"]):
+                subprocess.run(paso, timeout=5, check=True, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                time.sleep(0.05)
+            return 0
+        except (OSError, subprocess.SubprocessError):
+            pass
+    time.sleep(0.08)  # que el navegador se entere de que esa ventana es la última usada
+    subprocess.Popen([a[0], url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+    return 0
+
+
+def main(a):
+    ws = None
+    if a[:1] == ["--ws"] and len(a) > 1 and a[1].isdigit():
+        ws, a = int(a[1]), a[2:]
+    if a[:1] == ["--"]:
+        a = a[1:]
+    if not a or ws is not None and not 1 <= ws <= WS_MAX:
+        print("uso: voz-abrir [--ws N] -- COMANDO...", file=sys.stderr)
+        return 2
+    if ws is None:  # si pidió un workspace, se respeta y abre ahí
+        sin_flag = [x for x in a if x != "--new-window"]
+        c = ventana_del_sitio(vv.clientes(), sin_flag)
+        if c:
+            if os.environ.get("VOZ_ABRIR_PRUEBA") == "1":
+                print("reusar", c["address"])
+                return 0
+            return reusar(c, sin_flag)
+    actual = (vv.hypr("activeworkspace") or {}).get("id")
+    destino = ws or elegir_ws(vv.hypr("workspaces") or [], actual)
+    if os.environ.get("VOZ_ABRIR_PRUEBA") == "1":
+        print(destino)
+        return 0
+    antes = {c["address"] for c in vv.clientes()}
+    subprocess.Popen(a, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+    # Quien lo llamó (la burbuja) espera a que se cierre la salida: se suelta ya, la ventana se acomoda sola.
+    nulo = os.open(os.devnull, os.O_RDWR)
+    for fd in (1, 2):
+        os.dup2(nulo, fd)
+    nueva = esperar(lambda: next((c for c in vv.clientes() if c["address"] not in antes and not vv.es_lexa(c)), None), ESPERA)
+    if not nueva or not destino:
+        return 0
+    d = nueva["address"]
+    if ((nueva.get("workspace") or {}).get("id")) != destino:
+        hypr(f'hl.dsp.window.move({{ window = "address:{d}", workspace = {destino}, follow = false }})')
+    hypr(f"hl.dsp.focus({{ workspace = {destino} }})")
+    hypr(f'hl.dsp.focus({{ window = "address:{d}" }})')
+    hypr(f'hl.dsp.window.fullscreen({{ window = "address:{d}", mode = "maximized", action = "set" }})')
+    # Un momento después Hyprland le da el foco a lo que esté bajo el mouse: se lo devuelvo a la nueva.
+    for _ in range(10):
+        time.sleep(0.05)
+        if (vv.hypr("activewindow") or {}).get("address") != d:
+            hypr(f'hl.dsp.focus({{ window = "address:{d}" }})')
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

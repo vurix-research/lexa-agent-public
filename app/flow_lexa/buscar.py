@@ -28,7 +28,7 @@ def _acciones():
             "pagina": "grabaciones",
             "id": "grabar",
             "titulo": tx.ACCION_GRABAR,
-            "sub": "Grabaciones",
+            "sub": tx.TITULO_PAGINA["grabaciones"],
         },
         {
             "tipo": "accion",
@@ -36,7 +36,7 @@ def _acciones():
             "pagina": "grabaciones",
             "id": "detener",
             "titulo": tx.ACCION_DETENER,
-            "sub": "Grabaciones",
+            "sub": tx.TITULO_PAGINA["grabaciones"],
         },
         {
             "tipo": "accion",
@@ -51,7 +51,8 @@ def _acciones():
 
 def _destinos_nav():
     out = []
-    for clave, titulo, _icono in tx.NAV + tx.NAV_PIE:
+    fuera_del_menu = (("notas", tx.TITULO_PAGINA["notas"], None),)
+    for clave, titulo, _icono in tx.NAV + tx.NAV_PIE + fuera_del_menu:
         out.append({
             "tipo": "ir",
             "pagina": clave,
@@ -137,7 +138,7 @@ def buscar(q, n=MAX_TOTAL):
             continue
         out.append({
             "tipo": "llamada",
-            "pagina": "grabaciones",
+            "pagina": "notas" if (c.get("tipo") or "") == "nota" else "grabaciones",
             "id": c["id"],
             "titulo": c.get("titulo") or tx.GRABACION,
             "sub": truncar(c.get("resumen") or c.get("subtitulo") or "", 80),

@@ -1,7 +1,8 @@
 """Registro de tokens/USD del bot + presupuesto mensual.
 
-Escribe JSONL en ~/.local/share/lexa-bot/uso.jsonl.
-Precios desde precios.json (editable).
+Escribe JSONL en ~/.local/share/lexa-bot/uso.jsonl (IA) y servicios.jsonl (Groq, xAI y ElevenLabs).
+Precios desde precios.json (editable): modelos de IA y bloque "servicios" (Groq, xAI, ElevenLabs).
+El tope mensual (LEXA_BOT_BUDGET_USD) compara contra IA + Groq + xAI + ElevenLabs: gasto_mes().
 """
 from __future__ import annotations
 
@@ -84,6 +85,77 @@ def modelo_mas_caro(precios: dict | None = None) -> dict[str, float] | None:
         if k > mejor_k:
             mejor, mejor_k = p, k
     return mejor
+
+
+# --- Groq (oído) y xAI (voz): mismos precios que app/flow_lexa/gasto.py (lo lee de precios.json) ---
+_SERVICIOS_DEFECTO = {
+    "groq_usd_hora": 0.04,        # whisper-large-v3-turbo, USD por hora de audio
+    "groq_v3_usd_hora": 0.111,    # whisper-large-v3
+    "groq_minimo_s": 10.0,        # Groq cobra al menos 10 s por pedido
+    "xai_usd_millon": 15.0,       # xAI voz, USD por millón de letras
+    "eleven_usd_millon": 40.0,    # ElevenLabs Flash v2.5, USD por millón de letras
+    "oido_openai_usd_hora": 0.27,  # gpt-transcribe, USD por hora de audio
+    "oido_eleven_usd_hora": 0.22,  # ElevenLabs Scribe v2, USD por hora de audio
+}
+OIDOS = ("oido_openai", "oido_eleven")     # los otros servicios de Oído: cobran por hora de audio
+VOCES = ("xai", "eleven")         # servicios que cobran por letra leída
+
+
+def precios_servicios(precios: dict | None = None) -> dict[str, float]:
+    """Precios de Groq y xAI. FLOW_LEXA_GROQ_USD_HORA pisa el de hora de Groq (igual que la app)."""
+    precios = precios if precios is not None else cargar_precios()
+    out = dict(_SERVICIOS_DEFECTO)
+    bloque = precios.get("servicios") if isinstance(precios.get("servicios"), dict) else {}
+    for k in out:
+        try:
+            v = float(bloque.get(k))
+            if math.isfinite(v) and v >= 0:
+                out[k] = v
+        except (TypeError, ValueError):
+            pass
+    env = (os.environ.get("FLOW_LEXA_GROQ_USD_HORA") or "").strip().replace(",", ".")
+    try:
+        v = float(env)
+        if math.isfinite(v) and v >= 0:
+            out["groq_usd_hora"] = v
+    except ValueError:
+        pass
+    return out
+
+
+def usd_groq(segundos: float, modelo: str = "", precios: dict | None = None) -> float:
+    """Groq cobra por hora de audio y nunca menos de groq_minimo_s por pedido."""
+    p = precios_servicios(precios)
+    hora = p["groq_usd_hora"]
+    if modelo == "whisper-large-v3":
+        hora = max(hora, p["groq_v3_usd_hora"])
+    try:
+        seg = max(0.0, float(segundos or 0))
+    except (TypeError, ValueError):
+        seg = 0.0
+    return max(p["groq_minimo_s"], seg) / 3600.0 * hora
+
+
+def usd_oido(motor: str, segundos: float, precios: dict | None = None) -> float:
+    """OpenAI o ElevenLabs pasando voz a texto. motor: 'openai' o 'eleven'. Sin duración se cuentan 10 s."""
+    try:
+        seg = max(0.0, float(segundos or 0)) or 10.0
+    except (TypeError, ValueError):
+        seg = 10.0
+    return seg / 3600.0 * precios_servicios(precios)[f"oido_{motor}_usd_hora"]
+
+
+def usd_voz(servicio: str, letras: float, precios: dict | None = None) -> float:
+    """Voz de xAI o ElevenLabs: USD por letra leída (no informan el cobro; se mide por texto enviado)."""
+    try:
+        n = max(0.0, float(letras or 0))
+    except (TypeError, ValueError):
+        n = 0.0
+    return n * precios_servicios(precios)[f"{servicio}_usd_millon"] / 1e6
+
+
+def usd_xai(letras: float, precios: dict | None = None) -> float:
+    return usd_voz("xai", letras, precios)
 
 
 def precio_web_search(precios: dict | None = None) -> float:
@@ -273,11 +345,56 @@ def _iter_uso(uso_path: Path | None = None):
         return
 
 
-def gasto_mes(uso_path: Path | None = None, dia: date | None = None) -> float:
-    """Suma USD del mes calendario de `dia`."""
+def servicios_path(uso_path: Path | None = None) -> Path:
+    """servicios.jsonl: al lado de uso.jsonl (mismo data dir)."""
+    if uso_path is not None:
+        return Path(uso_path).with_name("servicios.jsonl")
+    return config.data_dir() / "servicios.jsonl"
+
+
+def leer_servicios(path: Path | None = None):
+    """Filas de servicios.jsonl (Groq y xAI). Las marcadas "prueba" no cuentan (las pruebas automáticas)."""
+    out = []
+    for d in _iter_uso(path):
+        if d.get("prueba") or len(str(d.get("ts") or "")) < 7:
+            continue
+        out.append(d)
+    return out
+
+
+def gasto_servicios_mes(
+    uso_path: Path | None = None,
+    dia: date | None = None,
+    servicios: list | None = None,
+    precios: dict | None = None,
+) -> float:
+    """USD de Groq y xAI del mes de `dia`, a partir de servicios.jsonl (igual que la app)."""
+    mes = _mes_clave(dia)
+    filas = leer_servicios(servicios_path(uso_path)) if servicios is None else servicios
+    total = 0.0
+    for d in filas:
+        if str(d.get("ts") or "")[:7] != mes:
+            continue
+        if d.get("servicio") == "groq":
+            try:
+                seg = float(d.get("segundos") or 0)
+            except (TypeError, ValueError):
+                seg = 0.0
+            total += usd_groq(seg, str(d.get("modelo") or ""), precios)
+        elif d.get("servicio") in OIDOS:
+            total += usd_oido(d["servicio"].removeprefix("oido_"), d.get("segundos"), precios)
+        elif d.get("servicio") in VOCES:
+            total += usd_voz(d["servicio"], d.get("letras"), precios)
+    return round(total, 8)
+
+
+def gasto_ia_mes(uso_path: Path | None = None, dia: date | None = None) -> float:
+    """USD de la IA (uso.jsonl) del mes de `dia`."""
     mes = _mes_clave(dia)
     total = 0.0
     for d in _iter_uso(uso_path):
+        if d.get("prueba"):
+            continue
         ts = str(d.get("ts") or "")
         if len(ts) < 7 or ts[:7] != mes:
             continue
@@ -288,6 +405,12 @@ def gasto_mes(uso_path: Path | None = None, dia: date | None = None) -> float:
         except (TypeError, ValueError):
             pass
     return round(total, 8)
+
+
+def gasto_mes(uso_path: Path | None = None, dia: date | None = None) -> float:
+    """Suma USD del mes calendario de `dia`: IA (uso.jsonl) + Groq y xAI (servicios.jsonl).
+    Es el número que decide el corte del tope."""
+    return round(gasto_ia_mes(uso_path, dia) + gasto_servicios_mes(uso_path, dia), 8)
 
 
 def iter_uso(uso_path: Path | None = None):
@@ -317,6 +440,10 @@ def resumen_dia(uso_path: Path | None = None, dia: date | None = None) -> dict:
             r["llamadas"] += 1
             r["entrada"] += int(fila.get("input_tokens") or 0)
             r["salida"] += int(fila.get("output_tokens") or 0)
+    # Groq y xAI: mismo criterio que la IA (mes y día según su ts)
+    filas = leer_servicios(servicios_path(uso_path))
+    r["usd_mes"] = round(r["usd_mes"] + gasto_servicios_mes(uso_path, d, servicios=filas), 8)
+    r["usd"] = round(r["usd"] + gasto_servicios_mes(uso_path, d, servicios=[f for f in filas if str(f.get("ts") or "")[:10] == iso]), 8)
     return r
 
 
@@ -338,6 +465,44 @@ def llm_permitido(
 ) -> bool:
     """False si el mes ya gastó ≥ 100 % del presupuesto (niveles 1-2 cortados)."""
     return fraccion_presupuesto(presupuesto, uso_path, dia) < 1.0
+
+
+def cabe_llamada(
+    costo_max_usd: float,
+    presupuesto: float | None = None,
+    uso_path: Path | None = None,
+    dia: date | None = None,
+) -> bool:
+    """True si gastado + costo_max_usd (peor caso de UNA llamada que se va a hacer) no supera el tope.
+    Así el exceso posible queda acotado a lo que cuesta una sola llamada, no a una charla entera."""
+    bud = float(presupuesto if presupuesto is not None else config.presupuesto_usd())
+    if bud <= 0:
+        return False
+    try:
+        extra = max(0.0, float(costo_max_usd))
+    except (TypeError, ValueError):
+        extra = 0.0
+    return gasto_mes(uso_path=uso_path, dia=dia) + extra <= bud
+
+
+def costo_max_ia(
+    modelo: str,
+    input_tokens: int,
+    output_tokens: int,
+    web_search_requests: int = 0,
+    precios: dict | None = None,
+) -> float:
+    """Peor caso en USD de una llamada de IA: entrada estimada + max_tokens de salida + búsquedas.
+    Modelo sin precio: el del más caro (estimar_si_falta)."""
+    usd = calcular_usd(
+        modelo,
+        input_tokens=int(input_tokens),
+        output_tokens=int(output_tokens),
+        web_search_requests=int(web_search_requests or 0),
+        precios=precios,
+        estimar_si_falta=True,
+    )
+    return usd if usd is not None else 0.0
 
 
 def proyeccion_fin_mes(

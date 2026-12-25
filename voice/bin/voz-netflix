@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""voz-netflix URL: abre la URL de Netflix en la pestaña de Netflix que ya está al frente de una ventana
+de Chrome (la enfoca, Ctrl+L, escribe la URL, Enter). Si no hay ninguna, abre Chrome con el Perfil 2 como antes.
+VOZ_NETFLIX_PRUEBA=1: no toca nada, imprime lo que haría."""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+PERFIL = "Profile 2"
+PRUEBA = os.environ.get("VOZ_NETFLIX_PRUEBA") == "1"
+
+
+def ventana_netflix():
+    try:
+        if PRUEBA and os.environ.get("VOZ_NETFLIX_FAKE") is not None:
+            clientes = json.loads(os.environ["VOZ_NETFLIX_FAKE"])
+        else:
+            clientes = json.loads(subprocess.run(["hyprctl", "clients", "-j"], capture_output=True,
+                                                 text=True, timeout=3).stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    for c in clientes if isinstance(clientes, list) else []:
+        if (isinstance(c, dict) and "chrome" in str(c.get("class", "")).lower()
+                and "netflix" in str(c.get("title", "")).lower()):
+            return c.get("address")
+    return None
+
+
+def correr(argv):
+    if PRUEBA:
+        print(" ".join(argv))
+        return
+    subprocess.run(argv, capture_output=True, timeout=5)
+
+
+def activa():
+    if PRUEBA:
+        return os.environ.get("VOZ_NETFLIX_FAKE_ACTIVA", "")
+    try:
+        return json.loads(subprocess.run(["hyprctl", "activewindow", "-j"], capture_output=True,
+                                         text=True, timeout=2).stdout).get("address", "")
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return ""
+
+
+def abrir_nuevo(url):
+    # Por voz-abrir: ventana nueva maximizada en un workspace libre, no al costado de la terminal (uso real, 2026-12-21).
+    abrir = os.path.join(os.path.dirname(os.path.realpath(__file__)), "voz-abrir")
+    if os.access(abrir, os.X_OK):
+        correr(["setsid", "-f", abrir, "--", "google-chrome-stable", f"--profile-directory={PERFIL}", "--new-window", url])
+    else:
+        correr(["setsid", "-f", "google-chrome-stable", f"--profile-directory={PERFIL}", url])
+
+
+def main():
+    if len(sys.argv) != 2 or not re.fullmatch(r"https://www\.netflix\.com[A-Za-z0-9/?=&+%._~-]*", sys.argv[1]):
+        print("uso: voz-netflix https://www.netflix.com/...", file=sys.stderr)
+        return 2
+    url = sys.argv[1]
+    dire = ventana_netflix()
+    if not dire or not re.fullmatch(r"0x[0-9a-fA-F]+", str(dire)):
+        abrir_nuevo(url)
+        return 0
+    # Hyprland con config en Lua: "focuswindow address:" da error; va hl.dsp.focus (como voz-manos).
+    correr(["hyprctl", "dispatch", f'hl.dsp.focus({{ window = "address:{dire}" }})'])
+    for _ in range(10):
+        if activa() == dire:
+            break
+        if not PRUEBA:
+            time.sleep(0.05)
+    else:
+        abrir_nuevo(url)   # no quedó al frente: nunca escribir la dirección en otra ventana
+        return 0
+    # En grande, no al costado: maximizada como la deja voz-abrir.
+    correr(["hyprctl", "dispatch", f'hl.dsp.window.fullscreen({{ window = "address:{dire}", mode = "maximized", action = "set" }})'])
+    if not PRUEBA:
+        time.sleep(0.15)
+    correr(["wtype", "-M", "ctrl", "l", "-m", "ctrl"])
+    if not PRUEBA:
+        time.sleep(0.1)
+    correr(["wtype", url])
+    correr(["wtype", "-k", "Return"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

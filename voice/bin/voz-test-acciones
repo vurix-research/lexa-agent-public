@@ -224,7 +224,7 @@ for archivo in ("voz-youtube",):
 
 print("--- autorización: confirmar ---")
 Q_VENTANA = "voz-hablar '¿Cierro la ventana? Decí «sí»'"
-CERRAR = "hyprctl dispatch 'hl.dsp.window.close()'"
+CERRAR = "voz-ventana cerrar -"
 prueba("cerrar ventana: pregunta", ("MATCH", Q_VENTANA), decir("cerrá la ventana"))
 prueba("hay pendiente", True, v.hay_autorizacion_pendiente())
 prueba("sí: ejecuta lo pendiente", ("MATCH", CERRAR), decir("sí"))

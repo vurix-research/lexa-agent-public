@@ -43,7 +43,7 @@ TESTS, SALTADOS = _descubrir()
 
 
 def main():
-    ok = 0
+    ok = sin_pytest = 0
     fallos = []
     for aviso in SALTADOS:
         print(f"AVISO saltado: {aviso}")
@@ -54,6 +54,13 @@ def main():
             fn()
             ok += 1
             print(f"✅ {fn.__name__}")
+        except ModuleNotFoundError as e:
+            if e.name != "pytest":
+                fallos.append(fn.__name__)
+                print(f"❌ {fn.__name__}: {e}")
+                continue
+            sin_pytest += 1
+            print(f"AVISO saltado: {fn.__name__}: necesita pytest; corre con pytest")
         except Exception as e:
             fallos.append(fn.__name__)
             print(f"❌ {fn.__name__}: {e}")
@@ -66,7 +73,7 @@ def main():
                 os.chdir(cwd)
             except OSError:
                 pass
-    print(f"{ok}/{len(TESTS)} tests")
+    print(f"{ok}/{len(TESTS) - sin_pytest} tests")
     if fallos:
         return 1
     return 0

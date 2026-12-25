@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Archivos y documentos por voz, todo local (0 tokens). Reglas e índice: voz_archivos.py.
+  voz-archivos voz FRASE            lo que dijiste ("buscame el pdf del contrato"); lo llama voz_clave.pedido_archivo
+  voz-archivos elegir N | carpeta | ninguna     contesta a la última lista ("la segunda", "abrí la carpeta")
+  voz-archivos buscar [--tipo T] TEXTO          imprime lo que encuentra, sin abrir nada
+  voz-archivos actualizar [--si-hace-falta] [--sin-texto]
+  voz-archivos estado
+VOZ_ARCHIVOS_PRUEBA=1: no abre, no habla ni muestra tarjetas; imprime lo que haría."""
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+import voz_path  # noqa: F401,E402
+import voz_archivos as va  # noqa: E402
+
+PRUEBA = os.environ.get("VOZ_ARCHIVOS_PRUEBA") == "1"
+
+
+def _prog(nombre):
+    return shutil.which(nombre) or os.path.join(BIN, nombre)
+
+
+def _lanzar(cmd):
+    if PRUEBA:
+        print("lanzo", " ".join(cmd))
+        return
+    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def decir(msg):
+    print(msg)
+    if not PRUEBA:
+        _lanzar([_prog("voz-hablar"), msg])
+
+
+def tarjeta(texto, titulo):
+    _lanzar([_prog("voz-tarjeta"), "respuesta", texto, "--titulo", titulo, "--segundos", str(va.VIGENCIA), "--id", "archivos"])
+
+
+def cerrar_tarjeta():
+    _lanzar([_prog("voz-tarjeta"), "cerrar", "archivos"])
+
+
+def abrir(ruta):
+    _lanzar([_prog("voz-abrir"), "--", "xdg-open", ruta])
+
+
+def mostrar_en_carpeta(ruta):
+    if shutil.which("dolphin"):
+        _lanzar([_prog("voz-abrir"), "--", "dolphin", "--select", ruta])
+    else:
+        _lanzar([_prog("voz-abrir"), "--", "xdg-open", os.path.dirname(ruta)])
+
+
+def refrescar_si_hace_falta():
+    if time.time() - va.ultima_actualizacion() > va.VIEJO and not PRUEBA:
+        _lanzar(["nice", "-n", "15", sys.executable, os.path.realpath(__file__), "actualizar"])
+
+
+def cmd_voz(frase):
+    p = va.entender(frase)
+    if not p:
+        decir("No entendí qué archivo buscás.")
+        return 1
+    en = p["en"]
+    if p.get("carpeta"):
+        try:
+            import voz_apps
+            p["carpeta_ruta"] = voz_apps.carpeta(p["carpeta"]) or None
+        except Exception:
+            p["carpeta_ruta"] = None
+    if not va.ultima_actualizacion():
+        refrescar_si_hace_falta()
+        decir("I'm still listing your files, try again in a minute." if en else "Estoy armando la lista de tus archivos, probá en un minuto.")
+        return 1
+    refrescar_si_hace_falta()
+    res = va.buscar(p)
+    if not res:
+        decir((f"I didn't find {p['q']}." if p["q"] else "I didn't find any.") if en else
+              f"No encontré {p['q']}." if p["q"] else "No encontré ninguno.")
+        return 1
+    ruta = va.decidir(res, p["ultimo"])
+    if ruta:
+        va.guardar_estado([ruta], p["modo"], elegido=1)
+        nombre = os.path.basename(ruta)
+        if p["modo"] == "donde":
+            mostrar_en_carpeta(ruta)
+            decir(f"It's {va.donde_dicho(ruta, True)}." if en else f"Está {va.donde_dicho(ruta)}.")
+        else:
+            abrir(ruta)
+            print("abro", ruta)
+            if PRUEBA:
+                print(nombre)
+        return 0
+    lista = res[:va.MAX_LISTA]
+    va.guardar_estado([r for r, *_ in lista], p["modo"])
+    renglones = [f"{i}. {os.path.basename(r)} · {va.donde_dicho(r)[3:]} · {va.fecha_dicha(m)}" for i, (r, m, *_) in enumerate(lista, 1)]
+    tarjeta("\n".join(renglones), "Archivos")
+    print("\n".join(renglones))
+    if not lista[0][3]:
+        decir(f"I didn't find exactly that; here's something close." if en else "No encontré justo eso; te muestro lo más parecido.")
+    else:
+        decir(f"I found {len(lista)}. Which one?" if en else f"Encontré {len(lista)}. ¿Cuál abro?")
+    return 0
+
+
+def cmd_elegir(args):
+    e = va.leer_estado()
+    if not e or time.time() - e.get("t", 0) > va.VIGENCIA:
+        decir("No tengo una lista reciente.")
+        return 1
+    rutas = e.get("rutas") or []
+    if args[0] == "ninguna":
+        cerrar_tarjeta()
+        return 0
+    if args[0] == "carpeta":
+        n = e.get("elegido") or 1
+    else:
+        n = int(args[1]) if len(args) > 1 and args[1].isdigit() else 0
+    if not 1 <= n <= len(rutas):
+        decir("Esa no está en la lista.")
+        return 1
+    ruta = rutas[n - 1]
+    va.guardar_estado(rutas, e.get("modo"), elegido=n)
+    cerrar_tarjeta()
+    if args[0] == "carpeta" or e.get("modo") == "donde":
+        mostrar_en_carpeta(ruta)
+    else:
+        abrir(ruta)
+    print("abro", ruta)
+    return 0
+
+
+def main(a):
+    if not a:
+        print(__doc__, file=sys.stderr)
+        return 2
+    if a[0] == "voz" and len(a) > 1:
+        return cmd_voz(" ".join(a[1:]))
+    if a[0] in ("elegir", "carpeta", "ninguna"):
+        return cmd_elegir(a)
+    if a[0] == "buscar" and len(a) > 1:
+        tipo = None
+        if a[1] == "--tipo" and len(a) > 3:
+            tipo, a = a[2], a[2:]
+        p = {"q": " ".join(a[1:]), "tipo": tipo}
+        for r, m, en_nombre, _ in va.buscar(p):
+            print(f"{va.fecha_dicha(m):>12}  {'N' if en_nombre else ' '}  {r}")
+        return 0
+    if a[0] == "actualizar":
+        if "--si-hace-falta" in a and time.time() - va.ultima_actualizacion() < va.VIEJO:
+            return 0
+        t0 = time.time()
+        r = va.actualizar(con_texto="--sin-texto" not in a)
+        print("otro proceso ya está actualizando" if r is None else f"nuevos o cambiados: {r[0]}, borrados: {r[1]}, {time.time() - t0:.1f} s")
+        return 0
+    if a[0] == "estado":
+        e = va.estado()
+        print(f"Archivos: {e['archivos']} (con texto leído: {e['con_texto']})")
+        print("Actualizado:", time.strftime("%Y-%m-%d %H:%M", time.localtime(e["actualizado"])) if e["actualizado"] else "nunca")
+        print("Carpetas:", *e["carpetas"], sep="\n  ")
+        if e.get("por_tipo"):
+            print("Tipos:", ", ".join(f"{k} {v}" for k, v in e["por_tipo"].items()))
+        return 0
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

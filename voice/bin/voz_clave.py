@@ -13,7 +13,8 @@ from urllib.parse import quote_plus, urlparse, parse_qs
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import voz_path  # noqa: F401
 import voz_llm
-from voz_texto import VOCABULARIO, UMBRAL_VOCAB, corregir, normalizar  # noqa: F401
+import voz_oido
+from voz_texto import VOCABULARIO, UMBRAL_VOCAB, corregir as _corregir, normalizar  # noqa: F401
 
 LEXA = {
     "lexa", "lecsa", "leksa", "lekza", "lexxa", "lesa", "lex", "lexi", "lexia",
@@ -83,6 +84,7 @@ RELLENO = [
 ]
 MULETILLAS = [
     "por favor", "quiero que", "gracias", "porfa", "dale", "che", "podes", "podrias",
+    "me podes", "me podrias", "puedes", "me puedes", "necesito que", "can you", "could you", "ehm", "emm", "em",
     "a ver", "bueno", "este", "ahora", "mmm", "hmm", "eh", "euu", "euuu", "euh",
 ]
 
@@ -180,7 +182,38 @@ def codificar(valor):
     return base64.urlsafe_b64encode(valor.encode("utf-8")).decode("ascii")
 
 
+def _version(path):
+    try:
+        e = os.stat(path)
+        return path, e.st_mtime_ns, e.st_size
+    except OSError:
+        return path, 0, 0
+
+
+_comandos, _corregidos = {}, {}
+
+
 def cargar_comandos(path):
+    """(fijos, param). Queda en memoria mientras el archivo no cambie: se pide varias veces por frase y armarlo lleva 60 ms."""
+    v = _version(path)
+    if _comandos.get("v") != v:
+        _comandos.update(r=_leer_comandos(path), v=v)
+    fijos, param = _comandos["r"]
+    return dict(fijos), list(param)
+
+
+def corregir(texto, correcciones_path):
+    """voz_texto.corregir, una sola vez por frase mientras los archivos no cambien."""
+    import voz_dictado
+    clave = (texto, *map(_version, voz_dictado.rutas_correccion(correcciones_path)))
+    if clave not in _corregidos:
+        if len(_corregidos) > 300:
+            _corregidos.clear()
+        _corregidos[clave] = _corregir(texto, correcciones_path)
+    return _corregidos[clave]
+
+
+def _leer_comandos(path):
     fijos, param = {}, []
     with open(path, encoding="utf-8") as f:
         for line in f:
@@ -209,6 +242,53 @@ CONECTORES = [
 _RE_CONECTOR = re.compile(r"\s+(?:" + "|".join(re.escape(c) for c in CONECTORES) + r")\s+")
 
 
+# El parecido por letras confunde "poné música de Spotify" con "pausá la música de Spotify": pausar o reanudar solo si lo dijo.
+_MEDIOS_DICHO = {"voz-media pausa": ("pausa", "pausar", "pausame", "pause", "para", "parar", "pare", "frena", "frenar", "stop", "detene", "deten", "corta"),
+                 "voz-media play": ("play", "dale", "reanuda", "reanudar", "segui", "sigue", "seguir", "resume", "continua", "reproduci", "reproducir",
+                                    "pone", "poner", "pon"),
+                 "voz-media adelantar": ("adelanta", "adelantar", "adelantame", "avanza", "avanzar", "forward", "skip"),
+                 "voz-media retroceder": ("retrocede", "retroceder", "atras", "rewind", "back", "volve"),
+                 "voz-media siguiente": ("siguiente", "proximo", "proxima", "next", "pasa", "pasar", "otra", "skip"),
+                 "voz-media anterior": ("anterior", "atras", "previous", "volve", "back")}
+
+
+def _contradice(texto, comando):
+    for prefijo, dichas in _MEDIOS_DICHO.items():
+        if comando.startswith(prefijo):
+            return not any(difflib.get_close_matches(w, dichas, n=1, cutoff=0.8) for w in texto.split())
+    return False
+
+
+def _cambia_palabra(texto, frase):
+    """El parecido por letras no puede cambiar una palabra de peso por otra: "mostrame las series" no es
+    "mostrame las tareas". Cada palabra larga dicha tiene que estar (o parecerse mucho) en la frase."""
+    de_frase = frase.split()
+    if any(len(w) >= 5 and not difflib.get_close_matches(w, de_frase, n=1, cutoff=0.75) for w in texto.split()):
+        return True
+    # "abrí OBS" no es "abrí Docs": si las dos son verbo + una palabra corta, esa palabra tiene que ser la misma.
+    a, b = texto.split(), de_frase
+    return len(a) == len(b) == 2 and len(a[1]) in (3, 4) and a[1] != b[1] and difflib.SequenceMatcher(None, a[1], b[1]).ratio() < 0.75
+
+
+def _falta_palabra(frase, palabras):
+    """True si a lo dicho le falta una palabra de peso de la orden. Compartir solo "siguiente" cambiaba el fondo de
+    pantalla cuando se pedía "pasá al siguiente episodio" (2026-12-22), y quedaba anotado como OK."""
+    return any(w not in _STOP and w not in ("es", "son", "is") and w not in palabras
+               and not difflib.get_close_matches(w, palabras, n=1, cutoff=0.75) for w in frase.split())
+
+
+# "entrá" y "abrí" se transcriben seguido como "entró" y "abrió": al principio de un pedido son la orden.
+_PASADO = {"entró": "entrá", "abrió": "abrí", "buscó": "buscá", "movió": "mové", "cerró": "cerrá", "subió": "subí", "bajó": "bajá",
+           "pasó": "pasá", "mandó": "mandá", "llevó": "llevá", "anotó": "anotá", "agendó": "agendá", "pausó": "pausá", "leyó": "leé"}
+_RE_PASADO = re.compile(r"^(\W*(?:(?:lexa|alexa|bueno|che|dale|eh|ok|a ver)\W+)*)(" + "|".join(_PASADO) + r")\b(?=\s+\w)", re.I)
+
+
+def imperativo(texto_raw):
+    """El mismo texto sin las palabras mal oídas y con el verbo del principio como orden, si se transcribió en pasado."""
+    t = voz_oido.arreglar(unicodedata.normalize("NFC", texto_raw or ""))
+    return _RE_PASADO.sub(lambda m: m.group(1) + _PASADO[m.group(2).lower()], t)
+
+
 def _resolver(texto, fijos, param, solo_param=False):
     """Devuelve (frase, comando) o None."""
     if not texto:
@@ -217,7 +297,7 @@ def _resolver(texto, fijos, param, solo_param=False):
         return texto, fijos[texto]
     for patron, plantilla, comando in param:
         m = patron.match(texto)
-        if not m:
+        if not m or comando.startswith(("voz-agenda mover", "voz-agenda hora", "voz-agenda borrar")) and nunca_evento(texto):
             continue
         if "n" in m.groupdict():
             w = m.group("n")
@@ -234,8 +314,13 @@ def _resolver(texto, fijos, param, solo_param=False):
         return plantilla.replace("{q}", q), comando.replace("{q}", quote_plus(q))
     if solo_param:
         return None
+    # Antes del parecido: "abrí Google" no es "abrir google maps", ni "andá a Google" (queda "google") un documento nuevo.
+    sitio = _abrir_sitio(texto) or texto in _SITIOS and _abrir_sitio("abri " + texto)
+    if sitio:
+        return sitio
 
-    match = difflib.get_close_matches(texto, fijos.keys(), n=1, cutoff=0.75)
+    match = [f for f in difflib.get_close_matches(texto, fijos.keys(), n=4, cutoff=0.75)
+             if not _contradice(texto, fijos[f]) and not _cambia_palabra(texto, f)]
     if match:
         return match[0], fijos[match[0]]
 
@@ -243,6 +328,9 @@ def _resolver(texto, fijos, param, solo_param=False):
     mejor_por_comando = {}
     for frase, comando in fijos.items():
         if not frase or frase.split()[-1] not in palabras:
+            continue
+        # "decile que es muy bueno" comparte "que" y "es" con "qué hora es", y nada más: no es esa orden.
+        if not any(w in palabras for w in frase.split() if w not in _STOP and w not in ("es", "son", "is")):
             continue
         if comando.startswith("voz-media "):  # "youtube" suelto sigue siendo "abrir youtube", no "pausa youtube"
             continue
@@ -260,7 +348,8 @@ def _resolver(texto, fijos, param, solo_param=False):
     if mejor_por_comando:
         max_score = max(s for _, s in mejor_por_comando.values())
         ganadores = [c for c, (_, s) in mejor_por_comando.items() if s == max_score]
-        if len(ganadores) == 1:
+        # Se descarta recién acá, no al juntar candidatos: sacar uno rompería el empate y ganaría otro peor.
+        if len(ganadores) == 1 and not _falta_palabra(mejor_por_comando[ganadores[0]][0], palabras):
             return mejor_por_comando[ganadores[0]][0], ganadores[0]
     return None
 
@@ -326,14 +415,109 @@ def limpiar_bordes(texto):
     return texto
 
 
+# "quiero que pongas pausa" = "poné pausa"
+_IMPERATIVO = {"pongas": "pone", "ponga": "pone", "subas": "subi", "suba": "subi", "bajes": "baja", "baje": "baja", "vayas": "anda",
+               "vaya": "anda", "pauses": "pausa", "pares": "para", "reproduzcas": "reproduci", "busques": "busca", "abras": "abri",
+               "abra": "abri", "cierres": "cerra", "sigas": "segui", "silencies": "silencia", "apagues": "apaga", "prendas": "prende"}
+
+
+# YouTube como lo pediría una persona (caso real 2026-12-18): "buscá dentro de YouTube el último video de la cobra" iba a
+# Google; "entrá al canal de fuzgo en YouTube en la ventana que ya está abierta" buscaba toda esa frase; "poné el último
+# video de la cobra" buscaba "el último video de la cobra". Acá se saca la intención y lo que sobra; la ventana o pestaña
+# de YouTube ya abierta la reusa voz-abrir. Si YouTube es la ventana activa, "buscá X" busca en YouTube.
+_YT_META = re.compile(
+    r"\b(?:(?:en|dentro de|desde) (?:la |esta |esa )?(?:misma )?(?:ventana|pestana|tab|pagina)(?: (?:que )?(?:ya )?(?:esta |tengo )?(?:abierta|de ahora|actual))?"
+    r"|(?:y )?sin abrir (?:(?:otra|otras|una|nuevas?) )?(?:pestanas?|ventanas?|tabs?)(?: nuevas?)?"
+    r"|(?:y )?no abras (?:(?:otra|otras|una|nuevas?) )?(?:pestanas?|ventanas?|tabs?)(?: nuevas?)?"
+    r"|ahi mismo|aca mismo|ahi|aca|por favor|porfa|(?:y )?gracias(?: (?:a)?lexa)?|(?:y )?(?:a)?lexa$)\b")
+_YT_SITIO = re.compile(r"\b(?:(?:en|dentro de|desde|de) (?:el )?youtube|(?:entra|anda|ve|abri|abre|abrir) (?:a |al |en )?youtube y)\b")
+_YT_VERBO = r"(?:busca|buscame|buscar|busques|pone|poneme|pon|poner|reproduci|mostrame|entra|entrame|anda|abri|abrime|abrir|quiero ver|ver)"
+
+
+def _yt_q(t):
+    t = re.sub(r"\s+", " ", _YT_META.sub(" ", t)).strip(" ,.")
+    return re.sub(r"^(?:a |al |de |del |en )+", "", t).strip(" ,.")
+
+
+def _yt_activo():
+    if os.environ.get("VOZ_YT_ACTIVA") is not None or not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return os.environ.get("VOZ_YT_ACTIVA") == "1"
+    try:
+        import voz_ventanas
+        return "youtube" in str((voz_ventanas.hypr("activewindow") or {}).get("title") or "").lower()
+    except Exception:
+        return False
+
+
+def youtube_directo(texto):
+    """Comando de YouTube para lo que quiso hacer, o None si no es un pedido de YouTube."""
+    from urllib.parse import quote_plus
+    # En inglés, como en español: "open a mukbang video on YouTube", "play a video about cats on YouTube"
+    m = re.match(r"(?:please )?(?:open|play|put on|show me|watch|find)(?: me)? (?:(?:an?|some) )?(?:videos? (?:of|about|on|from) (.+)|(.+?) videos?) (?:on|in|from) youtube$", texto)
+    if m and not re.search(r"\b(?:my|last|latest|newest|and|this|that)\b", texto):
+        return f'setsid -f voz-youtube poner "{quote_plus(m.group(1) or m.group(2))}"'
+    t = " " + texto + " "
+    # "en/de/a YouTube" o "YouTube, …": no "la diferencia entre Spotify y YouTube"
+    en_yt = bool(re.search(r"\b(?:en|dentro de|desde|de|a|al) (?:el )?youtube\b|^\s*youtube\b", t))
+    meta = bool(_YT_META.search(t))
+    if not re.match(r"\s*" + _YT_VERBO + r"\b", t) and not (en_yt and re.search(r"\b(?:ultimo|nuevo) video|\bcanal de\b", t)):
+        return None
+    # Sin decir "YouTube" solo vale buscar o poner algo con YouTube delante; "abrí Spotify" sigue siendo abrir Spotify.
+    if not en_yt and not (re.match(r"\s*(?:busca|buscame|buscar|pone|poneme|pon|poner|reproduci|quiero ver|mostrame)\b", t)
+                          and _yt_activo()):
+        return None
+    sitio_y = re.search(r"\b(?:entra|anda|ve|abri|abre|abrir) (?:a |al |en )?youtube y\b", t)
+    # "abrí un video de mukbang en YouTube": quiere verlo, no la lista de resultados
+    if en_yt and re.match(r"\s*(?:abri|abre|abrir|abrime) (?:un|algun) video (?:de |del |sobre )", t):
+        texto = "pone " + texto
+    t = _YT_SITIO.sub(" ", t)
+    # "abrí YouTube y volumen 50": lo que sigue no es de YouTube
+    if sitio_y and not re.match(r"\s*(?:" + _YT_VERBO + r")\b", t) and not re.search(r"\b(?:video|canal)\b", t):
+        return None
+    # Varias órdenes encadenadas ("abrí YouTube y abrí Twitter y …"): las arma el encadenador de siempre.
+    if re.search(r"\b(?:y|y despues|despues|luego) (?:abri|abre|abrir|abrime|entra|anda|cerra|subi|baja|move|manda|anota|apaga|prende)\b", t):
+        return None
+    if re.match(r"\s*(?:abri|abre|abrir|abrime)\b", t) and not re.search(r"\b(?:video|canal)\b", t):
+        return None
+    t = re.sub(r"\byoutube\b", " ", t)
+    t = re.sub(r"^\s*(?:" + _YT_VERBO + r"\s+)+", "", t)
+    t = re.sub(r"^\s*(?:y\s+)?(?:" + _YT_VERBO + r"\s+)+", "", _yt_q(t) + " ").strip()
+    t = re.sub(r"^(?:algo|(?:un|algun) video|videos?) (?:de |del |sobre )", "", t)
+    m = re.search(r"(?:el |los )?(?:ultimo|ultimos|nuevo|mas reciente) videos? (?:que subio |subido )?(?:de |del |por )?(.+)", t)
+    if m and _yt_q(m.group(1)):
+        return f'setsid -f voz-youtube ultimo "{quote_plus(_yt_q(m.group(1)))}"'
+    m = re.search(r"(?:el )?canal (?:de |del )?(.+)", t)
+    if m and _yt_q(m.group(1)):
+        return f'setsid -f voz-youtube canal "{quote_plus(_yt_q(m.group(1)))}"'
+    q = _yt_q(t)
+    if not q or not en_yt and len(q.split()) > 8:
+        return None
+    if re.match(r"\s*(?:pone|poneme|pon|poner|reproduci|quiero ver|ver)\b", texto):
+        return f'setsid -f voz-youtube poner "{quote_plus(q)}"'
+    if en_yt and not meta:
+        return None   # "buscá X en YouTube" limpio: como siempre (comandos.txt); voz-abrir ya reusa la ventana abierta
+    return f'setsid -f voz-youtube buscar "{quote_plus(q)}"'
+
+
 def interpretar(texto_raw, comandos_path):
     """Devuelve (status, [(frase, comando), ...], texto_limpio)."""
     texto = normalizar(texto_raw)
     texto = quitar_palabra_clave_todas(texto)[0]
     texto = limpiar_bordes(texto)
     texto = texto.replace("libre wolf", "librewolf")
+    primera, _, resto = texto.partition(" ")
+    if resto and primera in _IMPERATIVO:
+        texto = f"{_IMPERATIVO[primera]} {resto}"
 
     fijos, param = cargar_comandos(comandos_path)
+
+    yt = youtube_directo(texto)
+    if yt:
+        return "MATCH", [(texto, yt)], texto
+
+    m = re.match(r"(?:entra|entrar|entres|entrame|metete) (?:a|al|en) (?:(?:el|la) )?(.+)$", texto)
+    if m and "abrir " + m.group(1) in fijos:      # "entrá a YouTube" = "abrí YouTube"
+        return "MATCH", [("abrir " + m.group(1), fijos["abrir " + m.group(1)])], "abrir " + m.group(1)
 
     # Si la frase entera encaja en una plantilla ("busca pan y queso en google"), la "y" no es conector.
     r = _resolver(texto, fijos, param, solo_param=True)
@@ -362,7 +546,7 @@ MAX_COMANDOS = 8
 _RE_PELIGROSO = re.compile(
     r"(?<!\w)(?:rm|rmdir|dd|mkfs|kill|pkill|killall|shutdown|poweroff|reboot|halt|systemctl|trash|shred)(?!\w)"
     r"|(?<!\w)loginctl(?!\s+lock-session(?!\w))"  # bloquear la pantalla es inofensivo; el resto de loginctl, no
-    r"|killactive|dispatch\s+exit|closewindow|window\.close|--delete|>\s*[~/]", re.I)
+    r"|killactive|dispatch\s+exit|closewindow|window\.close|voz-ventana\s+cerrar|--delete|>\s*[~/]", re.I)
 
 # --- Autorización de acciones, 3 niveles (ÚNICO lugar donde se decide qué es sensible) ---
 #   libre      lo normal: se ejecuta directo.
@@ -379,6 +563,7 @@ _INI = r"^(?:setsid\s+-f\s+)?(?:\w+=\S+\s+)*(?:sudo\s+)?"
 ACCIONES_SENSIBLES = [
     (re.compile(_INI + r"hyprctl\s+dispatch\s+.*(?:window\.close|killactive|closewindow)", re.I),
      "cierro la ventana", "close the window"),
+    (re.compile(r"(?:^|&&\s*)voz-ventana\s+cerrar(?!\w)"), "cierro la ventana", "close the window"),
     (re.compile(_INI + r"(?:(?:shutdown|poweroff|halt)(?!\w)|systemctl\s+(?:-\S+\s+)*(?:poweroff|halt)|loginctl\s+poweroff)", re.I),
      "apago la compu", "shut down the computer"),
     (re.compile(_INI + r"(?:reboot(?!\w)|systemctl\s+(?:-\S+\s+)*(?:reboot|kexec)|loginctl\s+reboot)", re.I),
@@ -398,7 +583,7 @@ _STOP = {
     "abri", "abre", "abras", "abrime", "abrir", "entra", "entres", "entrar", "pone", "pon", "poner",
     "open", "go", "into", "busca", "busques", "buscar", "search",
 }
-ultima_fuente = "local"  # "local" o "ia": quién eligió los comandos en la última llamada a procesar()
+ultima_fuente = "local"  # "local", "ia", "aprendida" o "autorizacion" (contestó "sí"/"no" a una pregunta): quién eligió los comandos
 ultimo_ia = "-"  # qué pasó con la IA: "-" (no se llamó), ok, vacio, frenada, error, tope, +fonetico-ok/vacio
 ia_tope = False  # la última pregunta a la IA no se hizo: presupuesto mensual (voz_llm/lexa_bot.gasto)
 
@@ -890,7 +1075,13 @@ _RE_CONSULTA_FIN = re.compile(r"\s+(?:a que hora|que hora|que dia|cuando)\b.*$")
 _RE_NO_AGENDAR = re.compile(
     r"\b(?:agendaste|anotaste|agregaste|agendes|anotes|agregues)\b|\bno\b.{0,25}\b(?:agend|anot|agreg)")
 _RE_MOVER = re.compile(
-    r"\b(?:move|mover|moveme|pasa|pasar|pasame)\b")
+    r"\b(?:move|mover|moveme|pasa|pasar|pasame|reprograma|reprogramar|reprogramame|reschedule)\b|^(?:cambia|cambiame|cambiar|corre|correme|correr)\b")
+# "al viernes", "to friday", "a mañana": a dónde va un evento, aunque no diga "evento" ni "para".
+_RE_A_UN_DIA = re.compile(r"\b(?:(?:para|al?|to) (?:el )?(?:proximo |next )?(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo|hoy|manana|pasado manana|"
+                          r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow)|a las? (?:\d{1,2}|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce)"
+                          r"|(?:to|at) \d{1,2}(?: ?[ap] ?m)?)\b")
+# Cosas que se corren o se cambian y no son del calendario ("cambiá la canción a las 5" no mueve un evento).
+_RE_MOVER_OTRA = re.compile(r"\b(?:cancion|musica|tema|volumen|brillo|fondo|idioma|alarma|temporizador|timer|tarea|recordatorio|video|voz|modo)\b")
 _RE_HORA_CAL = re.compile(
     r"\bcambia\w*\s+(?:la\s+)?hora\b")
 _RE_BORRAR_CAL = re.compile(
@@ -1442,8 +1633,26 @@ def _texto_agenda(texto):
     return t.strip()
 
 
+# Una ventana, una terminal, una app o un workspace nunca es un evento, se diga lo que se diga alrededor.
+_RE_NO_ES_EVENTO = re.compile(r"\b(?:ventanas?|windows?|terminal(?:es)?|consolas?|workspaces?|escritorio|desktop|pestanas?|tabs?|kitty|alacritty|navegador|browser|"
+                              r"librewolf|firefox|chrome|carpetas?|archivos?|folders?|files?|papelera)\b|\bno (?:es|era) (?:un|ningun) evento\b")
+_RE_ES_APP = re.compile(r"\b(?:app|apps|aplicacion|aplicaciones|programa|programas)\b")
+_RE_DICE_EVENTO = re.compile(r"\b(?:evento|eventos|reunion|reuniones|cita|citas|calendario|agenda)\b")
+
+
+def nunca_evento(texto):
+    t = normalizar(texto or "")
+    return bool(_RE_NO_ES_EVENTO.search(t) or _RE_ES_APP.search(t) and not _RE_DICE_EVENTO.search(t))
+
+
 def _clasificar_agenda(texto):
     """(accion, q) o None. texto ya normalizado, sin Lexa."""
+    acc = _clasificar_agenda_(texto)
+    return None if acc and acc[0] in ("mover", "hora", "borrar") and nunca_evento(texto) else acc
+
+
+def _clasificar_agenda_(texto):
+    """_clasificar_agenda antes de descartar lo que nombra una ventana, una app o un workspace."""
     t = (texto or "").strip()
     if not t or _RE_ABRIR_CALENDARIO.match(t) or _RE_ARCHIVO.search(t):
         return None
@@ -1481,8 +1690,9 @@ def _clasificar_agenda(texto):
     if _RE_HORA_CAL.search(t) and (ctx or "hora" in t):
         q = re.sub(r"^cambia\w*\s+(?:la\s+)?hora\s+(?:de\s+)?", "", t).strip() or t
         return "hora", q
-    if _RE_MOVER.search(t) and (ctx or re.search(r"\bpara\b|\ba las\b", t)):
-        q = re.sub(r"^(?:move|mover|moveme|pasa|pasar|pasame)\s+", "", t).strip() or t
+    if _RE_MOVER.search(t) and (ctx or _RE_A_UN_DIA.search(t) or re.search(r"^(?:move|mover|moveme|pasa|pasar|pasame)\b.*\bpara\b", t)) \
+            and (ctx or not _RE_MOVER_OTRA.search(t)):
+        q = re.sub(r"^(?:move|mover|moveme|pasa|pasar|pasame|reprograma|reprogramar|reprogramame|reschedule|cambia|cambiame|cambiar|corre|correme|correr)\s+", "", t).strip() or t
         return "mover", q
     if _RE_BORRAR_CAL.search(t) and (ctx or (not _RE_NO_BORRAR.search(t) and len(t.split()) >= 3)):
         q = re.sub(r"^(?:borra|borrar|borrame|cancela|cancelar|cancelalo|cancelala)\s+", "", t)
@@ -1563,6 +1773,705 @@ def pedido_resaltado(texto):
     return t, f'setsid -f voz-ojos mirar "{quote_plus(t)}"'
 
 
+# --- Piloto web (voz-piloto): "entrá a Wikipedia y decime...", "en la web, ...", "piloto, ..." ---
+# Viene apagado (voz-piloto prender). Frenarlo anda siempre. El pedido va en base64: nunca lo interpreta el shell.
+_RE_WEB = re.compile(
+    r"^\W*(?:(?P<lexa>\w+)\W+)?(?:(?:por favor|please)\W+)?(?:"
+    r"(?:modo )?(?:piloto|pilot)\W+(?P<a>\w.+)"
+    r"|(?:en|usa|usando|con|in|on|use|using)\s+(?:la\s+|el\s+|mi\s+|the\s+|my\s+)?(?:pagina\s+)?(?:web|navegador|browser|"
+    r"(?:(?P<w2>work|personal)\s+)?(?:google\s+)?chrome(?:\s+(?:de\s+|del\s+)?(?P<w1>trabajo|personal))?)\W+(?:(?:para|y|to|and)\s+)?(?P<c>\w.+)"
+    r"|(?:(?:podes|podrias|quiero que|necesito que|can you)\s+)?(?P<b>(?:entra|entrame|entrar|entres|anda|metete|navega|go|navigate)\s+(?:a|al|en|por|to|into)\s+"
+    r"(?!(?:(?:el|la|mi|the|my)\s+)?(?:workspace|escritorio|ventana|terminal|spotify|calendario|agenda|tareas?|lista|lexa|desktop|window)\b)"
+    r"(?!\w+(?:ar|er|ir)\b)"      # "entró a trabajar y..." no es una página
+    r".+?\W(?:y|and)\s+\w.+))$", re.I | re.S)
+_RE_EN_CHROME = re.compile(r"[\s,]+(?:en|desde|con|in|on|using)\s+(?:el\s+|mi\s+|the\s+|my\s+)?(?:(?P<w2>work|personal)\s+)?(?:google\s+)?chrome(?:\s+(?:de\s+|del\s+)?(?P<w1>trabajo|personal))?$", re.I)
+_RE_WEB_PARAR = re.compile(r"(?:para|parate|para todo|frena|frenate|frena todo|detenete|basta|stop|wait|espera)(?: (?:el |the )?(?:piloto|navegador|pilot|browser)| (?:la )?web)?")
+_RE_WEB_SEGUIR = re.compile(r"(?:listo |ya esta |ya entre |dale )?(?:segui|continua|seguir|continue|go on|keep going)(?: (?:vos|con eso|con la web|el piloto))?")
+
+
+# Piloto de escritorio (voz-escritorio): "encargate de...", "en la compu, ...", "manejá la compu y ...". También viene apagado.
+_RE_PC = re.compile(
+    r"^\W*(?:(?P<lexa>\w+)\W+)?(?:(?:por favor|please)\W+)?(?:"
+    r"(?:encargate|ocupate|take care)(?:\s+(?:vos|tu))?(?:\s+(?:de|of))?\W+"
+    r"|(?:hacelo|hazlo)\s+(?:vos|tu)\W+"
+    r"|(?:(?:en|usa|usando|maneja|con|on|use|using)\s+)(?:la\s+|mi\s+|el\s+|the\s+|my\s+)?(?:compu|computadora|pc|escritorio|computer)\W+(?:(?:para|y|to|and)\s+)?"
+    r")(?P<p>\w.+)$", re.I | re.S)
+
+
+def pedido_escritorio(texto_raw):
+    """(frase, comando) si pide una tarea de varios pasos en la compu y el piloto de escritorio por voz está prendido."""
+    if not os.path.exists(os.path.join(os.environ.get("VOZ_ESCRITORIO_DIR") or os.path.expanduser("~/.local/share/lexa-escritorio"), "prendido")):
+        return None
+    crudo = unicodedata.normalize("NFC", texto_raw or "").strip()
+    m = _RE_PC.match("".join(unicodedata.normalize("NFD", c)[0] for c in crudo))
+    if not m or (m.group("lexa") and normalizar(m.group("lexa")) not in LEXA):
+        return None
+    pedido = crudo[m.start("p"):m.end("p")].strip(" .,")
+    return (pedido, "setsid -f voz-escritorio hacer b64:" + codificar(pedido)) if len(pedido.split()) >= 2 else None
+
+
+# --- Carpetas y archivos ("abrí mi carpeta de imágenes", "mostrame mis descargas", "abrí la última captura") y pedidos a
+# Claude Code ("pedile a Claude en lexa-agent que revise las pruebas"). 0 tokens de Lexa: Claude Code usa tu plan. ---
+_F_VER = (r"^(?:(?:abri(?:r|me|rme)?|abre(?:me)?|mostra(?:r|me|rme)|muestra(?:me)?|(?:anda|ir|ve|entra|entrar)\s+a|open(?:\s+up)?|"
+          r"show(?:\s+me)?|go\s+to)\s+)(?:(?:a|el|la|las|los|mi|mis|the|my)\s+)*")
+_F_CUALES = (r"(?P<q>imagenes|fotos|capturas(?:\s+de\s+pantalla)?|descargas|documentos|videos|musica|pictures|photos|images|"
+             r"screenshots|downloads|documents|music)")
+_RE_F_CARPETA = re.compile(_F_VER + r"(?:(?:carpeta|folder|directorio)\s+(?:(?:de|del|of|mi|mis|la|las|los|el)\s+)*(?P<n>\w[\w .-]*?)|(?P<en>\w[\w .-]*?)\s+folder|" + _F_CUALES + ")$")
+_RE_F_ULTIMO = re.compile(_F_VER + r"(?:ultim[oa]|latest|last|newest)\s+(?P<q>imagen|foto|captura(?:\s+de\s+pantalla)?|descarga|documento|video|image|photo|picture|screenshot|download|document)$")
+_RE_CLAUDE_PEDIR = re.compile(
+    r"^\W*(?:(?P<lexa>\w+)\W+)?(?:(?:por favor|please)\W+)?(?:pedile|pedi|pidele|decile|dile|mandale|ask|tell)\s+(?:a\s+|to\s+)?(?:claude|cloud|clod)(?:\s+code)?"
+    r"(?:\s+(?:en|in)\s+(?:(?:la|el|mi|mis|the|my)\s+)*(?:(?:carpeta|proyecto|repo|folder|project)\s+(?:de\s+)?)?(?P<q>[^,:]{2,40}?))?"
+    r"(?:\s*[,:]\s*(?:que\s+)?|\s+(?:que|to)\s+)(?P<t>\w.+)$", re.I | re.S)
+
+
+# Borrar y mover carpetas o archivos (uso real, 2026-12-18): todo a la Papelera con voz-carpetas; la Papelera nunca se vacía.
+_RE_BORRAR_COSA = re.compile(r"^(?:(?:por favor|podes|puedes|podrias)\s+)?(?:borra|borrar|borrame|elimina|eliminar|eliminame|"
+                             r"elimines|borres|manda\s+a\s+la\s+papelera|tira|tirar|delete)\s+(?:(?:el|la|las|los|mi|mis|the)\s+)*"
+                             r"(?P<tipo>carpeta|archivo|folder|file)\s+(?:(?:de|del|que\s+(?:dice|se\s+llama))\s+)?(?P<q>.+?)$")
+_RE_VACIAR_PAPELERA = re.compile(r"\b(?:vacia|vaciar|vaciame|limpia|limpiar|borra|borrar|elimina|eliminar|empty)\s+(?:la\s+|the\s+)?"
+                                 r"(?:papelera|trash|basura)")
+_RE_MOVER_COSA = re.compile(r"^(?:(?:por favor|podes|puedes|podrias)\s+)?(?:move|mover|moveme|mueve|movela|pasa|pasar|mete|meter|"
+                            r"mande|manda|lleva)\s+(?:(?:el|la|las|los|mi|mis)\s+)*(?P<tipo>carpeta|archivo)\s+(?:(?:de|del)\s+)?"
+                            r"(?P<q>.+?)\s+(?:a|al|adentro\s+de|dentro\s+de|en)\s+(?:(?:la|el|mi|mis)\s+)*(?:carpeta\s+(?:de\s+)?)?(?P<d>.+?)$")
+
+_CREAR = (r"^(?:(?:por favor|podes|puedes|podrias|me)\s+)*(?:crea|crear|creame|crees|hace|haceme|hacer|arma|armame|"
+          r"agrega|agregame|create|make|nueva)\s+(?:(?:una|un|a|nueva|new)\s+)*(?:carpeta|folder)\s+(?:nueva\s+|new\s+)?")
+_NOMBRE = r"(?:(?:que\s+se\s+llame|llamada|con\s+el\s+nombre(?:\s+de)?|de\s+nombre|called|named)\s+)?(?P<n>.+?)"
+_DONDE = r"(?:en|adentro\s+de|dentro\s+de|in|inside)\s+(?:(?:la|el|mi|mis|my|the)\s+)*(?:carpeta\s+(?:de\s+)?)?(?P<d>.+?)"
+_RE_CREAR_CARPETA = re.compile(_CREAR + _NOMBRE + r"(?:\s+" + _DONDE + r")?$")
+_RE_CREAR_CARPETA_ANTES = re.compile(_CREAR + _DONDE + r"\s+(?:que\s+se\s+llame|llamada|con\s+el\s+nombre(?:\s+de)?|called|named)\s+(?P<n>.+?)$")
+
+
+_DE_LA = r"(?:(?:el|la|las|los|mi|mis)\s+)*"
+_RE_RENOMBRAR = (
+    re.compile(r"^(?:(?:por favor|podes|puedes|podrias)\s+)?(?:renombra|renombrar|renombrame|renombres|rename)\s+" + _DE_LA +
+               r"(?:(?:carpeta|archivo|folder|file)\s+)?(?:(?:de|del)\s+)?(?P<q>.+?)\s+(?:a|por|como|to)\s+(?:(?:que\s+se\s+llame|llamada|con\s+el\s+nombre(?:\s+de)?|called)\s+)?(?P<n>.+?)$"),
+    re.compile(r"^(?:(?:por favor|podes|puedes|podrias)\s+)?(?:cambia|cambiale|cambiar|cambiame|cambies)\s+(?:el\s+)?nombre\s+(?:a|de|del)\s+" + _DE_LA +
+               r"(?:(?:carpeta|archivo|folder|file)\s+)?(?:(?:de|del)\s+)?(?P<q>.+?)\s+(?:a|por)\s+(?P<n>.+?)$"),
+    re.compile(r"^(?:(?:por favor|podes|puedes|podrias)\s+)?(?:pone|ponele|poner|poneme|pongas)\s+(?:de\s+)?nombre\s+(?P<n>.+?)\s+(?:a|para)\s+" + _DE_LA +
+               r"(?:(?:carpeta|archivo|folder|file)\s+)?(?:(?:de|del)\s+)?(?P<q>.+?)$"),
+)
+_RE_COPIAR = re.compile(r"^(?:(?:por favor|podes|puedes|podrias)\s+)?(?:copia|copiar|copiame|copies|duplica|copy)\s+" + _DE_LA +
+                        r"(?P<tipo>carpeta|archivo|folder|file)\s+(?:(?:de|del)\s+)?(?P<q>.+?)\s+(?:a|al|en|adentro\s+de|dentro\s+de|to)\s+(?:(?:la|el|mi|mis)\s+)*"
+                        r"(?:carpeta\s+(?:de\s+)?)?(?P<d>.+?)$")
+_RE_COMPRIMIR = (
+    re.compile(r"^(?:(?:por favor|podes|puedes|podrias)\s+)?(?:comprime|comprimi|comprimir|comprimeme|comprimas|zipea|zipear|compress)\s+" + _DE_LA +
+               r"(?:(?:carpeta|archivo|folder|file)\s+)(?:(?:de|del)\s+)?(?P<q>.+?)$"),
+    re.compile(r"^(?:(?:por favor|podes|puedes|podrias)\s+)?(?:hace|haceme|hacer|hagas|arma|armame|crea|creame|make)\s+(?:un\s+|a\s+)?(?:zip|archivo\s+zip|zip\s+file)\s+(?:de|del|of)\s+" +
+               _DE_LA + r"(?:(?:carpeta|archivo|folder|file)\s+)?(?:(?:de|del)\s+)?(?P<q>.+?)$"),
+)
+
+
+def _nombre_crudo(texto_raw, nombre):
+    """El nombre tal cual se dictó (tildes, ñ, mayúsculas, guiones) para el nombre ya normalizado; el mismo nombre si no se
+    puede alinear. Normaliza la frase cruda palabra por palabra y busca ahí la secuencia del nombre."""
+    if not texto_raw or not nombre:
+        return nombre
+    try:
+        crudas, fichas = unicodedata.normalize("NFC", texto_raw).split(), []
+        for i, w in enumerate(crudas):
+            fichas += [(tok, i) for tok in normalizar(w).split()]
+        buscado = nombre.split()
+        tokens = [f[0] for f in fichas]
+        for ini in range(len(tokens) - len(buscado), -1, -1):  # la última vez: el nombre va casi al final de la frase
+            if tokens[ini:ini + len(buscado)] == buscado:
+                idx = sorted({fichas[j][1] for j in range(ini, ini + len(buscado))})
+                crudo = " ".join(crudas[i] for i in idx).strip(" .,;:!?¿¡\"'«»()[]")
+                return crudo if crudo and normalizar(crudo) == " ".join(buscado) else nombre
+    except Exception:
+        pass
+    return nombre
+
+
+def pedido_crear_carpeta(texto, texto_raw=None):
+    """(frase, comando) para "creá una carpeta que se llame X en Descargas"; si no, None. 0 tokens. texto_raw: la frase como se
+    dijo, para que el nombre conserve tildes, ñ y mayúsculas."""
+    t = (texto or "").strip(" .,!?")
+    m = _RE_CREAR_CARPETA_ANTES.match(t) or _RE_CREAR_CARPETA.match(t)
+    if not m:
+        return None
+    d = m.group("d")
+    n = _nombre_crudo(texto_raw, m.group("n"))
+    return t, "voz-carpetas crear " + shlex.quote(n) + (f" {shlex.quote(d)}" if d else "")
+
+
+def pedido_borrar_mover(texto, texto_raw=None):
+    """(frase, comando) para "eliminá la carpeta mac 2233", "mové la carpeta X a Documentos", "renombrá la carpeta X a Y",
+    "copiá la carpeta X a Documentos", "comprimí la carpeta X" o "vaciá la papelera"; si no, None. texto: normalizado y sin
+    "Lexa". texto_raw: la frase como se dijo (para los nombres nuevos)."""
+    t = (texto or "").strip(" .,!?")
+    crear = pedido_crear_carpeta(t, texto_raw)
+    if crear:
+        return crear
+    if _RE_VACIAR_PAPELERA.search(t):
+        return t, "voz-carpetas vaciar-papelera"
+    m = _RE_BORRAR_COSA.match(t)
+    if m:
+        return t, f"voz-carpetas borrar {shlex.quote(m.group('q'))}"
+    for r in _RE_RENOMBRAR:
+        m = r.match(t)
+        if m:
+            return t, f"voz-carpetas renombrar {shlex.quote(m.group('q'))} {shlex.quote(_nombre_crudo(texto_raw, m.group('n')))}"
+    m = _RE_COPIAR.match(t)
+    if m:
+        return t, f"voz-carpetas copiar {shlex.quote(m.group('q'))} {shlex.quote(m.group('d'))}"
+    for r in _RE_COMPRIMIR:
+        m = r.match(t)
+        if m:
+            return t, f"voz-carpetas comprimir {shlex.quote(m.group('q'))}"
+    m = _RE_MOVER_COSA.match(t)
+    if m and not re.fullmatch(r"(?:workspace|escritorio)\s*\d*|\d+", m.group("d")):
+        return t, f"voz-carpetas mover {shlex.quote(m.group('q'))} {shlex.quote(m.group('d'))}"
+    return None
+
+
+def pedido_carpeta(texto):
+    """(frase, comando) si pide abrir una carpeta tuya o el archivo más nuevo, o None. texto: normalizado."""
+    texto = _RE_ABRIR_REMATE.sub("", (texto or "").strip())
+    en = " --en" if re.match(r"(?:open|show|go)\b", texto) else ""
+    m = _RE_F_ULTIMO.match(texto)
+    if m:
+        return texto, f"setsid -f voz-app ultimo{en} {shlex.quote(m.group('q'))}"
+    m = _RE_F_CARPETA.match(texto)
+    if not m or re.search(r"\s(?:y|and)\s", texto):  # con otra orden atrás lo resuelve el que encadena
+        return None
+    return texto, f"setsid -f voz-app carpeta{en} {shlex.quote(m.group('n') or m.group('en') or m.group('q'))}"
+
+
+def pedido_archivo(texto):
+    """(frase, comando) para buscar un archivo tuyo ("buscame el pdf del contrato", "dónde está el archivo de la factura")
+    o contestar a la última lista ("la segunda", "abrí la carpeta"). Todo local: voz-archivos y voz_archivos.py."""
+    import voz_archivos
+    t = _RE_ABRIR_REMATE.sub("", (texto or "").strip())
+    e = voz_archivos.eleccion(t)
+    if e:
+        return t, f"setsid -f voz-archivos {e[0]}" + (f" {e[1]}" if e[0] == "elegir" else "")
+    if not voz_archivos.entender(t):
+        return None
+    return t, f"setsid -f voz-archivos voz {shlex.quote(t)}"
+
+
+def pedido_claude(texto_raw):
+    """(frase, comando) para "pedile a Claude [en CARPETA] que ...", con el texto tal cual se dijo."""
+    crudo = unicodedata.normalize("NFC", texto_raw or "").strip()
+    m = _RE_CLAUDE_PEDIR.match("".join(unicodedata.normalize("NFD", c)[0] for c in crudo))
+    if not m or (m.group("lexa") and normalizar(m.group("lexa")) not in LEXA):
+        return None
+    q = crudo[m.start("q"):m.end("q")] if m.group("q") else ""
+    return crudo, f"voz-manos claude-pedir {codificar(q) if q else '-'} {codificar('Te pido que ' + crudo[m.start('t'):])}"
+
+
+def _piloto(nombre):
+    """Archivo del piloto en la carpeta de la sesión, como dict o número; None si no está."""
+    run = os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache/voz/run")
+    try:
+        with open(os.path.join(run, "voz", nombre), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def pedido_piloto(texto):
+    """"pará" mientras el piloto trabaja, o "seguí" cuando quedó esperando que inicies sesión."""
+    if _RE_WEB_PARAR.fullmatch(texto or ""):
+        pid = _piloto("piloto-ocupado")
+        if isinstance(pid, int) and os.path.exists(f"/proc/{pid}"):
+            return texto, "voz-piloto parar"
+        pid = _piloto("escritorio-ocupado")
+        if isinstance(pid, int) and os.path.exists(f"/proc/{pid}"):
+            return texto, "voz-escritorio parar"
+    if _RE_WEB_SEGUIR.fullmatch(texto or ""):
+        u = _piloto("piloto-ultimo.json")
+        if isinstance(u, dict) and u.get("espera") and time.time() - float(u.get("t") or 0) < 900:
+            return texto, "setsid -f voz-piloto seguir"
+        u = _piloto("escritorio-ultimo.json")
+        if isinstance(u, dict) and u.get("espera") and time.time() - float(u.get("t") or 0) < 900:
+            return texto, "setsid -f voz-escritorio seguir"
+    return None
+
+
+# --- Aprender sin terminal: la voz del usuario, las correcciones del diccionario y las recetas del piloto. Todo local. ---
+_PRE_APRENDER = r"^(?:(?:por favor|please|ahora|bueno|dale|ok)\s+)*(?:(?:quiero|necesito|quisiera|queria|podes|puedes|me gustaria)\s+(?:que\s+)?(?:te\s+)?)?"
+_FIN_APRENDER = r"(?:\s+(?:por favor|ahora|nomas|ya|please|now))*$"
+_RE_APRENDER_VOZ = re.compile(
+    _PRE_APRENDER + r"(?:(?:aprende|aprendete|aprender|aprendas|ensenarte|ensenate|conoce|conocete|conocer|conozcas|reconoce|reconocer|"
+    r"reconozcas|memoriza|memorizate|registra|registrate|graba|grabate|entrena|entrenate|entrenar)(?:\s+(?:te|me))?\s+(?:de\s+)?mi\s+voz|"
+    r"(?:reconoceme|reconocerme|conoceme|conocerme|que\s+me\s+reconozcas|que\s+me\s+conozcas)|"
+    r"(?:learn|recognize|recognise|know|train\s+on)\s+my\s+voice)" + _FIN_APRENDER)
+_RE_APRENDER_TODO = re.compile(
+    _PRE_APRENDER + r"(?:(?:aprende|aprendete|aprender|aprendas|mejora|mejorate|actualiza|actualizate|corregite|corrigete)"
+    r"(?:\s+(?:de\s+)?(?:tus|los|mis|todos\s+tus|todos\s+los)\s+(?:errores|fallas|equivocaciones)|\s+de\s+lo\s+que\s+(?:te\s+)?(?:corregi|dije)|"
+    r"\s+(?:lo\s+nuevo|todo|las\s+correcciones|tus\s+correcciones)|\s+(?:el|tu)\s+diccionario|\s+(?:de\s+)?tus\s+correcciones)?"
+    r"|learn(?:\s+from\s+(?:your|the)\s+mistakes)?)" + _FIN_APRENDER)
+_RE_RECETA_GUARDAR = re.compile(
+    r"^\W*(?:(?P<lexa>\w+)\W+)?(?:(?:por favor|please)\W+)?(?:guarda|guardame|aprende|aprendete|memoriza|memorizate|anota|"
+    r"recorda|grabame|graba|armame|arma)(?:\s+(?:me|te))?\s+(?:todo\s+)?(?:eso|esto|esa tarea|esta tarea|la tarea|lo que hiciste|"
+    r"lo ultimo|lo que acabas de hacer|la receta|una receta)\s+(?:como\s+(?:receta\s+)?(?:llamada\s+)?|con\s+(?:el\s+)?nombre\s+|bajo\s+el\s+nombre\s+)"
+    r"(?P<n>\w.{1,60}?)\W*$", re.I)
+_RE_RECETA_OLVIDAR = re.compile(
+    r"^\W*(?:(?P<lexa>\w+)\W+)?(?:(?:por favor|please)\W+)?(?:olvida|olvidate|borra|elimina|saca|quita|forget|delete)(?:\s+(?:de|of))?\s+(?:la\s+|the\s+)?"
+    r"receta\s+(?:de\s+|llamada\s+|called\s+)?(?P<n>\w.{1,60}?)\W*$", re.I)
+_RE_RECETA_HACER = re.compile(
+    r"^(?:(?:por favor|please)\s+)?(?:(?P<v>hace|haz|hacer|ejecuta|corre|repeti|repite|lanza|usa|activa|pone|ponele|do|run)\s+)?(?:(?P<r>la\s+receta|receta|the\s+recipe)\s+)?(?P<n>\w.{0,60})$")
+
+
+def _sin_tildes(texto):
+    return "".join(unicodedata.normalize("NFD", c)[0] for c in texto)
+
+
+def pedido_receta(texto_raw, sin_clave, clave):
+    """(frase, comando) para guardar la última tarea del piloto como receta ("guardá eso como X"), repetirla ("hacé X" o "Lexa, X")
+    o borrarla ("olvidá la receta X"). Los nombres van tal cual se dijeron. sin_clave: la frase normalizada sin "Lexa"."""
+    crudo = unicodedata.normalize("NFC", texto_raw or "").strip()
+    plano = _sin_tildes(crudo).lower()
+    for rx, accion in ((_RE_RECETA_GUARDAR, "guardar"), (_RE_RECETA_OLVIDAR, "olvidar")):
+        m = rx.match(plano)
+        if m and not (m.group("lexa") and normalizar(m.group("lexa")) not in LEXA):
+            nombre = crudo[m.start("n"):m.end("n")].strip(" .,!?¡¿")
+            if nombre:
+                return crudo, f"setsid -f voz-receta {accion} b64:{codificar(nombre)}"
+    import voz_recetas
+    if not voz_recetas.nombres():
+        return None
+    m = _RE_RECETA_HACER.match(sin_clave or "")
+    if not m:
+        return None
+    receta = voz_recetas.buscar(m.group("n"))
+    # El nombre solo, sin verbo, exige decir "Lexa": si no, una conversación de fondo podría disparar una tarea.
+    if not receta or not (m.group("v") or m.group("r") or clave):
+        return None
+    return crudo, f"setsid -f voz-receta hacer b64:{codificar(receta['nombre'])}"
+
+
+def pedido_aprender(sin_clave, clave=None):
+    """(frase, comando) para "aprendé mi voz" (huella, sin terminal) y "aprendé / aprendé de tus errores" (diccionario)."""
+    t = (sin_clave or "").strip()
+    if _RE_APRENDER_VOZ.match(t):
+        return t, "setsid -f voz-huella aprender --voz"
+    if clave and _RE_APRENDER_TODO.match(t):   # "aprendé" a secas: solo si dijo "Lexa"
+        return t, "setsid -f voz-aprender todo --voz"
+    return None
+
+
+def pedido_web(texto_raw, explicito=False):
+    """(frase, comando) si pide hacer algo en una página y el piloto por voz está prendido. explicito: solo si lo nombra
+    ("piloto, ..." o "en la web, ..."), que le gana a cualquier otra orden; "entrá a X y..." va después. Guarda la frase tal cual
+    (tildes, nombres, direcciones): se busca sobre una copia sin tildes del mismo largo."""
+    if not os.path.exists(os.path.join(os.environ.get("VOZ_PILOTO_DIR") or os.path.expanduser("~/.local/share/lexa-piloto"), "prendido")):
+        return None
+    crudo = unicodedata.normalize("NFC", texto_raw or "").strip()
+    m = _RE_WEB.match("".join(unicodedata.normalize("NFD", c)[0] for c in crudo))
+    if not m or (m.group("lexa") and normalizar(m.group("lexa")) not in LEXA):
+        return None
+    i = next(g for g in ("a", "b", "c") if m.group(g))
+    if explicito and i == "b":
+        return None
+    pedido, cual = crudo[m.start(i):m.end(i)].strip(" .,"), m.group("w1") or m.group("w2") or ""
+    fin = _RE_EN_CHROME.search("".join(unicodedata.normalize("NFD", c)[0] for c in pedido))
+    if fin and not cual:  # "entrá a Gmail y fijate si contestaron, en el Chrome de trabajo"
+        pedido, cual = pedido[:fin.start()].strip(" .,"), fin.group("w1") or fin.group("w2") or ""
+    en = {"trabajo": " --trabajo", "work": " --trabajo", "personal": " --personal"}.get(cual.lower(), "")
+    return (pedido, f"setsid -f voz-piloto web{en} b64:" + codificar(pedido)) if len(pedido.split()) >= 2 else None
+
+
+# --- Ventanas (voz-ventana): "andá a Discord", "mové esta ventana al workspace 3", "escribí hola en Kate". 0 tokens ---
+# Solo toma frases que dicen "ventana" o que nombran una app ABIERTA; el resto sigue como siempre ("andá a Discord" con
+# Discord cerrado lo abre). Se busca sobre una copia sin tildes del mismo largo, para escribir el texto tal cual se dijo.
+_V_ESTA = r"(?:(?:(?:la|esta|this|the)\s+)?(?:ventana|window)(?:\s+(?:actual|activa))?|esto|eso|this|that)"
+# Para mover, mucha gente dice "esta pestaña" o "esta terminal" por la ventana. Cerrar una pestaña sigue siendo otra cosa.
+_V_ESTA_MOVER = (r"(?:" + _V_ESTA + r"|(?:(?:la|esta|this|the)\s+)?(?:pestana|tab)(?:\s+(?:actual|activa))?|"
+                 r"(?:esta|este|this)\s+(?:terminal|consola|console|app|aplicacion|programa|navegador|browser|pantalla|screen))")
+_V_DE = r"(?:(?:la|the)\s+)?(?:ventana|window)\s+(?:de\s+la|de\s+el|del|de|of|with)\s+(?P<q>.+?)"
+# "workspace" mal oído: "work space", "worspace", "workplace", "walkspace", "wars piece" (2026-12-20). "al 3" solo también vale, pero con un número de verdad.
+_V_WS = (r"\s+(?:(?:al|a|en|to|on|into|in|hasta)\s+)?(?:(?:el|la|the)\s+)?(?:(?:wor|wal)\w*(?:\s+(?:space|spa\w*|place|peis))?|wars?\s+pie\w*|escritorio|desktop|espacio(?:\s+de\s+trabajo)?|"
+         r"area\s+de\s+trabajo)\s+(?:numero\s+|number\s+|nro\W+)?(?P<n>\w+)")
+_V_AL_N = r"\s+(?:al|to)\s+(?:(?:numero|number)\s+)?(?P<n>\d+|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|one|two|three|four|five|six|seven|eight|nine|ten)"
+_V_LADO = r"\s+(?:a|hacia|para|to)\s+(?:(?:la|the)\s+)?(?P<lado>izquierda|derecha|arriba|abajo|left|right|up|down)"
+# Una terminal o ventana con su descripción: "la terminal de Claude", "la Kitty", "la terminal en la que estaba trabajando".
+_V_DESC = (r"(?P<t>(?:(?:la|el|esta|esa|mi|the|my|this)\s+)?(?:(?:otra|ultima|other|last|claude|codex)\s+)?(?:(?:ventana|window)\s+(?:de\s+)?(?:(?:la|el)\s+)?)?"
+           r"(?:terminal|consola|console|kitty|alacritty|ventana|window)(?:\s+.+?)??)")
+_V_MOVER = (r"(?:mov(?:e|er|as|eme|iera)|arrastr(?:a|ar|es|ame)|traslad(?:a|ar|es|ame)|tir(?:a|ar|es|ame)|mud(?:a|ar|es|ame)|muev(?:e|a|as|eme)|pas(?:a|ar|es|e|ame)|mand(?:a|ar|es|e|ame)|llev(?:a|ar|es|e|ame)|pon(?:e|er|eme|me|ga|gas)?|"
+            r"cambi(?:a|ar|es|e|ame)|dej(?:a|ar|es|ame)|sac(?:a|ar|ame)|saques|corre|correr|send|put|shift)\s+(?:a\s+)?")
+_V_IR = (r"(?:(?:anda|andate|ve|vete|vaya|vayas|vamos|pas(?:a|ar|ame|ate|es)|volv(?:e|er|amos)|vuelv(?:e|a|as)|cambi(?:a|ar|ame|ate|es)|"
+         r"llev(?:a|ar|ame|es)|ir|go|go\s+back|switch|take\s+me)"
+         r"\s+(?:a|al|para|to)|enfo(?:ca|came|car|ques)|focus(?:\s+on)?|mostrame|muestrame|show(?:\s+me)?)\s+")
+_LADOS = {"left": "izquierda", "right": "derecha", "up": "arriba", "down": "abajo"}
+_RE_V_CUAL = [re.compile(x + "$", re.I | re.S) for x in (_V_ESTA, _V_DE)]
+_RE_V_MOVER = [re.compile(_V_MOVER + q + fin + "$", re.I | re.S)
+               for fin in (_V_WS, _V_AL_N, _V_LADO) for q in (_V_DE, _V_ESTA_MOVER, r"(?:(?:el|la|the)\s+)?(?P<app>.+?)")]
+_RE_V_MOVER += [re.compile(r"(?:move|mueve|manda|pasa|lleva|pone|pon|mover|pasar|mandar|llevar|poner)(?:me)?(?:la|lo)" + fin + "$", re.I | re.S)
+                  for fin in (_V_WS, _V_AL_N, _V_LADO)]  # "... y mandala al 2"
+# El dictado a veces se come el verbo: "Esta ventana en workspace 3".
+_RE_V_MOVER.append(re.compile(_V_ESTA_MOVER + _V_WS + "$", re.I | re.S))
+_V_ACA = (r"(?:(?:para\s+)?(?:aca|aqui|here)(?:\s+(?:(?:en|a|al)\s+)?(?:(?:el|este|mi|this)\s+)?(?:workspace|escritorio|desktop))?|"
+          r"(?:(?:a|en|al|to)\s+)?(?:este|this)\s+(?:workspace|escritorio|desktop)|conmigo)")
+_V_WS_0 = _V_WS[len(r"\s+"):]      # el workspace adelante de todo
+# Con descripción: verbo + cuál + workspace, el workspace adelante, o sin verbo.
+_RE_V_DESC = [re.compile(x + "$", re.I | re.S) for x in (
+    _V_MOVER + _V_DESC + _V_WS, _V_MOVER + _V_DESC + _V_AL_N, _V_DESC + _V_WS,
+    _V_MOVER + _V_WS_0 + r"\s*,?\s+(?:a\s+)?" + _V_DESC, _V_WS_0 + r"\s*,?\s+" + _V_MOVER + _V_DESC)]
+_RE_V_DESC_ACA = [re.compile(x + "$", re.I | re.S) for x in (
+    _V_MOVER + _V_ACA + r"\s*,?\s+(?:a\s+)?" + _V_DESC, _V_MOVER + _V_DESC + r"\s+" + _V_ACA,
+    r"(?:trae|traeme|traer|traigas|traiga|bring(?:\s+me)?)\s+(?:" + _V_ACA + r"\s+)?(?:a\s+)?" + _V_DESC + r"(?:\s+" + _V_ACA + ")?",
+    r"(?:(?:pero|y)\s+)?(?:me\s+)?(?:falta|falto|faltaba|olvidaste)\s+(?:(?:traer|mover|pasar|mandar)(?:me)?\s+)?" + _V_DESC)]
+_RE_V_DESC_IR = re.compile(_V_IR + _V_DESC + "$", re.I | re.S)
+# "me mandaste al workspace 2, pero me falta la terminal": la ventana va a ese workspace.
+_RE_V_FALTA = re.compile(r"(?:ya\s+)?(?:me\s+)?(?:mandaste|llevaste|pasaste|moviste)" + _V_WS + r"\s*[,.;]?\s+(?:pero\s+)?(?:(?:no\s+(?:me\s+)?"
+                         r"(?:mandaste|llevaste|pasaste|moviste|trajiste)|(?:me\s+)?(?:falta|falto|faltaba))\s+)(?:lo\s+de\s+)?(?P<t>.+?)$", re.I | re.S)
+# La terminal en la que se trabaja: la persona va con ella.
+_RE_V_SIGO = re.compile(r"\b(?:claude|codex|trabajando|usando|escribiendo|working|using)\b", re.I)
+_RE_V_IR = [re.compile(_V_IR + q + "$", re.I | re.S) for q in (_V_DE, r"(?:(?:el|la|the)\s+)?(?P<app>.+?)")]
+_V_YO = r"(?:\s+(?:a\s+mi|tambien|yo))*"      # "mandame a mí también al workspace 3": va la persona, no una ventana
+_RE_V_IR_WS = re.compile(r"(?:mandame|mandarme|llevarme|entr(?:a|ame|ar|emos)|meteme|movete|muevete|mandes|lleves|mueveme|moveme|movame|poneme|ponme|send\s+me|anda|andate|ve|vete|vayas?|vamos|pas(?:a|ar|ame|ate|es)|cambi(?:a|ar|ame|ate|es)|llev(?:a|ar|ame|es)|ir|volv(?:e|er)|"
+                         r"mostrame|go|go\s+back|switch|take\s+me)(?:\s+de\s+(?:workspace|escritorio))?" + _V_YO + _V_WS + "$", re.I | re.S)
+# "mandá Chrome al 2 pero dejame acá": la ventana se va y la persona se queda (por defecto, voz-ventana mover la lleva).
+_RE_V_QUIETO = re.compile(r"[\s,]+(?:(?:pero|y|e|and|but)\s+)?(?:(?:a\s+mi|yo)\s+)?(?:dejame(?:\s+(?:aca|aqui|aca\s+donde\s+estoy|donde\s+estoy))?|"
+                          r"sin\s+(?:moverme|llevarme|que\s+me\s+(?:muevas|lleves))|(?:yo\s+)?me\s+quedo(?:\s+(?:aca|aqui|donde\s+estoy))?|"
+                          r"no\s+me\s+(?:lleves|muevas|mandes)(?:\s+(?:a\s+mi|con\s+ella))?|quedate\s+aca|"
+                          r"(?:but\s+)?(?:keep|leave)\s+me\s+here|don'?t\s+(?:take|move)\s+me)$", re.I)
+# "mové Chrome y Discord al 2": dos apps nombradas, al mismo lugar.
+_RE_V_MOVER_DOS = [re.compile(_V_MOVER + r"(?:(?:el|la|the)\s+)?(?P<a>[^,]+?)\s*(?:,|\by\b|\be\b|\band\b)\s*(?:(?:el|la|the)\s+)?(?P<b>[^,]+?)"
+                              + fin + "$", re.I | re.S) for fin in (_V_WS, _V_AL_N)]
+# "llevame al 2" sin decir workspace: solo con verbos que llevan a la persona ("pasá al 2" puede ser una canción).
+_RE_V_IR_AL_N = re.compile(r"(?:llevame|mandame|llevarme|mandarme|movete|muevete|metete|meteme|entrame|anda|andate|volve|vamos|take\s+me|go)" + _V_YO + _V_AL_N + "$", re.I | re.S)
+# "mové esta terminal al 3 y llevame a mí también": la ventana y la persona.
+_RE_V_CONMIGO = re.compile(r"[\s,]+(?:(?:(?:y|e|and)\s+)?(?:tambien\s+)?(?:que\s+)?(?:(?:me\s+)?(?:mandame|mandarme|llevarme|llevame|pasame|moveme|mueveme|lleves|mandes|anda|andate|vamos|take\s+me)|a\s+mi)"
+                           r"(?:\s+(?:a\s+mi|tambien|ahi|alla|con\s+(?:ella|eso)|there|too))*(?:\s+(?:al|a|en|to)\s+(?:(?:el|ese|mismo|la|the)\s+)*(?:workspace|escritorio|desktop)(?:\s+(?:numero\s+)?(?P<n2>\w+))?)?|conmigo)$", re.I)
+_RE_V_TRAER = re.compile(r"(?:trae|traeme|traer|traigas|traiga|mandame|pasame|bring(?:\s+me)?)\s+(?:a\s+)?(?:" + _V_DE + r"|(?:(?:el|la|the)\s+)?(?P<app>.+?))"
+                         r"(?:\s+(?:para\s+)?(?:aca|aqui|here|(?:a|to)\s+(?:este|this)\s+(?:workspace|escritorio|desktop)))?$", re.I | re.S)
+_V_CUAL = r"(?:" + _V_DE + "|" + _V_ESTA + ")"
+_V_APP = r"(?:(?:el|la|the)\s+)?(?P<app>.+?)"
+_RE_V_TAMANO = [(accion, re.compile(x + "$", re.I | re.S)) for accion, x in (
+    ("normal", r"(?:saca|sacar|sali|salir|quita|exit|leave)\s+(?:(?:de|la|el|the)\s+)*(?:pantalla\s+completa|full\s*screen)"),
+    ("normal", r"(?:restaura|restaurar|restore|unmaximize)\s+" + _V_CUAL),
+    ("normal", r"(?:desmaximiza|desmaximizar)(?:\s+" + _V_CUAL + ")?"),
+    ("completa", r"(?:(?:pone|poner|deja|put|make)\s+)?(?:" + _V_CUAL + r"\s+)?(?:(?:en|a|in|to)\s+)?(?:pantalla\s+completa|full\s*screen)"),
+    ("maximizar", r"(?:maximiza|maximizar|maximices|maximice|maximizame|maximize|agranda|agrandar|agrandes|agrandame)\s+" + _V_CUAL),
+    ("flotar", r"(?:hace|hacer|pone|poner|deja|make)\s+(?:que\s+flote\s+)?" + _V_CUAL + r"(?:\s+(?:flotante|flotando|float|floating))"),
+    ("fijar", r"(?:saca|sacar)\s+(?:lo\s+)?flotante(?:\s+a?\s*" + _V_CUAL + ")?"),
+    ("completa", r"(?:pone|poner|deja|put|make)\s+" + _V_APP + r"\s+(?:en|a|in|to)\s+(?:pantalla\s+completa|full\s*screen)"),
+    ("maximizar", r"(?:maximiza|maximizar|maximices|maximize)\s+" + _V_APP),
+    ("cerrar", r"(?:cerra|cierra|cerrar|cerrame|cierres|cierre|cierrame|close)\s+" + _V_CUAL),
+    ("cerrar", r"(?:cerra|cierra|cerrar|cerrame|cierres|cierre|cierrame|close)\s+" + _V_APP))]
+_RE_V_ESCRIBIR = re.compile(r"(?:escribi|escribe|escribir|tipea|type|write)\W+(?P<t>.+)$", re.I | re.S)
+_RE_V_ESCRIBIR_EN = re.compile(r"(?:escribi|escribe|escribir|tipea|type|write)\W+(?P<t>.+)\s+(?:en|in|on)\s+(?:" + _V_DE + r"|(?:(?:el|la|the)\s+)?(?P<app>.+?))$", re.I | re.S)
+_RE_V_ENTER = re.compile(r"\W+(?:y|and)\s+(?:apreta|apretar|toca|dale|press|hit)\s+(?:(?:a|el|the)\s+)*enter$", re.I)
+_RE_V_ESCRIBIR_EN2 = re.compile(r"(?:escribi|escribe|escribir|tipea|type|write)\s+(?:en|in|on)\s+(?:(?:el|la|the)\s+)?(?P<app>\w+)\W+(?P<t>.+)$", re.I | re.S)
+# "escribí un poema sobre..." pide redactar, no copiar: eso sigue yendo a la IA.
+_RE_V_REDACTAR = re.compile(r"(?:un|una|a|an)\s+(?:\w+\s+)?(?:poema|resumen|carta|texto|parrafo|ensayo|cuento|mail|correo|email|mensaje|respuesta|"
+                            r"documento|nota|lista|poem|summary|letter|paragraph|essay|story|message|reply|document|note|list)\b", re.I)
+_RE_V_CORTE = re.compile(r"\s*(?:[,;]|\.(?=\s))\s*(?:(?:y|and)\s+)?(?:(?:despues|luego|then)\s+)?|\s+(?:y|e|and|then|despues|luego)\s+(?:(?:despues|luego|then)\s+)?", re.I)
+
+
+# Lo que la gente dice antes de pedir algo: "¿puedes…?", "quiero que…", "ehm…", "no, te dije que…".
+# "no" va solo con coma: "no muevas la ventana" es lo contrario de una orden.
+_RE_V_ANTES = re.compile(
+    r"(?:(?:(?:no|si)\s*[,.]\s*)+|(?:pero\s+)?(?:(?:eso|esto)\s+)?no\s+(?:es|era|hablo\s+de)\s+(?:un|el|ningun)\s+(?:evento|calendario)"
+    r"(?:\s*,?\s*(?:es|era)\s+una\s+(?:orden|ventana|terminal))?(?:\W+|$)|(?:por\s+favor|please|dale|che|ahora|hola|ok|okay|bueno|listo|este|a\s+ver|e+h*m*|m+h*m*|h+m+|lexa|alexa|vos|"
+    r"podes|podrias|puedes|podras|puede|podria|me|nos|quiero|queria|quisiera|necesito|te\s+(?:dije|pedi|digo|pido)|tenes|tienes|que|"
+    r"can\s+you|could\s+you|would\s+you|i\s+want\s+(?:you\s+)?to|i\s+need\s+(?:you\s+)?to)(?:\W+|$))", re.I)
+_RE_V_DESPUES = re.compile(r"(?:\W+(?:por\s+favor|please|gracias|thanks|lexa|alexa|ok|okay|dale|ahora|now|si|no|che))+\W*$", re.I)
+
+# "mandame al workspace 3, ahí está la terminal": la explicación no es otra orden.
+_RE_V_MOTIVO = re.compile(r"\s*[,.;]\s*(?:que\s+|porque\s+)?(?:ahi|alla)\s+(?:esta|estan|tengo|deje|quedo|hay)\b[^,.;]*(?:[,.;]\W*(?:no|si)\W*)?$", re.I)
+
+
+_PALABRAS_DE_APP = set("app gtk desktop web the de la el org com client cliente google".split())    # solas no nombran ninguna
+_RE_V_WS_REL = re.compile(r"(?:(?:anda|andate|ve|vete|vamos|pasa|pasame|cambia|llevame|ir|volve|vuelve|mandame|go|switch|take\s+me)\s+(?:(?:a|al|to)\s+)?)?(?:(?:el|the)\s+)?"
+                          r"(?:(?:workspace|escritorio|desktop)\s+(?P<a>siguiente|proximo|que\s+sigue|next|anterior|previo|de\s+antes|previous)|"
+                          r"(?P<b>siguiente|proximo|next|anterior|previous)\s+(?:workspace|escritorio|desktop))$")
+
+
+class _Ventanas:
+    """Las ventanas abiertas, leídas una sola vez y solo si la frase parece de ventanas."""
+    def __init__(self):
+        self.v = self.apps = None
+
+    def abierta(self, q):
+        """True si hay una ventana de la app que se llama exactamente así."""
+        import voz_apps
+        import voz_ventanas
+        if self.v is None:
+            self.v, self.apps = voz_ventanas.clientes(), voz_apps.indice()
+        try:
+            if voz_ventanas.elegir(q, self.v, self.apps, por_titulo=False):
+                return True
+        except voz_ventanas.Dudoso:
+            return True
+        # "Chrome" por "Google Chrome", "Proton" por "Proton VPN": parte del nombre de una app abierta (no del título).
+        pide = set(voz_apps.norm(q).split())
+        for c in self.v:
+            a = voz_ventanas._app(c, self.apps)
+            propias = set(voz_apps.norm(" ".join(a["nombres"]) + " " + re.sub(r"[-_.]", " ", str(c.get("class") or ""))).split())
+            if pide and pide <= propias and not pide <= _PALABRAS_DE_APP:
+                return True
+        return False
+
+
+def _cual(m, crudo, vs):
+    """Argumento Q de voz-ventana: la ventana nombrada, "-" para la actual, None si nombra algo que no está abierto."""
+    g = m.groupdict()
+    for k in ("q", "app"):
+        if g.get(k):
+            q = crudo[m.start(k):m.end(k)].strip(" .,")
+            return "b64:" + codificar(q) if k == "q" or vs.abierta(q) else None
+    return "-"
+
+
+def _app_instalada(q):
+    try:
+        import voz_apps
+        return voz_apps.buscar(q) is not None
+    except Exception:
+        return False
+
+
+def _ws_dicho(n):
+    n = int(n) if n and n.isdigit() else NUMEROS.get(n or "")
+    return n if n and 1 <= n <= 10 else None
+
+
+def _orden_descrita(crudo, plano):
+    """"la terminal de Claude al 2", "poneme acá la terminal donde estaba trabajando": voz-ventana elige cuál es. None si la
+    frase no describe una ventana ("mové esta terminal" es la actual y sigue por el camino de siempre)."""
+    import voz_ventanas
+
+    def cual(m):
+        q, p = (x[m.start("t"):m.end("t")].strip(" .,;") for x in (crudo, plano))
+        if _RE_V_CORTE.search(p) or re.fullmatch(_V_ESTA_MOVER, p) or re.search(r"\b(?:workspace|escritorio)\b", p) \
+                or not (voz_ventanas.nombra_terminal(p) or voz_ventanas._TRABAJANDO.search(p)):
+            return None
+        return "b64:" + codificar(re.sub(r"^(?:la|el|the)\s+", "", q, flags=re.I)), bool(_RE_V_SIGO.search(p))
+    for rx in [_RE_V_FALTA] + _RE_V_DESC:
+        m = rx.match(plano)
+        n = m and _ws_dicho(m.group("n"))
+        q = n and cual(m)
+        if q:
+            ir = f" && hyprctl dispatch 'hl.dsp.focus({{ workspace = {n} }})'" if q[1] or rx is _RE_V_FALTA else ""
+            return f"voz-ventana mover {q[0]} {n}{ir}"
+    for rx in _RE_V_DESC_ACA:
+        m = rx.match(plano)
+        q = m and cual(m)
+        if q:
+            return f"voz-ventana traer {q[0]}"
+    m = _RE_V_DESC_IR.match(plano)
+    q = m and cual(m)
+    return f"voz-ventana enfocar {q[0]}" if q else None
+
+
+# Como los atajos de Hyprland: Super+flechas, Alt+Tab, Super+Ctrl+abajo (workspace vacío), Super+J (togglesplit).
+# El verbo va con "a": "pasá a la ventana de la derecha" es ir; "pasá la ventana a la derecha" es moverla (_RE_V_MOVER).
+_V_VERBO_IR = r"(?:(?:anda|andate|ve|vete|vamos|pasa|pasate|pasame|cambia|cambiate|llevame|ir|volve|vuelve|go|switch)\s+(?:a|al|to)\s+)?"
+_RE_V_FOCO_LADO = re.compile(_V_VERBO_IR + r"(?:(?:la|the)\s+)?(?:(?:ventana|window)\s+(?:de|on)\s+(?:(?:la|the)\s+)?|de\s+(?:la\s+)?)"
+                             r"(?P<lado>izquierda|derecha|arriba|abajo|left|right)$")
+_RE_V_FOCO_LADO_EN = re.compile(r"(?:focus|go\s+to)\s+(?:the\s+)?(?:(?P<lado>left|right|up|down)\s+window|window\s+(?:on\s+the\s+)?(?P<lado2>left|right))$")
+_FOCO_LADO = {"izquierda": "left", "derecha": "right", "arriba": "up", "abajo": "down"}
+_RE_V_SIGUIENTE = re.compile(_V_VERBO_IR + r"(?:(?:la|the)\s+)?(?:(?:ventana|window)\s+(?:siguiente|que\s+sigue)|(?:siguiente|proxima|next)\s+(?:ventana|window))$"
+                             r"|cambia\s+de\s+ventana|alt\s*tab$")
+_RE_V_ANTERIOR = re.compile(_V_VERBO_IR + r"(?:(?:la|the)\s+)?(?:(?:ventana|window)\s+(?:anterior|de\s+antes|que\s+(?:estaba|tenia|usaba))|"
+                            r"(?:otra|previous|last|other)\s+(?:ventana|window))$")
+_RE_V_WS_VACIO = re.compile(_V_VERBO_IR + r"(?:(?:un|una|el|la|an?|the)\s+)?(?:workspace|escritorio|desktop)\s+(?:vacio|libre|nuevo|empty|free|new)$"
+                            r"|" + _V_VERBO_IR + r"(?:(?:un|el|an?)\s+)?(?:otro\s+(?:workspace|escritorio)|(?:workspace|escritorio)\s+(?:distinto|diferente)|another\s+(?:workspace|desktop))$"
+                            r"|(?:an?\s+)?(?:empty|new)\s+(?:workspace|desktop)$")
+_RE_V_DIVISION = re.compile(r"(?:cambia|cambiar|gira|girar|rota|rotar|invertir|inverti|alterna|alternar|da\s+vuelta|toggle)\s+(?:la\s+|el\s+|the\s+)?"
+                            r"(?:division|split|orientacion|layout)(?:\s+de\s+(?:las\s+)?ventanas)?$"
+                            r"|(?:pone|poner|acomoda|acomodar)\s+las\s+ventanas\s+(?:una\s+)?(?:arriba\s+de\s+la\s+otra|al\s+lado\s+de\s+la\s+otra|en\s+vertical|en\s+horizontal)$")
+# "cerrá la pestaña del LibreWolf", "recargá la página de YouTube": primero esa ventana, después la tecla.
+_RE_V_EN_APP = re.compile(r"\s+(?:de|del|en|in|on|of)\s+(?:(?:la|el|the)\s+)?(?:(?:ventana|window)\s+(?:de\s+(?:la\s+|el\s+)?)?)?")
+_TECLAS_EN_APP = {"cerrar-pestana", "reabrir-pestana", "pestana-siguiente", "pestana-anterior", "nueva-pestana", "recargar",
+                  "atras", "adelante"}
+# "cerrá las dos bibliotecas", "cerrá todas las ventanas de Dolphin", "cerrá los dos LibreWolf" (uso real, 2026-12-18).
+_RE_CERRAR_TODAS = re.compile(r"(?:cerra|cierra|cerrar|cerrame|cierre|cierres|close)\s+(?:todas\s+)?(?:las|los|all(?:\s+the)?)\s+"
+                              r"(?:dos|tres|cuatro|\d+|two|three)?\s*(?:ventanas\s+(?:de\s+|del\s+)?(?:la\s+|el\s+|las\s+|los\s+)?|windows\s+(?:of\s+)?)?"
+                              r"(?P<app>\w+(?:\s+\w+)?)$")
+_RE_CERRAR_APP = re.compile(r"(?:cerra|cierra|cerrar|cerrame|cierres|cierre|cierrame|close)\s+(?:(?:el|la|the)\s+)?"
+                            r"(?!(?:las?|los|el|the)\s|(?:notificacion|panel|lanzador|menu|centro|portapapeles|selector|ajustes|pestan|tab|"
+                            r"todo|todas|eso|esto|esa|esta|sesion|all|everything)\w*(?:\s|$))(?P<app>\w+(?:\s+\w+){0,2})$")
+
+
+def _tecla_en_app(crudo, plano):
+    """"voz-ventana enfocar Q && voz-manos tecla X" para "cerrá la pestaña del LibreWolf"; None si no es eso."""
+    import voz_instantaneas
+    for m in _RE_V_EN_APP.finditer(plano):
+        tecla = voz_instantaneas.tecla(plano[:m.start()])
+        q = crudo[m.end():].strip(" .,")
+        if tecla and tecla.split()[-1] in _TECLAS_EN_APP and q and len(q.split()) <= 4 and not _RE_V_CORTE.search(plano[m.end():]):
+            return f"voz-ventana enfocar b64:{codificar(q)} && {tecla}"
+    return None
+
+
+def _orden_ventana(crudo, plano, vs):
+    """Una orden de ventana (comando) o None."""
+    import voz_instantaneas
+    tecla = voz_instantaneas.tecla(plano)
+    if tecla:
+        return tecla
+    tecla = _tecla_en_app(crudo, plano)
+    if tecla:
+        return tecla
+    m = _RE_V_FOCO_LADO.match(plano) or _RE_V_FOCO_LADO_EN.match(plano)
+    if m:
+        lado = m.group("lado") or m.groupdict().get("lado2")
+        return f"hyprctl dispatch 'hl.dsp.focus({{ direction = \"{_FOCO_LADO.get(lado, lado)}\" }})'"
+    if _RE_V_SIGUIENTE.match(plano):
+        return "hyprctl dispatch 'hl.dsp.window.cycle_next()'"
+    if _RE_V_ANTERIOR.match(plano):
+        return "voz-ventana anterior"
+    if _RE_V_WS_VACIO.match(plano):
+        return "hyprctl dispatch 'hl.dsp.focus({ workspace = \"emptym\" })'"
+    if _RE_V_DIVISION.match(plano):
+        return "hyprctl dispatch 'hl.dsp.layout(\"togglesplit\")'"
+    m = _RE_V_IR_WS.match(plano) or _RE_V_IR_AL_N.match(plano)
+    n = m and (int(m.group("n")) if m.group("n").isdigit() else NUMEROS.get(m.group("n")))
+    if n and 1 <= n <= 10:
+        return f"hyprctl dispatch 'hl.dsp.focus({{ workspace = {n} }})'"
+    m = _RE_V_WS_REL.match(plano)
+    if m:       # "andá al workspace siguiente": el de al lado, contado desde donde estás ahora
+        import voz_ventanas
+        aca = (voz_ventanas.hypr("activeworkspace") or {}).get("id")
+        if isinstance(aca, int):
+            n = aca + (1 if re.match(r"sig|prox|que|next", m.group("a") or m.group("b")) else -1)
+            if 1 <= n <= 10:
+                return f"hyprctl dispatch 'hl.dsp.focus({{ workspace = {n} }})'"
+        return None
+    quieto = _RE_V_QUIETO.search(plano)
+    if quieto:
+        mover = _orden_ventana(crudo[:quieto.start()].rstrip(" .,;"), plano[:quieto.start()].rstrip(" .,;"), vs)
+        return mover + " quieto" if mover and re.fullmatch(r"voz-ventana mover \S+ \d+", mover) else None
+    yo = _RE_V_CONMIGO.search(plano)
+    if yo:
+        mover = _orden_ventana(crudo[:yo.start()].rstrip(" .,;"), plano[:yo.start()].rstrip(" .,;"), vs)
+        destino = mover and re.match(r"voz-ventana mover \S+ (\d+)", mover)
+        otro = yo.group("n2") and _ws_dicho(yo.group("n2"))
+        if destino and otro and otro != int(destino.group(1)):
+            return None         # la ventana a un lado y la persona a otro: son dos órdenes
+        if destino and " && " in mover:
+            return mover        # ya va con ella
+        return f"{mover} && hyprctl dispatch 'hl.dsp.focus({{ workspace = {destino.group(1)} }})'" if destino else None
+    descrita = _orden_descrita(crudo, plano)
+    if descrita:
+        return descrita
+    m = _RE_V_MOVER_DOS[0].match(plano) or _RE_V_MOVER_DOS[1].match(plano)
+    if m:
+        n = _ws_dicho(m.group("n"))
+        qs = [crudo[m.start(k):m.end(k)].strip(" .,") for k in ("a", "b")]
+        if n and all(vs.abierta(q) for q in qs):
+            return f"voz-ventana mover b64:{codificar(qs[0])} {n} quieto && voz-ventana mover b64:{codificar(qs[1])} {n}"
+    for rx in _RE_V_MOVER:
+        m = rx.match(plano)
+        if not m:
+            continue
+        g = m.groupdict()
+        n = g.get("n") and (int(g["n"]) if g["n"].isdigit() else NUMEROS.get(g["n"]))
+        if g.get("n") and not (n and 1 <= n <= 10):
+            return None
+        q = _cual(m, crudo, vs)
+        if q:
+            return f"voz-ventana mover {q} {n}" if n else f"voz-ventana lado {q} {_LADOS.get(g['lado'], g['lado'])}"
+        if (rx is _RE_V_MOVER[2] or rx is _RE_V_MOVER[5] and _app_instalada(g["app"])) and n and re.match(r"(?:mov|muev|pas|mand|llev|arrastr|send|shift)", plano) \
+                and not _RE_V_CORTE.search(g["app"]) and len(g["app"].split()) <= 4:
+            return f"voz-ventana mover b64:{codificar(crudo[m.start('app'):m.end('app')].strip(' .,'))} {n}"   # dirá que no la ve
+    for accion, rx in _RE_V_TAMANO:
+        m = rx.match(plano)
+        q = m and _cual(m, crudo, vs)
+        if q:
+            return f"voz-ventana {accion} {q}"
+    # "cerrá Discord" con Discord cerrado no es "abrí Discord" (antes lo abría el parecido de frases): dice que no la ve.
+    m = _RE_CERRAR_TODAS.match(plano)
+    if m:
+        return f"voz-ventana cerrar-todas b64:{codificar(m.group('app').strip(' .,'))}"
+    m = _RE_CERRAR_APP.match(plano)
+    if m:
+        return f"voz-ventana cerrar b64:{codificar(crudo[m.start('app'):m.end('app')].strip(' .,'))}"
+    for accion, rx in [("traer", _RE_V_TRAER)] + [("enfocar", r) for r in _RE_V_IR]:
+        m = rx.match(plano)
+        q = m and _cual(m, crudo, vs)
+        if q and q != "-":
+            return f"voz-ventana {accion} {q}"
+    return None
+
+
+def _orden_escribir(crudo, plano):
+    """voz-manos para "escribí TEXTO [y apretá enter]", con el texto tal cual; None si pide redactar algo."""
+    m = _RE_V_ESCRIBIR.match(plano)
+    if not m or _RE_V_REDACTAR.match(m.group("t")):
+        return None
+    fin = _RE_V_ENTER.search(plano)
+    texto = crudo[m.start("t"):fin.start() if fin else len(crudo)].strip()
+    return f"voz-manos escribir {codificar(texto)}" + (" && voz-manos tecla enter" if fin else "") if texto else None
+
+
+def pedido_ventana(texto_raw, comandos_path):
+    """[(frase, comando)] si la frase maneja ventanas, sola o seguida de otra orden; si no, None. Lo que sigue va con &&:
+    si la ventana no aparece, no se escribe ni se toca nada en otra."""
+    crudo = unicodedata.normalize("NFC", texto_raw or "").strip(" .!?¡¿\n")
+    quitar = lambda s: "".join(unicodedata.normalize("NFD", c)[0] for c in s).lower()
+    if len(quitar(crudo)) != len(crudo):
+        return None
+    m = re.match(r"(?:(\w+)\W+)?", crudo)
+    if m.group(1) and normalizar(m.group(1)) in LEXA:
+        crudo = crudo[m.end():]
+    while (m := _RE_V_ANTES.match(quitar(crudo))):
+        crudo = crudo[m.end():].lstrip(" ¿¡")
+    fin = _RE_V_DESPUES.search(quitar(crudo))
+    if fin and not _RE_V_ESCRIBIR.search(quitar(crudo)):  # en "escribí dale gracias" eso es el texto
+        crudo = crudo[:fin.start()]
+    motivo = _RE_V_MOTIVO.search(quitar(crudo))
+    if motivo and not _RE_V_ESCRIBIR.search(quitar(crudo)):
+        res = pedido_ventana(crudo[:motivo.start()], comandos_path)
+        if res:     # la frase vuelve entera: así se sabe que se entendió todo
+            return res[:-1] + [(crudo.strip(" .,!?¡¿") if len(res) == 1 else res[-1][0], res[-1][1])]
+    crudo = crudo.strip(" .,!?¡¿")
+    vs = _Ventanas()
+
+    def partir(crudo):
+        plano = quitar(crudo)
+        uno = _orden_ventana(crudo, plano, vs)
+        if uno:
+            # "la ventana de YouTube y mandala al 2" son dos órdenes, aunque entera también se entienda como un nombre largo
+            if _RE_V_CONMIGO.search(plano):      # "... y llevame a mí también" ya está adentro
+                return [(crudo, uno)]
+            return (_RE_V_CORTE.search(plano) and cortar(crudo, plano)) or [(crudo, uno)]
+        for rx in (_RE_V_ESCRIBIR_EN, _RE_V_ESCRIBIR_EN2):
+            m = rx.match(plano)
+            if not m or _RE_V_REDACTAR.match(m.group("t")):
+                continue
+            q = _cual(m, crudo, vs)
+            if q:
+                texto = crudo[m.start("t"):m.end("t")].strip()
+                return [(crudo, f"voz-ventana enfocar {q} && voz-manos escribir {codificar(texto)}")]
+        return cortar(crudo, plano)
+
+    def cortar(crudo, plano):
+        for corte in _RE_V_CORTE.finditer(plano):
+            izq, der = crudo[:corte.start()], crudo[corte.end():]
+            escribir = _orden_escribir(der, quitar(der))
+            cmd = _orden_ventana(izq, quitar(izq), vs)
+            if not cmd:
+                abrir = _abrir_una(quitar(izq)) if escribir else None
+                if abrir:  # planificar hace que voz-manos espere la ventana nueva
+                    return [abrir, (der, escribir)]
+                segunda = _orden_ventana(der, quitar(der), vs)  # "poné pausa y andá a Discord"
+                if segunda:
+                    st, res, tx = interpretar(izq, comandos_path)
+                    if st == "MATCH" and cobertura(tx, res) > 0.5:
+                        return res + [(der, segunda)]
+                continue
+            if escribir:
+                return [(crudo, f"{cmd} && {escribir}")]
+            resto = partir(der)
+            if resto:
+                return [(izq, cmd)] + resto
+            st, res, tx = interpretar(der, comandos_path)
+            if st == "MATCH" and cobertura(tx, res) > 0.5:
+                if res[0][1].startswith(("voz-manos ", "setsid -f voz-ojos ")):
+                    return [(crudo, f"{cmd} && {res[0][1]}")] + res[1:]
+                return [(izq, cmd)] + res
+            return None
+        return None
+    return partir(crudo)
+
+
 def _procesar(texto_raw, comandos_path, correcciones_path, usar_ia=None):
     """Devuelve (antes, despues, status, [(frase, comando), ...], texto_limpio).
     status: MATCH o NOMATCH; ultima_fuente dice si eligió el match local, una frase aprendida o la IA.
@@ -1572,6 +2481,7 @@ def _procesar(texto_raw, comandos_path, correcciones_path, usar_ia=None):
     ultima_fuente, ultimo_ia = "local", "-"
     if usar_ia is None:
         usar_ia = os.environ.get("VOZ_IA") == "1"
+    texto_raw = imperativo(texto_raw)
     antes = normalizar(puntuacion_a_conector(texto_raw))
     despues = corregir(antes, correcciones_path)
     if es_error_dictado(texto_raw):
@@ -1589,6 +2499,12 @@ def _procesar(texto_raw, comandos_path, correcciones_path, usar_ia=None):
             return antes, despues, "MATCH", [(MODO_CHARLA, comando)], MODO_CHARLA
     if sin_clave in SOLO_CON_LEXA and not clave:
         return antes, despues, "NOMATCH", [], sin_clave
+    piloto = pedido_aprender(sin_clave, clave) or pedido_receta(texto_raw, sin_clave, clave) or pedido_piloto(sin_clave) or pedido_web(texto_raw, explicito=True) or pedido_escritorio(texto_raw) or pedido_claude(texto_raw) or pedido_borrar_mover(re.sub(r'^\W*(?:(?:lexa|alexa)\W+)?', '', normalizar(texto_raw)), texto_raw) or pedido_carpeta(re.sub(r'^\W*(?:(?:lexa|alexa)\W+)?', '', normalizar(texto_raw))) or pedido_archivo(re.sub(r'^\W*(?:(?:lexa|alexa)\W+)?', '', normalizar(texto_raw)))
+    if piloto:
+        return antes, despues, "MATCH", [piloto], sin_clave
+    ventana = pedido_ventana(texto_raw, comandos_path)
+    if ventana:
+        return antes, despues, "MATCH", ventana[:MAX_COMANDOS], sin_clave
     # App / grabación / tareas / listas / calendario: local, antes de interpretar/IA.
     # texto_norm conserva "abri lexa" (la palabra clave, acá es el nombre de la app).
     # texto_flow conserva comas y dos puntos para el parser de flow-lexa (varias tareas, listas).
@@ -1636,6 +2552,9 @@ def _procesar(texto_raw, comandos_path, correcciones_path, usar_ia=None):
             return antes, despues, "MATCH", [pedido], candidato
     status, resueltos, texto = interpretar(despues, comandos_path)
     if not (status == "MATCH" and cobertura(texto, resueltos) > 0.5):  # las reglas del usuario ganan siempre
+        web = pedido_web(texto_raw)
+        if web:
+            return antes, despues, "MATCH", [web], web[0]
         for candidato in (texto_cal, sin_clave, texto_norm):
             pedido = pedido_abrir_app(candidato, comandos_path)
             if pedido:
@@ -1736,6 +2655,46 @@ def _abrir_una(parte):
     return parte.strip(), f"setsid -f voz-app abrir{en} {shlex.quote(x)}"
 
 
+# Páginas conocidas que no hace falta enseñarle. Una regla de comandos.txt o una app instalada con ese nombre ganan.
+_SITIOS = {
+    "audible": "www.audible.com", "biblioteca de audible": "www.audible.com/library/titles", "libreria de audible": "www.audible.com/library/titles",
+    "mi biblioteca de audible": "www.audible.com/library/titles", "audible library": "www.audible.com/library/titles",
+    "amazon": "www.amazon.com", "kindle": "read.amazon.com", "prime video": "www.primevideo.com", "disney plus": "www.disneyplus.com", "disney": "www.disneyplus.com",
+    "max": "www.max.com", "hbo": "www.max.com", "twitch": "www.twitch.tv", "reddit": "www.reddit.com", "linkedin": "www.linkedin.com", "facebook": "www.facebook.com",
+    "tiktok": "www.tiktok.com", "tik tok": "www.tiktok.com", "pinterest": "www.pinterest.com", "telegram": "web.telegram.org", "wordpress": "wordpress.com",
+    "chatgpt": "chatgpt.com", "chat gpt": "chatgpt.com", "gemini": "gemini.google.com", "perplexity": "www.perplexity.ai", "google": "www.google.com",
+    "google fotos": "photos.google.com", "google photos": "photos.google.com", "traductor": "translate.google.com", "google translate": "translate.google.com",
+    "ebay": "www.ebay.com", "mercado libre": "www.mercadolibre.com.ar", "canva": "www.canva.com", "figma": "www.figma.com", "notion": "www.notion.so",
+    "canvas": "www.instructure.com/canvas/login", "stack overflow": "stackoverflow.com", "tradingview": "www.tradingview.com", "hugging face": "huggingface.co"}
+_RE_ENTRAR = re.compile(r"^(?:abri|abre|abrime|abrir|open|entra|entrar|entrame|anda|ir|go|llevame|quiero\s+(?:ir|entrar))\s+(?:(?:a|al|en|to)\s+)?"
+                        r"(?:(?:el|la|los|las|mi|the|my|pagina\s+de|web\s+de|sitio\s+de)\s+)*(?P<x>.+)$")
+
+
+_RE_DOMINIO = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?P<tld>[a-z]{2,24})(?P<resto>/\S*)?")
+_LOCALES = (".app", ".exe", ".txt", ".md", ".pdf", ".docx", ".xlsx", ".csv", ".py", ".sh", ".json", ".zip")
+
+
+def dominio_dicho(x):
+    """"github punto com" o "github.com" -> "github.com" si el final es un dominio real (IANA); "budget.csv", no.
+    Adaptado de Freefall src/freefall/open_links.py instant_link (MIT, commit 67d375713405)."""
+    t = re.sub(r"\s+(?:punto|dot)\s+", ".", (x or "").strip().lower()).replace(" ", "")
+    m = _RE_DOMINIO.fullmatch(t)
+    if not m or t.endswith(_LOCALES):
+        return None
+    import voz_tlds
+    return t if m.group("tld") in voz_tlds.TLDS else None
+
+
+def _abrir_sitio(parte):
+    """(frase, comando) si la parte es "abrí X" o "entrá a X" con X una página conocida, o None."""
+    m = _RE_ENTRAR.match(_RE_ABRIR_REMATE.sub("", parte.strip()))
+    url = m and (_SITIOS.get(m.group("x").strip()) or dominio_dicho(m.group("x")))
+    if not url:
+        return None
+    import voz_apps
+    return parte.strip(), f"setsid -f {shlex.quote(voz_apps.navegador_exe() or 'xdg-open')} https://{url}"
+
+
 _TERMINAL = {"terminal", "una terminal", "la terminal", "consola", "una consola"}
 _indice_apps = None
 
@@ -1757,15 +2716,21 @@ def _app_instalada(x):
 def pedido_abrir_app(texto, comandos_path):
     """[(frase, comando)] si TODA la frase son pedidos de abrir apps (o reglas de comandos.txt); si no, None."""
     t = (texto or "").strip()
-    if not t or not _RE_ABRIR_PROG.match(_RE_PARTIR_PEDIDOS.split(t)[0]):
+    if not t:
+        return None
+    primera = _RE_PARTIR_PEDIDOS.split(t)[0]
+    if not _RE_ABRIR_PROG.match(primera) and not _abrir_sitio(primera):
         return None
     out = []
-    for parte in (p for p in _RE_PARTIR_PEDIDOS.split(t) if p.strip()):
-        u = _abrir_una(parte)
+    partes = [p for p in _RE_PARTIR_PEDIDOS.split(t) if p.strip()]
+    for k, parte in enumerate(partes):
+        u = _abrir_una(parte) or _abrir_sitio(parte) or k and _abrir_sitio("abri " + parte)   # "abrí Audible y Twitch"
         if u:
             out.append(u)
             continue
         st, res, tx = interpretar(parte, comandos_path)
+        if k and (st != "MATCH" or cobertura(tx, res) <= 0.5):     # "abrí Audible y la biblioteca"
+            st, res, tx = interpretar("abri " + re.sub(r"^(?:el|la|los|las|mi)\s+", "", parte), comandos_path)
         if st != "MATCH" or cobertura(tx, res) <= 0.5:
             return None
         out += res
@@ -1774,7 +2739,8 @@ def pedido_abrir_app(texto, comandos_path):
 
 # --- Autorización: el nivel "confirmar" (ver ACCIONES_SENSIBLES) ---
 _SI_CONFIRMAR = {"si", "yes", "yep", "yeah", "ok", "okay", "dale", "confirmo", "confirmado", "hacelo", "do it",
-                 "go ahead", "claro", "obvio", "si dale", "si hacelo", "yes do it", "yes please", "si por favor"}
+                 "go ahead", "claro", "obvio", "si dale", "si hacelo", "yes do it", "yes please", "si por favor",
+                 "cerrala", "cerralo", "si cerrala", "si cerralo", "dale cerrala", "dale cerralo", "si close it", "close it"}
 _NO_CONFIRMAR = {"no", "nop", "nope", "cancela", "cancelalo", "cancelar", "deja", "dejalo", "no gracias",
                  "mejor no", "cancel", "never mind", "no thanks", "dont", "stop", "olvidalo"}
 _RE_FRASE_EN = re.compile(r"^(?:close|shut|power|turn|restart|reboot|suspend|sleep|delete|remove|send|trash|kill)\b")
@@ -1835,32 +2801,93 @@ def pedir_autorizacion(resueltos):
     sens, en = [], False
     for frase, comando in resueltos:
         for es_, en_ in _sensibles(comando):
+            if es_ == "cierro la ventana" and _cerrar_sin_preguntar(comando):
+                continue
+            es_, en_ = _cierro_cual(comando, es_, en_)
             sens.append((es_, en_))
             en = en or bool(_RE_FRASE_EN.match(normalizar(frase)))
     if not sens:
         return None
     if not _guardar_autorizacion(resueltos):
         return [("no se pudo pedir confirmación", "voz-hablar " + shlex.quote("No pude pedir confirmación, no lo hago."))]
+    notas = [x.split("\x00")[1] for x in (y[1 if en else 0] for y in sens) if "\x00" in x]
+    sens = [(a.split("\x00")[0], b.split("\x00")[0]) for a, b in sens]
+    nota = (" " + " ".join(dict.fromkeys(notas))) if notas else ""
     if en:
-        q = "Should I " + _unir_en([x[1] for x in sens]) + "? Say «yes»"
+        q = "Should I " + _unir_en([x[1] for x in sens]) + "?" + nota + " Say «yes»"
     else:
-        q = "¿" + _unir([x[0] for x in sens]).capitalize() + "? Decí «sí»"
+        j = _unir([x[0] for x in sens])
+        q = "¿" + j[:1].upper() + j[1:] + "?" + nota + " Decí «sí»"
     return [(resueltos[0][0], "voz-hablar " + shlex.quote(q))]
+
+
+def _cerrar_sin_preguntar(comando):
+    """Cerrar una ventana clara, sin nada sin guardar y que no sea una terminal: directo, sin "¿Cierro X?" (el usuario
+    2026-12-18: preguntar todo le da más trabajo que hacerlo él). cerrar-todas ya saltea solo lo que no conviene cerrar."""
+    m = re.search(r"(?:^|&&\s*)voz-ventana\s+(cerrar|cerrar-todas)\s+(\S+)", comando)
+    if not m:
+        return False
+    if m.group(1) == "cerrar-todas":
+        return True
+    try:
+        import voz_ventanas
+        q = m.group(2)
+        q = base64.urlsafe_b64decode(q[4:].encode("ascii")).decode("utf-8") if q.startswith("b64:") else q
+        activa = (voz_ventanas.hypr("activewindow") or {}).get("address") if q == "-" else None
+        c = voz_ventanas.a_cerrar(voz_ventanas.alias_cerrar(q), activa=activa)
+        return bool(c) and not voz_ventanas.sin_guardar(c) and not voz_ventanas.es_terminal(c)
+    except Exception:
+        return False
+
+
+def _cierro_cual(comando, es_, en_):
+    """"cierro Discord" en vez de "cierro la ventana" cuando se sabe cuál, y si tiene algo sin guardar lo dice."""
+    m = re.search(r"(?:^|&&\s*)voz-ventana\s+cerrar\s+(\S+)", comando)
+    if not m or es_ != "cierro la ventana":
+        return es_, en_
+    try:
+        import voz_apps
+        import voz_ventanas
+        q = m.group(1)
+        q = base64.urlsafe_b64decode(q[4:].encode("ascii")).decode("utf-8") if q.startswith("b64:") else q
+        activa = (voz_ventanas.hypr("activewindow") or {}).get("address") if q == "-" else None
+        c = voz_ventanas.a_cerrar(q, activa=activa)
+        if not c:       # no la ve (o hay dos): pregunta con el nombre dicho y, con el sí, voz-ventana dice qué pasó
+            q = q[:1].upper() + q[1:]
+            return (f"cierro {q}", f"close {q}") if q != "-" and len(q) <= 40 else (es_, en_)
+        nombre = voz_ventanas.nombre(c, voz_apps.indice())
+        if voz_ventanas.sin_guardar(c):
+            return f"cierro {nombre}\x00Tiene algo sin guardar.", f"close {nombre}\x00It has unsaved changes."
+        return f"cierro {nombre}", f"close {nombre}"
+    except Exception:
+        return es_, en_
 
 
 def _unir_en(items):
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
 
 
-def resolver_autorizacion(texto_raw, comandos_path, correcciones_path):
+def _si_no(t):
+    """"si y cerrala" (de "Sí, cerrala.") -> "si cerrala": la coma se vuelve "y" al normalizar."""
+    return " ".join(w for w in _RE_Y_BORDE.sub("", t).split() if w not in ("y", "and"))
+
+
+def respuesta_si_no(texto_raw, correcciones_path):
+    """"si" o "no" si la frase entera contesta una pregunta de confirmación ("Lexa, sí, cerrala"); si no, None."""
+    t = _si_no(quitar_palabra_clave_todas(corregir(normalizar(puntuacion_a_conector(texto_raw or "")), correcciones_path))[0])
+    return "si" if t in _SI_CONFIRMAR else "no" if t in _NO_CONFIRMAR else None
+
+
+def resolver_autorizacion(texto_raw, comandos_path, correcciones_path, consumir=True):
     """(antes, despues, status, resueltos, texto) si hay una confirmación esperando y la frase la contesta; si no, None.
-    "sí" ejecuta lo pendiente; "no" lo descarta; cualquier otra orden lo descarta y sigue normal."""
+    "sí" ejecuta lo pendiente; "no" lo descarta; cualquier otra orden lo descarta y sigue normal.
+    consumir=False: solo mira (la burbuja prueba frases antes de hacerlas y eso no puede gastar la pregunta)."""
     if not hay_autorizacion_pendiente():
         return None
-    pend = _leer_autorizacion()  # se consume: una sola oportunidad
+    pend = _leer_autorizacion(borrar=consumir)  # se consume: una sola oportunidad
     antes = normalizar(puntuacion_a_conector(texto_raw))
     despues = corregir(antes, correcciones_path)
-    t = _RE_Y_BORDE.sub("", quitar_palabra_clave_todas(despues)[0]).strip()
+    t = _si_no(quitar_palabra_clave_todas(despues)[0])
     if pend and t in _SI_CONFIRMAR:
         return antes, despues, "MATCH", [tuple(r) for r in pend["resueltos"]], t
     if pend and t in _NO_CONFIRMAR:
@@ -1870,15 +2897,210 @@ def resolver_autorizacion(texto_raw, comandos_path, correcciones_path):
     return None
 
 
-def procesar(texto_raw, comandos_path, correcciones_path, usar_ia=None, sin_peligro=False):
+_NUM_WS = {"uno": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5, "seis": 6, "siete": 7, "ocho": 8, "nueve": 9, "diez": 10}
+_RE_ABRIR_EN_WS = re.compile(
+    r"^(?P<orden>.*\b(?:abr[ií]\w*|pon[eé]\w*|entr[aá]\w*|busc[aá]\w*)\b.*?)\s+en\s+(?:el\s+)?"
+    r"(?:workspace|escritorio|espacio)\s+(?:n[uú]mero\s+)?(?P<n>\d{1,2}|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)"
+    r"[\s.!?¡¿]*$", re.I)
+
+
+def _poner_abierta(orden):
+    """"poné Chrome" con Chrome ya abierto: "poné Chrome en el workspace 2" es moverlo, no abrir otro (caso real 2026-12-20)."""
+    m = re.fullmatch(r"(?:.*\s)?pon[eé](?:me)?\s+(?:(?:el|la|los|las)\s+)?(?P<app>[^,]+?)", orden.strip(" ,.¡¿"), re.I)
+    if not m or len(m.group("app").split()) > 3:
+        return False
+    try:
+        return _Ventanas().abierta(m.group("app"))
+    except Exception:
+        return False
+
+
+# "abrí Netflix en el 2" sin decir workspace: solo abrir o entrar ("buscá vuelos en el 2" o "poné el capítulo en el 2" son otra cosa).
+_RE_ABRIR_EN_N = re.compile(
+    r"^(?P<orden>.*\b(?:abr[ií]\w*|entr[aá]\w*)\b.*?)\s+en\s+el\s+(?:n[uú]mero\s+)?(?P<n>\d{1,2}|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)"
+    r"[\s.!?¡¿]*$", re.I)
+
+
+def abrir_en_workspace(texto_raw):
+    """"abrí YouTube en el workspace 2" -> "andá al workspace 2 y abrí YouTube": así se abre ahí (voz-abrir --ws 2)."""
+    m = _RE_ABRIR_EN_WS.match((texto_raw or "").strip()) or _RE_ABRIR_EN_N.match((texto_raw or "").strip())
+    if m and _poner_abierta(m.group("orden")):
+        return texto_raw
+    if not m or re.search(r"\b(?:mov[eé]\w*|mud[aá]\w*|pas[aá]\w*|mand[aá]\w*|tra[eé]\w*|cerr[aá]\w*)\b", m.group("orden"), re.I):
+        return texto_raw
+    n = m.group("n").lower()
+    n = _NUM_WS.get(n, n)
+    if not 1 <= int(n) <= 10:
+        return texto_raw
+    # "entrame en el workspace 2" no abre nada: es ir ahí (caso real 2026-12-20: quedaba "... y entrame" y no se hacía).
+    if re.fullmatch(r"(?:(?:ahora|bueno|dale|che|y)\s+)*(?:entr[aá]\w*|met[eé]me)", m.group("orden").strip(" ,.¡¿"), re.I):
+        return f"andá al workspace {n}"
+    return f"andá al workspace {n} y {m.group('orden').strip()}"
+
+
+# Gmail tiene dos cuentas (uso real, 2026-12-18): "abrí Gmail" pregunta cuál; "el de trabajo" o "el personal" contesta. El nombre de tu trabajo
+# también vale si está en config.txt: GMAIL_TRABAJO_NOMBRES=acme,acme sa
+_RE_GMAIL = re.compile(r"^(?:(?:por favor|podes|puedes)\s+)?(?:abri(?:r|me)?|abre(?:me)?|entra(?:r)?\s+a(?:l)?|anda\s+a(?:l)?|mostra(?:me)?|"
+                       r"open|ir\s+a(?:l)?|pone(?:me)?)?\s*(?:el\s+|mi\s+)?(?:gmail|g\s*mail|correo\s+de\s+google|mail\s+de\s+google)"
+                       r"(?:\s+(?P<cual>.+))?$")
+_RE_GMAIL_TRABAJO = re.compile(r"\b(?:trabajo|laburo|work|oficina)\b")
+_RE_GMAIL_PERSONAL = re.compile(r"\b(?:personal|mio|mia|privado|mi\s+cuenta)\b")
+
+
+def _nombra_mi_trabajo(t):
+    """¿Dijo el nombre de su trabajo, el que puso en config.txt?"""
+    try:
+        with open(os.environ.get("VOZ_CONFIG") or os.path.expanduser("~/.config/voz/config.txt"), encoding="utf-8") as f:
+            valor = next((l.partition("=")[2] for l in f if l.partition("=")[0].strip() == "GMAIL_TRABAJO_NOMBRES"), "")
+    except OSError:
+        return False
+    return any(re.search(rf"\b{re.escape(n)}\b", t) for n in (normalizar(x).strip() for x in valor.split(",")) if n)
+
+
+def pedido_gmail(texto_raw):
+    """(frase, comando) para Gmail: con cuenta dicha la abre; sin cuenta pregunta; la respuesta corta la contesta."""
+    t = re.sub(r"^\W*(?:(?:lexa|alexa|el exa)\W+)?", "", normalizar(texto_raw or "")).strip(" .,!?¿¡")
+    if not t:
+        return None
+    try:
+        import importlib.machinery, importlib.util
+        ld = importlib.machinery.SourceFileLoader("voz_gmail", os.path.join(os.path.dirname(os.path.abspath(__file__)), "voz-gmail"))
+        sp = importlib.util.spec_from_loader("voz_gmail", ld)
+        vg = importlib.util.module_from_spec(sp)
+        ld.exec_module(vg)
+        esperando = vg.pendiente()
+    except Exception:
+        esperando = False
+    m = _RE_GMAIL.match(t)
+    resto = (m.group("cual") or "") if m else (t if esperando and len(t.split()) <= 5 else None)
+    if resto is None:
+        return None
+    if _RE_GMAIL_TRABAJO.search(resto) or _nombra_mi_trabajo(resto):
+        return t, "voz-gmail trabajo"
+    if _RE_GMAIL_PERSONAL.search(resto):
+        return t, "voz-gmail personal"
+    return (t, "voz-gmail preguntar") if m else None
+
+
+# --- Órdenes con tiempo ("en 20 segundos abrí Spotify"), volver atrás y mandar a un chat. Todo local. ---
+_LAPSO = (r"(?:(?P<medio>medio\s+minuto|media\s+hora|half\s+a\s+minute|half\s+an\s+hour)|(?P<n>una?|an?|\d{1,3}|[a-z]+(?:[\s-]+(?:y\s+)?[a-z]+)?)\s+"
+          r"(?P<u>segundos?|segs?|minutos?|mins?|horas?|seconds?|secs?|minutes?|hours?)(?P<y>\s+y\s+medi[ao])?)")
+_LUEGO_VERBO = (r"(?:(?:quiero\s+que|necesito\s+que|podes|podrias|que|i\s+want\s+you\s+to)\s+)?(?P<o>(?:me\s+)?(?:abr|cambi|pon|baj|sub|cerr|cierr|paus|para\b|seg[ui]|sigue|"
+                r"reprodu|anda|llev|mostr|muestr|mand|mov|muev|apag|prend|bloque|silenci|entr|lee|volv|vuelv|sac|quit|hac|haz|busc|maximiz|minimiz|"
+                r"activ|desactiv|pas[ae]|dej|escrib|reinici|suspend|trae|open|close|switch|play|pause|stop|go\b|turn|mute|unmute|lock|show|move|put|set\b|search|"
+                r"type|send|make|start|restart)\w*(?:\W.*)?)")
+_RE_LUEGO = [re.compile(r"(?:en|dentro\s+de|in)\s+" + _LAPSO + r"\W+" + _LUEGO_VERBO + "$", re.I | re.S),
+             re.compile(_LUEGO_VERBO + r"\W+(?:en|dentro\s+de|in)\s+" + _LAPSO + r"\W*$", re.I | re.S)]
+# Eso ya tiene su lugar: recordatorios, calendario, adelantar un video.
+_RE_LUEGO_NO = re.compile(r"\b(?:recorda\w*|recuerd\w*|avisa\w*|acorda\w*|remind\w*|alarm\w*|temporizador|timer|evento|reunion|cita|calendario|agenda\w*|"
+                          r"tareas?|recordatorios?|adelant\w*|retroced\w*)\b", re.I)
+_RE_LUEGO_CANCELAR = re.compile(r"(?:no\s+)?(?:cancela|cancelar|cancelalo|cancelala|cancel|cancel\s+(?:it|that)|olvidate|olvidalo|no\s+lo\s+hagas|dejalo)"
+                                r"(?:\s+(?:eso|esa|la|orden|lo\s+que\s+estaba\s+esperando|cuenta|regresiva|todo))*")
+_RE_VOLVER = re.compile(
+    r"(?:(?:volve|vuelve|volver|volvelo|ponelo|pone|deja|dejalo|dejala|dejame)\s+(?:todo\s+|eso\s+|la\s+ventana\s+|las\s+ventanas\s+)?(?:a\s+)?como\s+(?:estaban?|antes)(?:\s+antes)?"
+    r"|(?:deshace|deshacer|reverti|revertir)\s+(?:lo\s+(?:ultimo\s+)?que\s+(?:hiciste|acabas\s+de\s+hacer)|tu\s+ultima\s+orden)"
+    r"|revertilo|reverti\s+eso|(?:put|set)\s+it\s+back|(?:go|change\s+it)\s+back\s+to\s+how\s+it\s+was|reverse\s+(?:it|that)|undo\s+what\s+you\s+did)")
+_RE_CHAT = re.compile(
+    r"(?:(?:podes|quiero\s+que|can\s+you)\s+)?(?:abri|abrime|abre|abras|entra|entres|anda|open(?:\s+up)?|go)\s+(?:a\s+|al\s+|en\s+|to\s+)?(?:el\s+(?:canal|stream)\s+de\s+)?"
+    r"(?=[^\s,]*\w\.[a-z]{2,}(?:[/\s,]|$)|.{0,60}\b(?:twitch|kick)\b).+?\W(?:y|and)(?:\s+(?:despues|luego|then))?\s+"
+    r"(?:escrib|pone|manda|deci|type|write|send|say)\w*\W.+$", re.I | re.S)
+
+
+def _sin_lexa(texto_raw):
+    """(crudo, plano): lo dicho sin "Lexa" adelante, y la misma cadena sin tildes, letra por letra."""
+    crudo = unicodedata.normalize("NFC", texto_raw or "").strip()
+    crudo = re.sub(r"^\W*(?:(?:lexa|alexa)\W+)?(?:(?:por\s+favor|please)\W+)?", "", crudo, flags=re.I)
+    crudo = re.sub(r"\W*(?:por\s+favor|please|gracias)?\W*$", "", crudo, flags=re.I)
+    return crudo, "".join(unicodedata.normalize("NFD", c)[0] for c in crudo)
+
+
+def _segundos(m):
+    if m.group("medio"):
+        return 1800 if re.search(r"hora|hour", m.group("medio"), re.I) else 30
+    dicho = " ".join(m.group("n").lower().replace("-", " ").split())
+    n = int(dicho) if dicho.isdigit() else 1 if dicho in ("un", "una", "a", "an") else numero_volumen(dicho)
+    if not n:
+        return None
+    paso = {"s": 1, "m": 60, "h": 3600}[m.group("u")[0].lower()]
+    return int(n * paso + (paso / 2 if m.group("y") else 0))
+
+
+def _hay_luego():
+    d = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache/voz/run"), "voz", "luego")
+    try:
+        return any(os.path.exists("/proc/" + n.split(".")[0]) for n in os.listdir(d))
+    except OSError:
+        return False
+
+
+def pedido_luego(texto_raw):
+    """(frase, comando) para una orden con tiempo, para cancelarla o para volver atrás; None si no es eso."""
+    crudo, plano = _sin_lexa(texto_raw)
+    if _RE_VOLVER.fullmatch(plano.lower()):
+        return plano.lower(), "voz-volver"
+    if _RE_LUEGO_CANCELAR.fullmatch(plano.lower()) and _hay_luego():
+        return plano.lower(), "voz-luego cancelar"
+    if _RE_LUEGO_NO.search(plano):
+        return None
+    for patron in _RE_LUEGO:
+        m = patron.match(plano)
+        s = m and _segundos(m)
+        if s and s <= 6 * 3600:
+            orden = crudo[m.start("o"):m.end("o")].strip(" ,.;")
+            if patron is _RE_LUEGO[1] and re.match(r"(?:pon|busc|mostr|abr|play|search)\w* .*\bvideos?\b", plano, re.I):
+                return None   # "poné un video de yoga en 10 minutos": capaz es lo que dura
+            return normalizar(crudo), f"setsid -f voz-luego poner {s} b64:" + codificar(orden)
+    return None
+
+
+def pedido_chat(texto_raw):
+    """(frase, comando) para "abrí twitch.tv/clix y escribí en el chat hola y mandalo": va al piloto web, si está prendido."""
+    if not os.path.exists(os.path.join(os.environ.get("VOZ_PILOTO_DIR") or os.path.expanduser("~/.local/share/lexa-piloto"), "prendido")):
+        return None
+    crudo, plano = _sin_lexa(texto_raw)
+    return (normalizar(crudo), "setsid -f voz-piloto web b64:" + codificar(crudo)) if _RE_CHAT.match(plano) else None
+
+
+def sin_lo_que_es(texto):
+    """"hacé clic en lo que es Julia" -> "hacé clic en Julia": es una muletilla. Las preguntas ("¿qué es lo que es…?") no se tocan."""
+    if re.match(r"\W*(?:(?:lexa|alexa)\W+)?(?:qu[eé]|cu[aá]l|explic\w+|decime|contame)\b", texto or "", re.I):
+        return texto
+    return re.sub(r"(?<=\w)\s+lo\s+que\s+(?:es|son)\s+(?=\w)", " ", texto or "", flags=re.I)
+
+
+def procesar(texto_raw, comandos_path, correcciones_path, usar_ia=None, sin_peligro=False, consumir=True):
     """Como _procesar, más la autorización: contesta una confirmación pendiente y frena lo sensible (confirmar).
     sin_peligro=True (modo charla, burbuja): lo de _RE_PELIGROSO no se pregunta, vuelve tal cual para que el que
     llama lo bloquee y lo anuncie ("nunca" gana sobre "confirmar")."""
     global ultima_fuente, ultimo_ia
-    r = resolver_autorizacion(texto_raw, comandos_path, correcciones_path)
+    texto_raw = sin_lo_que_es(texto_raw)
+    original = texto_raw
+    texto_raw = abrir_en_workspace(texto_raw)
+    r = resolver_autorizacion(texto_raw, comandos_path, correcciones_path, consumir)
     if r:
-        ultima_fuente, ultimo_ia = "local", "-"
+        ultima_fuente, ultimo_ia = "autorizacion", "-"   # la respuesta a "¿Cierro X?": no es un match flojo
         return r
+    luego = pedido_luego(original) or pedido_chat(original)
+    if luego:
+        ultima_fuente, ultimo_ia = "local", "-"
+        return "", "", "MATCH", [luego], luego[0]
+    import voz_contexto
+    import voz_directas
+    ctx = voz_contexto.pedido_contexto(texto_raw) or voz_directas.pedido_directo(texto_raw)   # "siguiente" con Netflix delante es el episodio
+    if ctx:
+        ultima_fuente, ultimo_ia = "local", "-"
+        return "", "", "MATCH", [ctx], ctx[0]
+    g = pedido_gmail(texto_raw)
+    if not g:   # "entrá a acme punto site": antes de las correcciones, que lo vuelven "suite"
+        crudo = re.sub(r"^\W*(?:(?:lexa|alexa)\W+)?", "", normalizar(texto_raw or "")).strip(" ,!?¿¡")
+        m = _RE_ENTRAR.match(crudo)
+        dom = m and not _SITIOS.get(m.group("x").strip()) and dominio_dicho(m.group("x"))
+        if dom:
+            import voz_apps
+            g = crudo, f"setsid -f {shlex.quote(voz_apps.navegador_exe() or 'xdg-open')} https://{dom}"
+    if g:
+        ultima_fuente, ultimo_ia = "local", "-"
+        return "", "", "MATCH", [g], g[0]
     antes, despues, status, resueltos, texto = _procesar(texto_raw, comandos_path, correcciones_path, usar_ia)
     if status == "MATCH":
         if sin_peligro and any(_RE_PELIGROSO.search(c) for _, c in resueltos):
@@ -2127,7 +3349,7 @@ _RE_WS_NUM = re.compile(r"workspace = (\d+)")
 
 def _accion(frase, comando):
     """(verbo, objeto) de una orden ya resuelta, o None si no se confirma (la búsqueda en internet habla sola)."""
-    if comando.startswith(("voz-hablar ", "voz-buscar ", "voz-modo-clase ", "voz-leer ", "voz-media ", "voz-editar ", "voz-agenda ", "voz-flow ")):
+    if comando.startswith(("voz-hablar ", "voz-buscar ", "voz-modo-clase ", "voz-leer ", "voz-media ", "voz-editar ", "voz-agenda ", "voz-flow ", "voz-piloto ", "setsid -f voz-piloto ", "setsid -f voz-receta ", "setsid -f voz-huella ", "setsid -f voz-aprender ", "voz-escritorio ", "setsid -f voz-escritorio ", "voz-ventana ", "voz-manos escribir ", "voz-carpetas ", "voz-gmail ", "voz-sistema ", "voz-manos ", "voz-luego ", "setsid -f voz-luego ", "setsid -f voz-ojos ", "setsid -f voz-musica ", "voz-volver")):
         return None
     if comando.startswith("voz-accion mail "):
         return "preparé", "el borrador del mail"
@@ -2135,7 +3357,7 @@ def _accion(frase, comando):
         return "abrí", "un documento nuevo"
     if _RE_FOCO_WS.search(comando):
         m = _RE_WS_NUM.search(comando)
-        return "fui", "al escritorio " + (m.group(1) if m else "")
+        return ("fui", "al escritorio " + m.group(1)) if m else ("fui", "a un escritorio vacío")
     for url in re.findall(r"https?://[^\s\"']+", comando):
         q = parse_qs(urlparse(url).query)
         consulta = (q.get("search_query") or q.get("q") or [""])[0]
@@ -2180,7 +3402,7 @@ _RE_FOCO_WS = re.compile(r"hyprctl dispatch .*focus\(\{ workspace")
 
 def abre_ventana(comando):
     # voz-manos doc-nuevo/abrir-doc cuentan para el 2+ (workspace), pero no se envuelven: no empiezan con setsid -f.
-    if comando.startswith("setsid -f voz-ojos "):  # mira lo que hay en pantalla: no abre nada ni cambia de workspace
+    if comando.startswith(("setsid -f voz-ojos ", "setsid -f voz-piloto ", "setsid -f voz-escritorio ", "setsid -f voz-musica ")):  # mira lo que hay en pantalla: no abre nada ni cambia de workspace
         return False
     return (comando.startswith(("setsid -f ", "voz-accion "))
             or comando.startswith(("voz-manos doc-nuevo", "voz-manos abrir-doc")))
@@ -2247,6 +3469,59 @@ def _juntar(nav, perfil, urls, ws, librewolf_abierto):
     return [" ".join(["setsid -f librewolf"] + q)]  # cerrado: arranca con una ventana y todas las pestañas
 
 
+_CLASE_NAV = {"librewolf": ("librewolf",), "google-chrome-stable": ("google-chrome", "google-chrome-stable")}
+
+
+_NOMBRE_NAV = {"google-chrome-stable": {"chrome", "google chrome", "el chrome"}, "librewolf": {"librewolf", "libre wolf", "el librewolf"}}
+
+
+def _mueve_navegador(comandos, nav):
+    """True si la misma orden manda el navegador a otro workspace y te lleva: lo que se abre va de pestaña en él."""
+    import base64
+    import voz_apps
+    for c in comandos:
+        m = re.search(r"(?:^|&&\s*)voz-ventana mover b64:([\w=-]+) \d+$", c)
+        if m:
+            try:
+                q = base64.urlsafe_b64decode(m.group(1)).decode()
+                if voz_apps.norm(q) in _NOMBRE_NAV.get(nav, set()) or voz_apps.es_navegador(q) and nav == voz_apps.navegador_exe():
+                    return True
+            except Exception:
+                pass
+    return False
+
+
+def _navegador_al_frente(nav):
+    """True si la ventana activa es de ese navegador (fuera de Hyprland, False)."""
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return False
+    try:
+        import voz_ventanas
+        return str((voz_ventanas.hypr("activewindow") or {}).get("class") or "").lower() in _CLASE_NAV.get(nav, (nav,))
+    except Exception:
+        return False
+
+
+def para_usar_ya(comando, comandos=()):
+    """Una página sola ("abrí YouTube"): ventana nueva en un workspace libre (o el que pidió), te lleva y la maximiza.
+    Si es para usarla ya, no va de pestaña chiquita en la ventana que tenías. La mueve voz-abrir."""
+    import shlex
+    p = _navegador(comando)
+    if not p or not p[2]:
+        return comando
+    nav, perfil, urls = p
+    pedidos = [n for c in comandos for n in re.findall(r"focus\(\{ workspace = (\d+) \}\)", c)]
+    # "mandá Chrome al 2 y entrá a Netflix": voz-ventana te lleva al 2, así que Netflix va ahí y no a uno libre.
+    pedidos += [m.group(1) for c in comandos for m in [re.search(r"(?:^|&&\s*)voz-ventana mover \S+ (\d+)$", c)] if m]
+    ws = f"--ws {pedidos[-1]} " if pedidos else ""
+    if _mueve_navegador(comandos, nav) or not pedidos and _navegador_al_frente(nav):
+        # Ya estás en ese navegador (caso real 2026-12-20: Chrome en el 2 y "entrá a Netflix" abría otro workspace):
+        # va de pestaña ahí mismo, sin ventana ni workspace nuevo.
+        return f"setsid -f {nav} " + " ".join(shlex.quote(x) for x in ([perfil] if perfil else []) + list(dict.fromkeys(urls)))
+    args = ([perfil] if perfil else []) + ["--new-window"] + list(dict.fromkeys(urls))
+    return f"setsid -f voz-abrir {ws}-- {nav} " + " ".join(shlex.quote(x) for x in args)
+
+
 def _en_workspace(comando, ws):
     """setsid -f X -> hyprctl exec con regla [workspace N], así la ventana cae ahí aunque cambies de escritorio."""
     if comando.startswith("voz-manos "):
@@ -2300,12 +3575,39 @@ def unir_ojos(comandos):
     return out
 
 
+_RE_APP_ABRIR = re.compile(r"setsid -f voz-app abrir (?:--en )?(?P<x>.+)$")
+
+
+def marcar_espera(comandos):
+    """Si se escribe o se aprieta algo después de abrir una ventana, voz-manos espera a que aparezca: antes tipeaba al
+    segundo, en la que estuviera adelante. VOZ_MANOS_ESPERA lleva el nombre de la app en base64, o 1 si no se sabe."""
+    espera, out = "", []
+    for c in comandos:
+        if c.startswith("setsid -f ") and abre_ventana(c):
+            m = _RE_APP_ABRIR.match(c)
+            espera = codificar(" ".join(shlex.split(m.group("x")))) if m else "1"
+        elif espera and re.match(r"(?:VOZ_MANOS_EN_TERMINAL=1 )?voz-manos (?:escribir|tecla) ", c):
+            c, espera = f"VOZ_MANOS_ESPERA={espera} {c}", ""
+        else:
+            espera = ""
+        out.append(c)
+    return out
+
+
 def planificar(comandos, workspaces, librewolf_abierto=True):
     """Devuelve (comandos, ws, aviso). Con 2+ comandos que abren ventanas: junta las URLs del mismo navegador y
     perfil en una ventana y, si hay un workspace vacío entre 6 y 7, va ahí y abre todo en él. Con uno solo, igual que antes."""
-    comandos = marcar_pegar_en_terminal(unir_ojos(sin_redundantes(comandos)))
-    if sum(abre_ventana(c) for c in comandos) < 2 or not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+    comandos = marcar_espera(marcar_pegar_en_terminal(unir_ojos(sin_redundantes(comandos))))
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
         return list(comandos), None, None  # fuera de Hyprland no hay workspaces ni hyprctl dispatch
+    if sum(abre_ventana(c) for c in comandos) < 2:
+        # "abrí YouTube y llevalo al workspace 2": la ventana todavía no existe, así que la lleva voz-abrir.
+        mover = [c for c in comandos if re.fullmatch(r"voz-ventana mover - \d+", c)]
+        if mover and any(_navegador(c) for c in comandos):
+            n = mover[-1].rsplit(" ", 1)[1]
+            comandos = [c for c in comandos if c not in mover] + [f"hyprctl dispatch 'hl.dsp.focus({{ workspace = {n} }})'"]
+            return [para_usar_ya(c, comandos) for c in comandos if not c.startswith("hyprctl dispatch 'hl.dsp.focus")], None, None
+        return [para_usar_ya(c, comandos) for c in comandos], None, None
     ws = aviso = None
     if not any(_RE_FOCO_WS.search(c) for c in comandos):  # si pidió un workspace, se respeta
         ocupados = {w.get("id") for w in workspaces if w.get("windows", 0) > 0}

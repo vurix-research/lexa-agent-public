@@ -168,8 +168,15 @@ done
 CHARLA_LOCK="${VOZ_CHARLA_LOCK:-$HOME/.cache/voz/modo-charla.lock}"
 CHARLA_PID=$(cat "$CHARLA_LOCK" 2>/dev/null || true)
 if [ -n "$CHARLA_PID" ] && grep -qa voz-modo-charla "/proc/$CHARLA_PID/cmdline" 2>/dev/null; then
+    _vivo=0
+    grep -qa voz-modo-charla-vivo "/proc/$CHARLA_PID/cmdline" 2>/dev/null && _vivo=1
     kill -TERM "$CHARLA_PID" 2>/dev/null || true
-    exit 0
+    # La charla de la burbuja: F12 la corta y ya escucha la orden (antes solo cerraba y lo que decías se perdía).
+    [ "$MODO" = f12 ] && [ "$_vivo" = 1 ] || exit 0
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        [ -f "$CHARLA_LOCK" ] || break
+        sleep 0.1
+    done
 fi
 
 # --- 1) ¿Ya hay una grabación en curso? ---
@@ -196,15 +203,21 @@ if [ "$(tr -d '[:space:]' 2>/dev/null < "$_REC_STATUS" || true)" = true ]; then
     exit 0
 fi
 # Estado compartido: ¿puede Lexa tomar el mic?
+# Sin F12 se pregunta, se toma y se marca en una sola llamada (entrar-lexa); con F12 solo se pregunta.
+_MODO_CMD="puede lexa"
+[ "$MODO" = f12 ] || _MODO_CMD="entrar-lexa"
+_MODO_TOMADO=0
 if [ -x "$VOZ_DIR/voz_modo_audio.py" ]; then
     _modo_aviso=$(mktemp "$RUN_BASE/lexa-modo-aviso.XXXXXX")
-    if ! "$VOZ_DIR/voz_modo_audio.py" puede lexa >"$_modo_aviso" 2>/dev/null; then
+    # shellcheck disable=SC2086
+    if ! "$VOZ_DIR/voz_modo_audio.py" $_MODO_CMD >"$_modo_aviso" 2>/dev/null; then
         _av=$(cat "$_modo_aviso" 2>/dev/null || true)
         rm -f "$_modo_aviso"
         [ -n "$_av" ] && aviso "$_av" 8
         exit 0
     fi
     rm -f "$_modo_aviso"
+    [ "$MODO" = f12 ] || _MODO_TOMADO=1
 fi
 if [ "$MODO" = f12 ]; then
     # F12 graba con hyprwhspr (paquete del AUR, su instalador oficial o su CLI). Sin él, avisar en vez de quedar mudo.
@@ -230,9 +243,7 @@ echo "$RECORD_PID" > "$PIDFILE"
 _lexa_soltar_modo() {
     [ -x "$VOZ_DIR/voz_modo_audio.py" ] && "$VOZ_DIR/voz_modo_audio.py" soltar lexa >/dev/null 2>&1 || true
 }
-if [ -x "$VOZ_DIR/voz_modo_audio.py" ]; then
-    "$VOZ_DIR/voz_modo_audio.py" tomar lexa escuchando >/dev/null 2>&1 || true
-    "$VOZ_DIR/voz_modo_audio.py" marcar-lexa >/dev/null 2>&1 || true
+if [ "$_MODO_TOMADO" = 1 ]; then
     trap '_lexa_soltar_modo' EXIT
 fi
 
@@ -299,7 +310,7 @@ while true; do
     fi
     PAUSA_VISTA=1
     CHUNK_COMPLETO=$POLL_COMPLETO
-    CHUNK_TEXT=$(hyprwhspr transcribe "$CHUNK_BOOST" 2>&1 | grep -v "Configuration loaded" || true)
+    CHUNK_TEXT=$(PYTHONPATH="$HOME/.local/share/voz-lexa/pastilla" hyprwhspr transcribe "$CHUNK_BOOST" 2>&1 | grep -vE "Configuration loaded|^\[Lexa\]" || true)
 
     ENDS=$(python3 - "$CHUNK_TEXT" "$DEBUG_LOG" "$COMANDOS" "$CORRECCIONES" "$POLL_DUR" "$CORTO_MAX_AUDIO" <<'EOF'
 import sys, os, re, unicodedata
@@ -373,7 +384,7 @@ if [ "$REUSAR_CHUNK" = 1 ] && [ -n "$CHUNK_TEXT" ]; then
     ORIGEN="chunk-reusado"
 else
     (umask 077; python3 "$AUDIO" full "$RAWFILE" "$HOME/.cache/voz/ultimo.wav" "$FULL_BOOST")
-    TEXTO_RAW=$(hyprwhspr transcribe "$FULL_BOOST" 2>&1 | grep -v "Configuration loaded" || true)
+    TEXTO_RAW=$(PYTHONPATH="$HOME/.local/share/voz-lexa/pastilla" hyprwhspr transcribe "$FULL_BOOST" 2>&1 | grep -vE "Configuration loaded|^\[Lexa\]" || true)
     ORIGEN="full"
 fi
 chmod 600 "$HOME/.cache/voz/ultimo.wav" 2>/dev/null || true
@@ -565,7 +576,9 @@ EOF
     # Te lleva a lo que abrió: si le pedís algo a Lexa es porque lo querés ahora.
     FOTO_VENTANAS="$VOZ_RUN/ventanas.$$"
     voz-ir-a foto "$FOTO_VENTANAS" 2>/dev/null
+    export VOZ_FOTO_VENTANAS="$FOTO_VENTANAS"   # voz-manos: para reconocer la ventana nueva antes de escribir
     PRIMERO=1
+    SALIO=1
     while IFS= read -r COMANDO; do
         [ -n "$COMANDO" ] || continue
         [ "$PRIMERO" = 1 ] || sleep 1
@@ -575,13 +588,20 @@ EOF
         case "$COMANDO" in hyprctl*|"setsid -f hyprctl"*)
             if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || ! command -v hyprctl >/dev/null 2>&1; then
                 aviso "Eso (workspaces y ventanas) solo funciona en Hyprland" 5
+                SALIO=0
                 continue
             fi ;;
         esac
-        eval "$COMANDO"
+        eval "$COMANDO" || SALIO=0
     done < <(echo "$PLAN" | sed -n '2,$p')
     setsid -f voz-ir-a seguir "$FOTO_VENTANAS" "$(echo "$PLAN" | sed -n '2,$p')" >/dev/null 2>&1
-    confirmar "$(echo "$RESULT" | sed -n 1p | cut -s -f2-)"
+    # Globito con lo que hizo ("Abrí Spotify"), si todo salió. Las que ya muestran su resultado no traen frase.
+    DICHO=$(echo "$RESULT" | sed -n 1p | cut -s -f2-)
+    if [ "$SALIO" = 1 ] && [ -n "$DICHO" ]; then
+        HECHO=${DICHO#Listo, }
+        aviso "${HECHO^}"
+    fi
+    confirmar "$DICHO"
 else
     # La burbuja oye ruido: ahí no se gasta IA en clasificar.
     CLASE=""

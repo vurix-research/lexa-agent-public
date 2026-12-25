@@ -178,6 +178,7 @@ copiar config/hyprwhspr-16khz.conf "$UNITS/hyprwhspr.service.d/16khz.conf" 644
 # Píldora del dictado: 50 % más alta, blanca, barras negras y más rápidas (necesita "mic_osd_style": "pill").
 mkdir -p "$HOME/.local/share/voz-lexa/pastilla"
 copiar config/pill/sitecustomize.py "$HOME/.local/share/voz-lexa/pastilla/sitecustomize.py" 644
+copiar config/pill/respaldo_dictado.py "$HOME/.local/share/voz-lexa/pastilla/respaldo_dictado.py" 644
 copiar config/hyprwhspr-pastilla.conf "$UNITS/hyprwhspr.service.d/pastilla.conf" 644
 # Budgie 10.10 (labwc): el Ctrl+V de wtype no llega; hyprwhspr pega con ydotool (ver config/labwc/wtype).
 case "$(printf '%s' "${XDG_CURRENT_DESKTOP:-}" | tr '[:upper:]' '[:lower:]')" in

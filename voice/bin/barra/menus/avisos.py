@@ -1,4 +1,4 @@
-"""Menú Avisos (historial): una tarjeta por app al estilo macOS (hasta 3 avisos cada una), borrar el grupo con su x, "Borrar todo" y el interruptor de No molestar. Cairo puro: la ventana solo llama a construir() / dibujar()
+"""Menú Avisos (historial): una tarjeta por app al estilo macOS (hasta 2 avisos distintos cada una; los repetidos se cuentan una vez), borrar el grupo con su x, "Borrar todo" y el interruptor de No molestar. Cairo puro: la ventana solo llama a construir() / dibujar()
 y a zona_en(). Ancho 536 (v4: 380 × K); el alto lo mide el layout (tope 875 con scroll dentro)."""
 import math
 import time
@@ -22,7 +22,8 @@ def hora_fila(e, ahora):
     t = time.localtime(e["ts"])
     n = time.localtime(ahora)
     if (t.tm_year, t.tm_yday) == (n.tm_year, n.tm_yday) or (n.tm_yday - t.tm_yday == 1 and t.tm_year == n.tm_year):
-        return f"{t.tm_hour:02d}:{t.tm_min:02d}"
+        ayer = t.tm_yday != n.tm_yday
+        return ("ayer " if ayer else "") + f"{t.tm_hour:02d}:{t.tm_min:02d}"
     return f"{t.tm_mday} {E.MESES[t.tm_mon - 1]}"
 
 
@@ -53,6 +54,10 @@ class Menu:
             hy1 = min(cy1, y + CARD_PAD + Si(28))                       # la x del grupo vive en el encabezado de la tarjeta
             if hy1 > cy0:
                 z.append({"tipo": "borrar_grupo", "id": f["e"]["id"], "ids": f["ids"], "rect": (ox + bx, oy + cy0, Si(26), hy1 - cy0)})
+            if f["mas"] or f["abierta"]:                                 # "+N más" / "Ver menos" (cuando ya están todos): todo el pie de la tarjeta
+                py0, py1 = max(y + f["h"] - PIE_H, top), cy1
+                if py1 > py0:
+                    z.append({"tipo": "mas", "id": f["e"]["id"], "app": f["app"], "ver": len(f["entradas"]) + PASO_MAS if f["mas"] else 0, "rect": (ox + PAD_X, oy + py0, self.pw - 2 * PAD_X, py1 - py0)})
             z.append({"tipo": "fila", "id": f["e"]["id"], "ids": f["ids"], "rect": (ox + PAD_X, oy + cy0, self.pw - 2 * PAD_X, cy1 - cy0)})
         return z
 
@@ -128,7 +133,7 @@ def _icono_app(cr, e, x, y, d):
 
 
 def _fila(cr, m, f, y, borr, ui):
-    """Tarjeta de una app (estilo macOS): encabezado con icono, app, hora y x; debajo hasta 3 avisos y '+N más'."""
+    """Tarjeta de una app (estilo macOS): encabezado con icono, app, hora y x; debajo hasta 2 avisos y '+N más'."""
     e = f["e"]
     cr.save()
     cr.translate(DESLIZ * borr, 0)
@@ -171,15 +176,34 @@ def _fila(cr, m, f, y, borr, ui):
             V._poner_t(cr, en["cuerpo"], x0, yy + Si(1), T_SEC, C.C2, 400, cw - 2 * CARD_PAD, en["lineas"], f["lh"])
             yy += Si(1) + en["bh"]
         yy += Si(8)
-    if f["mas"]:
-        V._poner_t(cr, f"+{f['mas']} más", x0, yy - Si(2), T_HORA, C.C3, 500, cw - 2 * CARD_PAD)
+    if f["mas"] or f["abierta"]:
+        s = f"+{f['mas']} más" if f["mas"] else "Ver menos"
+        th = V._medir_t(cr, s, T_HORA, 500, 10 ** 4)[1]
+        V._poner_t(cr, s, x0, y + f["h"] - PIE_H + (PIE_H - th) / 2, T_HORA,
+                   C.TEXTO_C if ui.get("hover_mas") == e["id"] else C.C2, 500, cw - 2 * CARD_PAD)
     cr.pop_group_to_source()
     cr.paint_with_alpha(max(0.0, 1.0 - borr))
     cr.restore()
 
 
-def construir(items, dnd=False, silenciados=0, ahora=None, cr=None):
-    """Mide el menú. items: entradas del historial (cualquier orden). Devuelve Menu con pw=536 y ph medido."""
+MAX_POR_APP = 2
+PASO_MAS = 10                   # cada toque en "+N más" suma hasta 10 (con 130 guardados, todos juntos son una lista eterna)
+PIE_H = Si(28)                  # alto tocable del pie "+N más" / "Ver menos"
+
+
+def _distintos(lst):
+    """Los avisos de una app sin repetir título y texto (queda el más nuevo de cada uno)."""
+    vistos, out = set(), []
+    for e in lst:
+        k = (e["titulo"], e["cuerpo"])
+        if k not in vistos:
+            vistos.add(k)
+            out.append(e)
+    return out
+
+
+def construir(items, dnd=False, silenciados=0, ahora=None, cr=None, abiertas=None):
+    """Mide el menú. items: entradas del historial (cualquier orden); abiertas: {app: cuántos mostrar}. Devuelve Menu con pw=536 y ph medido."""
     cr = cr or V._scratch()
     ahora = time.time() if ahora is None else ahora
     c = {"dnd": bool(dnd)}
@@ -207,22 +231,25 @@ def construir(items, dnd=False, silenciados=0, ahora=None, cr=None):
     for app, lst in grupos.items():           # el grupo con el aviso más nuevo va primero (dict conserva ese orden)
         ah = V._medir_t(cr, app, T_HORA, 600, tw)[1]
         entradas = []
-        for k, e in enumerate(lst[:3]):
+        dist = _distintos(lst)
+        tope = max(MAX_POR_APP, (abiertas or {}).get(app, 0))
+        abierta = tope > MAX_POR_APP and len(dist) > MAX_POR_APP
+        for k, e in enumerate(dist[:tope]):
             titulo = AI.limpiar_markdown(e["titulo"]) or AI.limpiar_markdown(e["app"]) or "Aviso"
             cuerpo = AI.limpiar_markdown(e["cuerpo"])
             dup = k > 0 and titulo == entradas[-1].get("titulo_real")      # mismo título que el aviso de arriba: se muestra solo el cuerpo
             th = 0 if dup else V._medir_t(cr, titulo, T_TIT, 600, tw)[1]
-            lineas = 2 if (k == 0 or dup) else 1
+            lineas = 4 if abierta else 2 if (k == 0 or dup) else 1
             bh = V._medir_t(cr, cuerpo, T_SEC, 400, tw, lineas, lh)[1] if cuerpo else 0
             entradas.append({"titulo": "" if dup else titulo, "titulo_real": titulo, "cuerpo": cuerpo, "th": th, "bh": bh, "lineas": lineas})
-        mas = len(lst) - len(entradas)
+        mas = len(dist) - len(entradas)        # los repetidos no cuentan: "+N más" promete solo lo que se ve al abrir
         h = 2 * CARD_PAD + Si(26) + Si(8)
         for en in entradas:
             h += en["th"] + (Si(1) + en["bh"] if en["cuerpo"] else 0) + Si(8)
-        h = int(math.ceil(h - Si(8) + (Si(14) if mas else 0) + Si(2)))
+        h = int(math.ceil(h - Si(8) + (PIE_H - CARD_PAD if mas or abierta else 0) + Si(2)))
         e0 = dict(lst[0], titulo=entradas[0]["titulo"])
         c["filas"].append({"e": e0, "ids": [e["id"] for e in lst], "y": c["y_lista"] + yy, "h": h, "ah": ah, "tw": tw - Si(35),
-                           "lh": lh, "app": app, "entradas": entradas, "mas": mas, "hora": hora_fila(lst[0], ahora),
+                           "lh": lh, "app": app, "entradas": entradas, "mas": mas, "abierta": abierta, "hora": hora_fila(lst[0], ahora),
                            "no_leido": any(not e["leido"] for e in lst)})
         yy += h + CARD_GAP
     total = yy if yy else VACIO_H

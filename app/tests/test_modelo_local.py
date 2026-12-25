@@ -111,7 +111,7 @@ def test_grabacion_sin_modelo_da_mensaje_claro():
                 assert False, "debió fallar"
             except f.transcribir.ModeloLocalFaltante as e:
                 msg = error_humano(e)
-            assert "Falta el modelo" in msg and "lexa doctor --arreglar" in msg and "670" in msg
+            assert "Falta bajar" in msg and "Bajar modelo" in msg and "670" in msg
             assert "No pude terminar" not in msg
 
 

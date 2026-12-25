@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Pruebas de voz-musica, voz-dibujo y sus frases: sin red, sin IA y sin tocar Spotify."""
+import os
+import sys
+import tempfile
+from importlib.machinery import SourceFileLoader
+
+sys.dont_write_bytecode = True
+AQUI = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, AQUI)
+os.environ.update(VOZ_DIRECTAS_PRUEBA="1", VOZ_MUSICA_PRUEBA="1", VOZ_MUSICA_IA="0", VOZ_DIBUJO_PRUEBA="1")
+import voz_directas as vd  # noqa: E402
+vm = SourceFileLoader("voz_musica", os.path.join(AQUI, "voz-musica")).load_module()
+di = SourceFileLoader("voz_dibujo", os.path.join(AQUI, "voz-dibujo")).load_module()
+bien = mal = 0
+
+
+def prueba(nombre, esperado, obtenido):
+    global bien, mal
+    if esperado == obtenido:
+        bien += 1
+    else:
+        mal += 1
+        print(f"❌ {nombre}\n     esperado:  {esperado!r}\n     obtenido:  {obtenido!r}")
+
+
+for f, q in (("poné música de Drake", "drake"), ("poné una canción triste de Drake", "una+cancion+triste+de+drake"), ("estoy triste, poné música", "triste"),
+             ("poné Marvins Room de Drake en Spotify", "marvins+room+de+drake"), ("Lexa, poneme algo para entrenar", "algo+para+entrenar"),
+             ("poné la canción Gata Only", "gata+only"), ("abrí Spotify y poné Drake", "drake")):
+    prueba(f, f'setsid -f voz-musica "{q}"', (vd.pedido_directo(f) or ("", ""))[1])
+for f, c in (("poneme algo de jazz", 'setsid -f voz-youtube poner "musica+jazz"'), ("otra canción", "voz-media siguiente spotify"),
+             ("esta canción no me gusta", "voz-media siguiente spotify"), ("dibujá una casa en Paint", 'setsid -f voz-dibujo "una+casa"')):
+    prueba(f, c, (vd.pedido_directo(f) or ("", ""))[1])
+prueba("trivia", True, vd.pedido_directo("jugá esta trivia por mí")[1].startswith("setsid -f voz-escritorio hacer b64:"))
+for f in ("poné play en Spotify", "poné el volumen al 20 en Spotify", "poné la canción anterior", "estoy triste", "contestá el examen", "poné el último álbum de Drake en Spotify"):
+    prueba(f"no lo toma: {f}", None, vd.pedido_directo(f))
+
+TEMAS = [("spotify:track:" + "a" * 22, "Passionfruit"), ("spotify:track:" + "b" * 22, "Hold On, We're Going Home")]
+vm.artista = lambda n: "x" * 22 if n == "drake" else None
+vm.mas_escuchados = lambda i: TEMAS
+vm.buscar_tema = lambda q: ["web:" + q]
+prueba("ánimo solo", ["spotify:playlist:37i9dQZF1DX7qK8ma5wgG1"], vm.resolver("una canción para llorar"))
+prueba("artista", ["spotify:artist:" + "x" * 22], vm.resolver("algo de Drake"))
+prueba("tema entre los más escuchados", [TEMAS[1][0]], vm.resolver("hold on we're going home de drake"))
+prueba("tema que no está: lo busca", ["web:marvins room de drake"], vm.resolver("Marvins Room de Drake"))
+vm.elegir = lambda q, t: t[0][0]
+prueba("ánimo y artista", [TEMAS[0][0], "spotify:artist:" + "x" * 22], vm.resolver("una canción triste de Drake"))
+prueba("ánimo y artista desconocido, sin IA", ["spotify:playlist:37i9dQZF1DX7qK8ma5wgG1"], vm.resolver("algo triste de fulano"))
+prueba("coincide", (True, False, False), (vm.coincide("gods plan", "God's Plan"), vm.coincide("marvins room", "Headlines"), vm.coincide("", "x")))
+
+malo = ('<svg onload="x()"><script>alert(1)</script><rect x="1" y="1" width="9" height="9" onclick="x()" fill="url(http://a/b)"/><circle cx="5" cy="5" r="3" fill="#f00"/>'
+        '<image href="http://a/b.png"/><g transform="translate(1,2)"><path d="M0 0 L5 5" stroke="#000"/></g><a href="http://a"><line x1="0"/></a></svg>')
+s, n = di.limpio(malo)
+prueba("dibujo: formas", 3, n)
+prueba("dibujo: nada peligroso", [], [x for x in ("script", "onload", "onclick", "http://a", "image", "href") if x in s])
+for x in ("no es svg", "<svg></svg>", '<!DOCTYPE a><svg><rect/><rect/><rect/></svg>'[14:].replace("<svg>", "<svg><!ENTITY a>")):
+    try:
+        di.limpio(x)
+        prueba("dibujo inválido", "error", "pasó")
+    except ValueError:
+        prueba("dibujo inválido", 1, 1)
+with tempfile.TemporaryDirectory() as t:
+    p = os.path.join(t, "a.svg")
+    with open(p, "w") as f:
+        f.write(malo)
+    os.environ.update(VOZ_DIBUJO_FAKE=p, VOZ_DIBUJO_DIR=t)
+    sys.argv = ["voz-dibujo", "una+casa"]
+    prueba("dibujo completo", 0, di.main())
+    prueba("archivos", 2, len([x for x in os.listdir(t) if x.startswith("una-casa-")]))
+print(f"musica {bien}/{bien + mal} OK" if not mal else f"musica {bien}/{bien + mal}")
+sys.exit(1 if mal else 0)

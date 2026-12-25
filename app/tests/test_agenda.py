@@ -336,7 +336,6 @@ def test_background_once_y_ui_paginas():
         assert PAGINAS_ORDEN.index("agenda") < PAGINAS_ORDEN.index("grabaciones")
         assert "tareas" not in PAGINAS_ORDEN
         assert "llamadas" not in PAGINAS_ORDEN
-        assert "notas" not in PAGINAS_ORDEN
         auto_sh = (ROOT / "install.sh").read_text(encoding="utf-8")
         assert "flow-lexa --background" in auto_sh
         doc = (ROOT / "docs" / "agenda-json.md").read_text(encoding="utf-8")
@@ -356,3 +355,13 @@ def test_link_ical_outlook_icloud_webcal():
     assert not agenda.url_permitida("https://evil-icloud.com.attacker.net/x")
     assert not agenda.url_permitida("https://xicloud.com/x")
     assert not agenda.url_permitida("http://calendar.google.com/x")
+
+
+def test_parece_link_calendario():
+    from flow_lexa import agenda
+    si = ("webcal://p01-caldav.icloud.com/published/2/abc",
+          "https://calendar.google.com/calendar/ical/yo%40gmail.com/private-abc/basic.ics",
+          "https://outlook.live.com/owa/calendar/abc/def/reachcalendar.ics")
+    no = ("", "hola qué tal", "https://example.com/", "http://sin-cifrar.com/a.ics", "gsk_abc123", "https://a.com/x.ics con espacios")
+    assert all(agenda.parece_link_calendario(t) for t in si)
+    assert not any(agenda.parece_link_calendario(t) for t in no)

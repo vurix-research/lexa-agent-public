@@ -765,6 +765,22 @@ def estadisticas_path():
     return historial_path().with_name("estadisticas.jsonl")
 
 
+DURACION_VALE = 60   # segundos: más vieja es de otro dictado
+
+
+def tomar_duracion():
+    """Cuánto duró el audio de este dictado (lo anota respaldo_dictado.py), o None. Se usa una sola vez."""
+    ruta = pathlib.Path(os.environ.get("VOZ_DICTADO_DURACION") or os.path.join(
+        os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache/voz/run"), "voz", "dictado-duracion.json"))
+    try:
+        d = json.loads(ruta.read_text(encoding="utf-8"))
+        ruta.unlink()
+        seg = float(d["segundos"])
+        return seg if seg > 0 and 0 <= time.time() - float(d["ts"]) < DURACION_VALE else None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
 def sumar_estadistica(texto, app="", fuente="ia", path=None, historial=None):
     """Una línea por dictado pegado, solo números (sin el texto) y sin recorte, para voz-estadisticas.
     La primera vez arranca con lo que ya hay en el historial (fuente "historial"). Archivo 600. No lanza."""
@@ -781,6 +797,9 @@ def sumar_estadistica(texto, app="", fuente="ia", path=None, historial=None):
                                "palabras": len(str(e.get("texto", "")).split()), "fuente": "historial"})
         lineas.append({"fecha": datetime.now().astimezone().isoformat(timespec="seconds"), "app": app or "",
                        "palabras": palabras, "fuente": fuente})
+        seg = tomar_duracion()
+        if seg:
+            lineas[-1]["segundos"] = seg
         fd = os.open(ruta, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as f:
             f.write("".join(json.dumps(l, ensure_ascii=False) + "\n" for l in lineas))

@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+# Pruebas de voz_fila (la fila de las manos de Lexa): orden, «pará», procesos muertos y que nada se rechace.
+# Corre en un XDG_RUNTIME_DIR propio: no toca la fila real.
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+RT = tempfile.mkdtemp(prefix="fila-")
+os.environ["XDG_RUNTIME_DIR"] = RT
+sys.path.insert(0, BIN)
+import voz_fila  # noqa: E402
+
+ok = mal = 0
+SALIDA = os.path.join(RT, "orden.txt")
+
+
+def chequear(nombre, cond, detalle=""):
+    global ok, mal
+    if cond:
+        ok += 1
+        print(f"✅ {nombre}")
+    else:
+        mal += 1
+        print(f"❌ {nombre} {detalle}")
+
+
+HIJO = f'''
+import os, sys, time
+sys.path.insert(0, {BIN!r})
+import voz_fila
+nombre, dura = sys.argv[1], float(sys.argv[2])
+avisos = []
+try:
+    with voz_fila.turno("prueba", nombre, avisos.append):
+        with open({SALIDA!r}, "a") as f: f.write(f"empieza {{nombre}}\\n")
+        time.sleep(dura)
+        with open({SALIDA!r}, "a") as f: f.write(f"termina {{nombre}}\\n")
+except voz_fila.Cancelado as e:
+    with open({SALIDA!r}, "a") as f: f.write(f"cancelado {{nombre}}\\n")
+with open({SALIDA!r}, "a") as f: f.write(f"aviso {{nombre}} {{len(avisos)}}\\n")
+'''
+
+
+def hijo(nombre, dura):
+    return subprocess.Popen([sys.executable, "-c", HIJO, nombre, str(dura)])
+
+
+def lineas():
+    try:
+        with open(SALIDA) as f:
+            return [x.strip() for x in f if x.strip()]
+    except OSError:
+        return []
+
+
+def limpiar():
+    for x in (SALIDA, voz_fila.FILA, voz_fila.VACIAR):
+        if os.path.exists(x):
+            os.remove(x)
+
+
+# 1. tres pedidos casi juntos: uno por vez, en el orden en que llegaron, y ninguno rechazado
+limpiar()
+ps = []
+for i, n in enumerate("ABC"):
+    ps.append(hijo(n, 0.6))
+    time.sleep(0.15)
+for p in ps:
+    p.wait(timeout=20)
+L = [x for x in lineas() if not x.startswith("aviso")]
+chequear("tres pedidos: se hacen los tres", L.count("termina A") + L.count("termina B") + L.count("termina C") == 3, L)
+chequear("tres pedidos: en orden de llegada", L == ["empieza A", "termina A", "empieza B", "termina B", "empieza C", "termina C"], L)
+avisos = {x.split()[1]: int(x.split()[2]) for x in lineas() if x.startswith("aviso")}
+chequear("el primero no avisa de espera", avisos.get("A") == 0, avisos)
+chequear("los que esperan avisan una sola vez", avisos.get("B") == 1 and avisos.get("C") == 1, avisos)
+chequear("la fila queda vacía", voz_fila.lista() == [])
+chequear("las manos quedan libres", not voz_fila.trabajando())
+
+# 2. «pará» con uno trabajando y dos esperando: los que esperan se van
+limpiar()
+a = hijo("A", 1.5)
+time.sleep(0.3)
+b, c = hijo("B", 0.2), hijo("C", 0.2)
+time.sleep(0.5)
+chequear("mientras trabaja: trabajando() es True", voz_fila.trabajando())
+chequear("mientras trabaja: dos en la fila", len(voz_fila.lista()) == 2, voz_fila.lista())
+voz_fila.frenar_todo()
+for p in (a, b, c):
+    p.wait(timeout=20)
+L = lineas()
+chequear("pará: los que esperaban se cancelan", "cancelado B" in L and "cancelado C" in L, L)
+chequear("pará: no arrancan después", "empieza B" not in L and "empieza C" not in L, L)
+
+# 3. un pedido nuevo después del «pará» sí anda (el pará no queda pegado)
+limpiar()
+voz_fila.frenar_todo()
+time.sleep(0.05)
+d = hijo("D", 0.1)
+d.wait(timeout=10)
+chequear("después del pará, un pedido nuevo anda", "termina D" in lineas(), lineas())
+
+# 4. un proceso muerto en la fila no la traba
+limpiar()
+os.makedirs(voz_fila.RUN, exist_ok=True)
+muerto = subprocess.Popen([sys.executable, "-c", "pass"])
+muerto.wait()
+with open(voz_fila.FILA, "w") as f:
+    json.dump([{"id": "0-muerto", "pid": muerto.pid, "quien": "x", "pedido": "x", "t": 0}], f)
+e = hijo("E", 0.1)
+e.wait(timeout=10)
+chequear("un muerto en la fila no traba", "termina E" in lineas(), lineas())
+
+# 5. un proceso que muere trabajando suelta las manos (el lock es del sistema)
+limpiar()
+f = hijo("F", 30)
+time.sleep(0.4)
+f.kill()
+f.wait()
+g = hijo("G", 0.1)
+g.wait(timeout=10)
+chequear("si muere trabajando, el siguiente arranca", "termina G" in lineas(), lineas())
+
+# 6. esperar_turno (pasarle el pedido al piloto abierto) respeta la fila y listo()
+limpiar()
+h = hijo("H", 0.8)
+time.sleep(0.2)
+t0 = time.monotonic()
+listo = {"n": 0}
+
+
+def todavia_no():
+    listo["n"] += 1
+    return listo["n"] > 3
+
+
+voz_fila.esperar_turno("web", "pasar", listo=todavia_no)
+espero = time.monotonic() - t0
+h.wait(timeout=10)
+chequear("esperar_turno espera a que termine la tarea", espero >= 0.5, f"{espero:.2f}")
+chequear("esperar_turno espera a listo()", listo["n"] > 3)
+chequear("esperar_turno no se queda las manos", not voz_fila.trabajando())
+
+# 7. frenar_todo marca el freno del piloto que trabaja
+limpiar()
+dormido = subprocess.Popen(["sleep", "5"])
+with open(os.path.join(voz_fila.RUN, "escritorio-ocupado"), "w") as f:
+    f.write(str(dormido.pid))
+chequear("frenar_todo dice que había algo", voz_fila.frenar_todo())
+chequear("frenar_todo deja el freno del escritorio", os.path.exists(os.path.join(voz_fila.RUN, "escritorio-freno")))
+chequear("frenar_todo no frena el piloto web si no trabaja", not os.path.exists(os.path.join(voz_fila.RUN, "piloto-freno")))
+dormido.kill()
+
+print(f"\nfila {ok}/{ok + mal}" + (" OK" if not mal else ""))
+sys.exit(1 if mal else 0)

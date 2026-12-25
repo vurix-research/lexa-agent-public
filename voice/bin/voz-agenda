@@ -6,7 +6,7 @@
 #   voz-agenda deshacer|ordenar
 #   voz-agenda confirmar si|no
 #   voz-agenda responder Q
-# Alta: tarjeta con título/día/hora y guarda a los 3 s o con Sí (CAL_CONFIRMAR_AGREGAR=si|no, defecto si).
+# Alta: tarjeta con título/día/hora y guarda a los 3 s o con Sí (CAL_CONFIRMAR_AGREGAR=si|no, defecto si; vale también para mover). Borrar pregunta siempre.
 # Mover/borrar: siempre Sí/No (sin contestar = No). Si falta la hora, pregunta "¿A qué hora?".
 # Si hay varios eventos, lista y pide cuál. VOZ_AGENDA_PRUEBA=1 no habla ni espera: anota en VOZ_AGENDA_LOG.
 # J16: después de preguntar la hora, voz-reescuchar abre la escucha sola (como F12). No en Sí/No ni "cuál".
@@ -217,6 +217,12 @@ def _flow_json(args):
             data = json.loads(texto)
         except ValueError:
             data = None
+    if rc == 0 and args[:1] == ["cal"] and args[1:2] and args[1] in ("agregar", "mover", "borrar"):
+        try:   # para "volvé como estaba": este cambio se hizo de verdad
+            import voz_volver
+            voz_volver.marcar_calendario()
+        except OSError:
+            pass
     return rc, data, (err or out or "").strip()
 
 
@@ -418,58 +424,187 @@ def _norm(s):
     return " ".join(re.sub(r"[^\w\s:]", " ", s).split())
 
 
+# --- Día y hora dichos, en español o inglés. Misma regla que la app (cal_parse) para agendar: de 1 a 7 sin aclarar es
+# la tarde. "11 de la mañana" es un momento del día, nunca el día de mañana (2026-12-22: movía el evento al día siguiente).
+_DOW_TODOS = {**_DOW, "monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3, "friday": 4, "saturday": 5, "sunday": 6}
+_DIA_ES = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+_MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+_HORAS = {**{k: h for k, h in _HORA_PAL.items() if k not in ("un", "mediodia", "medianoche")}, "one": 1, "two": 2, "three": 3,
+          "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12}
+_MINUTOS = {"media": 30, "cuarto": 15, "cinco": 5, "diez": 10, "veinte": 20, "veinticinco": 25}
+_DOW_RE = "(?:" + "|".join(_DOW_TODOS) + ")"
+_H_RE = r"(?:\d{1,2}|" + "|".join(_HORAS) + ")"
+_RE_MOMENTO = re.compile(
+    r"\b(?:de|por|a|en)\s+la\s+(manana|tarde|noche|madrugada)\b|\b(?:in|at)\s+(?:the\s+)?(morning|afternoon|evening|night)\b|"
+    r"\b(?:esta\s+(tarde|noche)|(tonight))\b|(?:(?<=\d)|\b)\s*\b([ap])\s?m\b|(?<=\d)([ap])m\b")
+_RE_HORA_DICHA = re.compile(
+    r"\b(?:a\s+las?|las?|at|to)\s+(" + _H_RE + r")(?:\s*[:h]\s*(\d{2})\b|\s+([0-5]\d)\b|\s+y\s+(\w+)|\s+menos\s+(\w+))?(?!\w)|"
+    r"\b(\d{1,2})[:h](\d{2})\b|\b(\d{1,2})\s*(?:hs|horas?)\b|\b(mediodia|noon)\b|\b(medianoche|midnight)\b")
+_RE_FECHA = re.compile(r"\b(?:el|al|the|" + _DOW_RE + r")\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s+de\s+(" + "|".join(_MESES) + r"))?(?!\s*(?:hs|horas?|[:h]\d))\b")
+# Dónde empieza el "cuándo" en "mové X al viernes a las 11": un conector seguido de un día o una hora, o el día suelto.
+_FIN_NUM = r"(?=\s*(?:$|[ap]\s?m\b|hs\b|horas?\b|y\s|de\s+la\s|el\s|al\s|on\s|manana\b|tomorrow\b|" + _DOW_RE + r"))"
+_DIA_INI = (r"(?:(?:el|the|next|this|este|proximo)\s+)*(?:" + _DOW_RE + r"|hoy|today|tonight|(?:pasado\s+)?manana|(?:the\s+)?day\s+after\s+tomorrow|"
+            r"tomorrow|esta\s+(?:tarde|noche))\b")
+_RE_CUANDO = re.compile(
+    r"\s+(?:para|to|until|hasta|al|a|at|on|for)\s+(?=" + _DIA_INI + r"|(?:el\s+|the\s+)?\d{1,2}(?:[:h]\d{2})?" + _FIN_NUM
+    + r"|(?:el\s+|the\s+)?\d{1,2}(?:st|nd|rd|th)?\s+(?:de\s+(?:" + "|".join(_MESES) + r")|a\s+las?)\b|(?:a\s+)?las?\s+" + _H_RE + r"\b|" + _H_RE
+    + r"\b" + _FIN_NUM + r"|(?:el\s+)?(?:mediodia|medianoche|noon|midnight)\b)|(?<!\sde)(?<!\sof)(?<!\sdel)\s+(?=" + _DIA_INI + ")")
+
+
+def _cuando(texto, ahora):
+    """(fecha o None, (hora, minuto) o None, aclaró mañana/tarde/noche, texto sin eso) de lo que dijo."""
+    t = " " + _norm(texto) + " "
+    momento, dia = None, None
+
+    def _saca(m):
+        nonlocal momento, dia
+        g = next(x for x in m.groups() if x)
+        momento = momento or {"morning": "manana", "a": "manana", "afternoon": "tarde", "p": "tarde", "evening": "noche",
+                              "night": "noche", "tonight": "noche"}.get(g, g)
+        if m.group(3) or m.group(4):
+            dia = ahora.date()
+        return " "
+
+    t = _RE_MOMENTO.sub(_saca, t)
+    hm = None
+    m = _RE_HORA_DICHA.search(t)
+    if m:
+        g = m.groups()
+        if g[8]:
+            hm, momento = (12, 0), "tarde"
+        elif g[9]:
+            hm, momento = (0, 0), "madrugada"
+        else:
+            cual = g[0] or g[5] or g[7]
+            h = int(cual) if cual.isdigit() else _HORAS[cual]
+            mi = int(g[1] or g[2] or g[6] or 0)
+            fin = m.end()
+            if g[3]:
+                if g[3] in _MINUTOS or g[3].isdigit():
+                    mi = _MINUTOS.get(g[3]) or int(g[3])
+                else:
+                    fin = m.start(4)   # "a las 5 y avisame": eso no son minutos
+            elif g[4] and (g[4] in _MINUTOS or g[4].isdigit()):
+                h, mi = h - 1, 60 - (_MINUTOS.get(g[4]) or int(g[4]))
+            if 0 <= h <= 23 and 0 <= mi <= 59:
+                hm = (h, mi)
+            t = t[:m.start()] + " " + t[fin:]
+        if g[8] or g[9]:
+            t = t[:m.start()] + " " + t[m.end():]
+    if hm:
+        h, mi = hm
+        if momento in ("manana", "madrugada"):
+            h = 0 if h == 12 else h
+        elif momento == "tarde":
+            h = h + 12 if h < 12 else h
+        elif momento == "noche":
+            h = 0 if h == 12 else h + 12 if 6 <= h < 12 else h
+        elif 1 <= h <= 7:
+            h += 12
+        hm = (h, mi)
+
+    def _dias(n):
+        return ahora.date() + datetime.timedelta(days=n)
+
+    m = re.search(r"\b(?:pasado\s+manana|(?:the\s+)?day\s+after\s+tomorrow)\b", t)
+    if m:
+        dia = _dias(2)
+    if not m:
+        m = re.search(r"\b(?:manana|tomorrow)\b", t)
+        dia = _dias(1) if m else dia
+    if not m:
+        m = re.search(r"\b(?:hoy|today)\b", t)
+        dia = _dias(0) if m else dia
+    if not m:
+        m = re.search(r"\b(?:(?:el|este|this|on)\s+)?(?:(proximo|next)\s+)?(" + _DOW_RE + r")(\s+que\s+viene)?\b", t)
+        if m:
+            n = (_DOW_TODOS[m.group(2)] - ahora.weekday()) % 7
+            paso = hm and hm <= (ahora.hour, ahora.minute)
+            dia = _dias(7 if n == 0 and (m.group(1) or m.group(3) or paso) else n)
+    f = _RE_FECHA.search(t)
+    if f:   # "el 25", "viernes 25" o "sábado 2 de enero": manda la fecha
+        n, mes = int(f.group(1)), f.group(2)
+        a, me = ahora.year, _MESES.index(mes) + 1 if mes else ahora.month
+        for _ in range(13):
+            try:
+                c = datetime.date(a, me, n)
+            except ValueError:
+                c = None
+            if c and c >= ahora.date():
+                dia = c
+                t = t[:f.start()] + " " + t[f.end():]
+                break
+            if mes:
+                a += 1
+            else:
+                a, me = (a + 1, 1) if me == 12 else (a, me + 1)
+    elif m:
+        t = t[:m.start()] + " " + t[m.end():]
+    return dia, hm, bool(momento), " ".join(t.split())
+
+
+def _armar(dia, hm, ahora):
+    d = datetime.datetime(dia.year, dia.month, dia.day, hm[0], hm[1])
+    # La zona de ese día (cambio de hora), no la de hoy.
+    return d.replace(tzinfo=ahora.tzinfo) if os.environ.get("VOZ_AGENDA_AHORA") else d.astimezone()
+
+
+def _dia_habla(d, ahora):
+    """"hoy", "mañana" o "viernes 25" (con el mes si no es este)."""
+    n = (d.date() - ahora.date()).days
+    if n in (0, 1):
+        return ("hoy", "mañana")[n]
+    mes = "" if (d.year, d.month) == (ahora.year, ahora.month) else f" de {_MESES[d.month - 1]}"
+    return f"{_DIA_ES[d.weekday()]} {d.day}{mes}"
+
+
+def _hora_clara(d):
+    """"las 11 de la mañana", "la 1 y media de la tarde": sin dudas de si es de día o de noche."""
+    if (d.hour, d.minute) in ((0, 0), (12, 0)):
+        return "la medianoche" if d.hour == 0 else "las 12 del mediodía"
+    h = d.hour % 12 or 12
+    mi = {0: "", 15: " y cuarto", 30: " y media"}.get(d.minute, f" y {d.minute}")
+    mom = "madrugada" if d.hour < 6 else "mañana" if d.hour < 12 else "tarde" if d.hour < 20 else "noche"
+    return f"{'la' if h == 1 else 'las'} {h}{mi} de la {mom}"
+
+
 def entender(texto, ahora=None):
     """Preview local (título, día, hora) para la tarjeta. flow-lexa parsea de verdad al guardar."""
     ahora = ahora or _ahora()
-    t = _norm(texto)
-    dia = 0
-    etiqueta_dia = "hoy"
-    if re.search(r"\bpasado\s+manana\b", t):
-        dia, etiqueta_dia = 2, "pasado mañana"
-    elif re.search(r"\bmanana\b", t):
-        dia, etiqueta_dia = 1, "mañana"
-    elif re.search(r"\bhoy\b", t):
-        dia, etiqueta_dia = 0, "hoy"
-    else:
-        for nom, i in _DOW.items():
-            if re.search(rf"\b{nom}\b", t):
-                delta = (i - ahora.weekday()) % 7
-                dia, etiqueta_dia = delta, nom
-                break
-    hora = minuto = None
-    m = _RE_HORA.search(t)
-    if m:
-        if m.group(1) is not None:
-            hora, minuto = int(m.group(1)), int(m.group(2) or 0)
-        elif m.group(3) is not None:
-            hora, minuto = int(m.group(3)), int(m.group(4) or 0)
-        elif m.group(5) is not None:
-            hora, minuto = int(m.group(5)), 0
-        elif m.group(6):
-            hora, minuto = _HORA_PAL.get(_norm(m.group(6)), None), 0
-        if hora is not None and hora > 23:
-            hora = None
-    falta_hora = hora is None
-    inicio = None
-    if hora is not None:
-        inicio = (ahora + datetime.timedelta(days=dia)).replace(
-            hour=hora, minute=minuto or 0, second=0, microsecond=0)
-    titulo = _RE_SUCIO_TITULO.sub(" ", t)
-    titulo = re.sub(
-        r"\b(?:hoy|manana|pasado|lunes|martes|miercoles|jueves|viernes|sabado|domingo|"
-        r"a las|a la|\d{1,2}(?::\d{2})?|hs|horas?|una|dos|tres|cuatro|cinco|seis|"
-        r"siete|ocho|nueve|diez|once|doce)\b", " ", titulo)
-    titulo = " ".join(titulo.split()).strip() or "Evento"
-    titulo = titulo[:1].upper() + titulo[1:]
-    hora_txt = "" if falta_hora else (_hora_habla(inicio.isoformat()) if inicio else str(hora))
+    dia, hm, _, resto = _cuando(texto, ahora)
+    inicio = _armar(dia or ahora.date(), hm, ahora) if hm else None
+    if inicio and dia is None and inicio <= ahora:
+        inicio = _armar(ahora.date() + datetime.timedelta(days=1), hm, ahora)   # como la app: esa hora ya pasó
+    titulo = " ".join(_RE_SUCIO_TITULO.sub(" ", resto).split()).strip() or "Evento"
+    d = inicio or _armar(dia or ahora.date(), (0, 0), ahora)
     return {
-        "titulo": titulo,
-        "dia": etiqueta_dia,
-        "hora": hora_txt,
-        "falta_hora": falta_hora,
+        "titulo": titulo[:1].upper() + titulo[1:],
+        "dia": _dia_habla(d, ahora),
+        "hora": _hora_habla(inicio.isoformat()) if inicio else "",
+        "hora_clara": _hora_clara(inicio) if inicio else "",
+        "falta_hora": inicio is None,
         "inicio": inicio.isoformat() if inicio else "",
         "texto": texto,
     }
+
+
+_EN_ES = dict(zip(("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"),
+                  ("lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo")))
+
+
+def _para_flow(texto):
+    """El dictado como lo entiende `flow-lexa cal agregar`: ahí "viernes" sin "el" se ignoraba y agendaba para hoy."""
+    t = re.sub(r"\b(?:on\s+)?(?:(next)\s+)?(" + "|".join(_EN_ES) + r")\b",
+               lambda m: "el " + ("proximo " if m.group(1) else "") + _EN_ES[m.group(2).lower()], texto, flags=re.I)
+    t = re.sub(r"\btomorrow\b", "manana", t, flags=re.I)
+    t = re.sub(r"\bat\s+(?=\d)", "a las ", t, flags=re.I)
+    t = re.sub(r"\b(la una|las? [1-5](?::\d\d)?) de la noche\b", r"\1 de la madrugada", t, flags=re.I)
+    t = re.sub(r"\bdel\s+(?=(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)\b)", "el ", t, flags=re.I)
+    dow = r"(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)"
+    t = re.sub(r"\b(?:el\s+)?" + dow + r"\s+(?=\d{1,2}(?:\s+de\s+(?:" + "|".join(_MESES) + r"))?\b(?!\s*(?:hs|horas?|[:h]\d)))", "el ", t, flags=re.I)
+    t = re.sub(r"\blos\s+(?=" + dow + r"\b)", "el ", t, flags=re.I)
+    return re.sub(r"(?<!\bel )(?<!pr[oó]ximo )(?<!\beste )\b(lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)\b",
+                  r"el \1", t, flags=re.I)
 
 
 def _detalle(p):
@@ -478,7 +613,7 @@ def _detalle(p):
 
 
 def _agregar_real(texto):
-    rc, data, err = _flow_json(["cal", "agregar", texto])
+    rc, data, err = _flow_json(["cal", "agregar", _para_flow(texto)])
     if rc == 2 and isinstance(data, dict) and data.get("falta_hora"):
         guardar_pendiente({"tipo": "hora", "accion": "agregar", "texto": texto,
                            "titulo": data.get("titulo") or entender(texto)["titulo"]})
@@ -507,7 +642,7 @@ def cmd_agregar(texto):
         return 0
     if confirmar_agregar():
         guardar_pendiente({"tipo": "agregar", "accion": "agregar", "texto": texto, **p})
-        pregunta = f"¿Agendo {p['titulo']} {p['dia']} a las {p['hora']}?"
+        pregunta = f"¿Agendo {p['titulo']} {p['dia']} a {p['hora_clara']}?"
         if not confirmar(pregunta, detalle=_detalle(p), segs=3, default_si=True, ident="lexa"):
             borrar_pendiente()
             decir("Cancelado.")
@@ -525,14 +660,12 @@ def _buscar(q):
 
 
 def _partir_cuando(texto):
-    t = (texto or "").strip()
-    m = re.search(r"\s+para\s+", t, re.I)
-    if m:
-        return t[:m.start()].strip(), t[m.end():].strip()
-    m = re.search(r"\s+a\s+las?\s+", t, re.I)
-    if m:
+    """("mové X", "al viernes a las 11"): corta donde empieza el día o la hora."""
+    t = " " + _norm(texto)
+    m = _RE_CUANDO.search(t)
+    if m and t[:m.start()].strip():
         return t[:m.start()].strip(), t[m.start():].strip()
-    return t, ""
+    return t.strip(), ""
 
 
 def _limpiar_query(q):
@@ -562,23 +695,41 @@ def _elegir_eventos(evs, pregunta):
 
 
 def _inicio_mover(cuando, base=None):
-    p = entender((cuando or "") or "a las 0", ahora=base or _ahora())
-    if p.get("inicio") and not p.get("falta_hora"):
-        return p["inicio"]
-    if base and cuando:
-        p2 = entender(cuando, ahora=base)
-        if p2.get("inicio") and not p2.get("falta_hora"):
-            return p2["inicio"]
-    return ""
+    """ISO nuevo. El día se cuenta desde hoy; sin día queda el del evento, y sin hora, la que tenía."""
+    ahora = _ahora()
+    dia, hm, aclaro, _ = _cuando(cuando or "", ahora)
+    if dia is None and hm is None:
+        return ""
+    if base is None and (dia is None or hm is None):
+        return ""
+    if hm is None and aclaro:
+        return ""   # "a la noche" sin hora: se pregunta, no se deja la que tenía
+    if base is not None:
+        base = base.astimezone(ahora.tzinfo) if os.environ.get("VOZ_AGENDA_AHORA") else base.astimezone()
+        if hm and not aclaro and 13 <= hm[0] <= 19 and base.hour < 8 \
+                and not re.search(r"\b1[3-9]\b", _norm(cuando)):
+            hm = (hm[0] - 12, hm[1])   # algo que ya era de madrugada (un vuelo a las 5) "a las 6" sigue siendo a la mañana
+        if hm and not aclaro and dia is None and 8 <= hm[0] <= 11 and base.hour >= 18:
+            hm = (hm[0] + 12, hm[1])   # la cena de las 8 "a las 9" sigue siendo de noche
+    return _armar(dia or base.date(), hm or (base.hour, base.minute), ahora).isoformat()
+
+
+_RE_DIA_VIEJO = re.compile(r"\s+(?:del?|on|from)\s+((?:pasado\s+)?manana|hoy|today|tomorrow|" + _DOW_RE + r")$")
 
 
 def cmd_mover(texto, es_hora=False):
     query, cuando = _partir_cuando(texto)
+    viejo = _RE_DIA_VIEJO.search(query)   # "la reunión del lunes para el martes": cuál es, no a dónde va
+    if viejo:
+        query = query[:viejo.start()]
     query = _limpiar_query(query) or _limpiar_query(texto)
     if not query:
         decir("¿Qué evento muevo?")
         return 1
     evs = _buscar(query)
+    if viejo and len(evs) > 1:
+        dia = _cuando(viejo.group(1), _ahora())[0]
+        evs = [e for e in evs if (_parse_iso(e.get("inicio")) or _ahora()).date() == dia] or evs
     ev = _elegir_eventos(evs, "mover" if not es_hora else "hora")
     if ev is None:
         if evs and len(evs) > 1:
@@ -591,20 +742,23 @@ def cmd_mover(texto, es_hora=False):
 
 
 def _mover_uno(ev, cuando, texto):
-    base = _parse_iso(ev.get("inicio") or "") or _ahora()
-    ini = _inicio_mover(cuando, base=base)
+    ini = _inicio_mover(cuando, base=_parse_iso(ev.get("inicio") or ""))
     if not ini:
         guardar_pendiente({
-            "tipo": "hora", "accion": "mover", "texto": texto,
+            "tipo": "hora", "accion": "mover", "texto": texto, "inicio": ev.get("inicio") or "",
+            "todo_el_dia": bool(ev.get("todo_el_dia")),
             "id": ev.get("id") or "", "titulo": _titulo(ev), "cuando": cuando,
         })
         _pregunta_hora()
         return 0
     tit = _titulo(ev)
-    h = _hora_habla(ini)
-    pregunta = f"¿Muevo {tit} a las {h}?"
+    d = _parse_iso(ini)
+    dia = _dia_habla(d, _ahora())
+    # Siempre con el día y el momento: "a las 11" a secas escondía que se iba a otro día.
+    hora = "" if ev.get("todo_el_dia") else f" a {_hora_clara(d)}"
+    a = "a" if dia in ("hoy", "mañana") else "al"
     guardar_pendiente({"tipo": "mover", "id": ev.get("id"), "inicio": ini, "titulo": tit})
-    if not confirmar(pregunta, detalle=tit, segs=15, default_si=False, ident="lexa"):
+    if confirmar_agregar() and not confirmar(f"¿Muevo {tit} {a} {dia}{hora}?", detalle=tit, segs=15, default_si=False, ident="lexa"):
         borrar_pendiente()
         decir("Cancelado.")
         return 0
@@ -613,7 +767,7 @@ def _mover_uno(ev, cuando, texto):
     if rc != 0:
         decir(err or "No pude moverlo.")
         return 1
-    decir(f"Listo, {tit} a las {h}.")
+    decir(f"Listo, {tit} quedó {'para' if a == 'a' else 'el'} {dia}{hora}.")
     return 0
 
 
@@ -743,7 +897,9 @@ def cmd_responder(texto):
     tipo = p.get("tipo")
     if tipo == "hora":
         hora = (texto or "").strip()
-        if not _RE_HORA.search(_norm(hora)) and not re.search(r"\d", hora):
+        if re.fullmatch(_H_RE + r"(?:[:h]\d{2})?(?:\s+(?:y|de|menos)\s.*)?", _norm(hora)):
+            hora = "a las " + _norm(hora)   # contestó "5" o "cinco y media"
+        if not any(_cuando(hora, _ahora())[:2]) and not _RE_HORA.search(_norm(hora)) and not re.search(r"\d", hora):
             borrar_pendiente()  # no contestó la hora: se cancela, nunca se vuelve a preguntar en bucle
             decir("Listo, no agendé nada.")
             return 0
@@ -751,7 +907,8 @@ def cmd_responder(texto):
         if p.get("accion") == "agregar":
             return cmd_agregar((p.get("texto") or "") + " " + hora)
         if p.get("accion") == "mover" and p.get("id"):
-            fake = {"id": p.get("id"), "titulo": p.get("titulo"), "inicio": p.get("inicio") or ""}
+            fake = {"id": p.get("id"), "titulo": p.get("titulo"), "inicio": p.get("inicio") or "", "todo_el_dia": p.get("todo_el_dia")}
+            hora = ((p.get("cuando") or "") + " " + hora).strip()   # "a mañana a la noche" + "a las 9"
             return _mover_uno(fake, hora, hora)
         return cmd_mover((p.get("texto") or "") + " " + hora)
     if tipo == "ambiguo":

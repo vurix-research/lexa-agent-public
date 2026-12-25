@@ -65,7 +65,7 @@ ok("ollama sin key sigue andando", v.proveedor_activo() == "ollama" and v.leer_k
 env(LEXA_ANTHROPIC_KEY="sk-ant-vieja")
 c = v.config_ia()
 ok("compat anthropic", c["proveedor"] == "anthropic" and c["key"] == "sk-ant-vieja" and v.leer_key() == "sk-ant-vieja")
-ok("modelos anthropic intactos", v.modelo_rapido() == v.MODELO_HAIKU_DEFAULT and v.modelo_charla() == v.MODELO_SONNET_DEFAULT)
+ok("modelos anthropic intactos", v.modelo_rapido() == v.MODELO_HAIKU_DEFAULT and v.modelo_charla() == v.MODELO_CHARLA_DEFAULT)
 
 # 3 modelos por proveedor
 env(LEXA_IA_PROVEEDOR="gemini", LEXA_IA_KEY="AIzaX")
@@ -165,6 +165,23 @@ v._pedir = pedir
 res = v.consultar("sys", [{"role": "user", "content": "hola"}], web_search=True, registrar=False)
 ok("anthropic: web_search + cache + modelo", cap["b"]["tools"][0]["name"] == "web_search" and cap["b"]["system"][0]["cache_control"] == {"type": "ephemeral"}
    and cap["b"]["model"] == "claude-haiku-5-5" and cap["k"] == "sk-ant-x" and res["texto"] == "hey")
+
+# 10 la cuenta: clave, saldo y límite se dicen en palabras, sin códigos, y la app se entera
+import json, tempfile as _tmp
+os.environ["XDG_RUNTIME_DIR"] = _dir = _tmp.mkdtemp()
+_nota = os.path.join(_dir, "voz", "ia-cuenta.json")
+for prov, cod, det, motivo in (("anthropic", 400, "Your credit balance is too low to access the Anthropic API", "saldo"), ("anthropic", 402, "", "saldo"),
+                               ("openai", 429, '{"error":{"code":"insufficient_quota"}}', "saldo"), ("openai", 429, "credit_balance_exhausted", "saldo"),
+                               ("openai", 429, "Rate limit reached for requests", "limite"), ("gemini", 429, "RESOURCE_EXHAUSTED", "limite"),
+                               ("gemini", 400, "Please pass a valid API key", "clave"), ("openrouter", 401, "User not found.", "clave")):
+    e = v.error_http(prov, cod, det)
+    ok(f"{prov} {cod}: {motivo}", isinstance(e, v.ErrorCuenta) and e.motivo == motivo and str(cod) not in str(e)
+       and json.load(open(_nota))["motivo"] == motivo, repr(e))
+for prov, cod, det in (("anthropic", 503, "x"), ("gemini", 400, "bad request"), ("compatible", 401, "no")):
+    e = v.error_http(prov, cod, det)
+    ok(f"{prov} {cod}: error común, con su código", not isinstance(e, v.ErrorCuenta) and f"error ({cod})" in str(e), repr(e))
+v.consultar("s", [{"role": "user", "content": "hola"}], registrar=False)
+ok("cuando contesta, se olvida el problema", not os.path.exists(_nota))
 
 print("\nFALLARON:", fallos) if fallos else print("\nTodo OK")
 sys.exit(1 if fallos else 0)

@@ -156,6 +156,7 @@ purgar_extras() {
     else rm -rf "$HOME/.local/share/voz/piper"; echo "   $(t "quitado $HOME/.local/share/voz/piper" "removed $HOME/.local/share/voz/piper")"; fi
   fi
   quitar "$HOME/.local/share/voz-lexa/pastilla/sitecustomize.py"
+  quitar "$HOME/.local/share/voz-lexa/pastilla/respaldo_dictado.py"
   quitar "$HOME/.local/share/voz-lexa/labwc/wtype"
   [ "$DRY" -eq 1 ] || rmdir "$HOME/.local/share/voz-lexa/pastilla" "$HOME/.local/share/voz-lexa/labwc" \
     "$HOME/.local/share/voz-lexa" 2>/dev/null || true
@@ -200,6 +201,7 @@ listar_restos() {
   echo "$(t "Quedó en tu máquina (no lo borra este desinstalador sin --purge, o nunca):" "Left on your machine (this uninstaller does not delete it without --purge, or ever):")"
   for p in "$CFG_HOME/voz" "$HOME/.local/share/flow-lexa" "$HOME/.local/share/voz/piper" \
            "$HOME/.local/share/voz-lexa/pastilla/sitecustomize.py" \
+           "$HOME/.local/share/voz-lexa/pastilla/respaldo_dictado.py" \
            "$CFG_HOME/pipewire/pipewire.conf.d/60-lexa-sin-eco.conf" \
            "$CFG_HOME/wireplumber/wireplumber.conf.d/51-lexa-parlantes.conf"; do
     [ -e "$p" ] && { echo "   $p"; hay=1; }
@@ -218,7 +220,7 @@ listar_restos() {
     done
     [ -e "$UNITS/hyprwhspr.service" ] && echo "   $(t "antes:" "first:") systemctl --user disable --now hyprwhspr.service"
   fi
-  for p in /etc/modules-load.d/lexa-uinput.conf /usr/local/bin/ydotool /usr/local/bin/ydotoold; do
+  for p in /etc/modules-load.d/lexa-uinput.conf /etc/udev/rules.d/70-lexa-uinput.rules /usr/local/bin/ydotool /usr/local/bin/ydotoold; do
     [ -e "$p" ] && { echo "   $p   (sudo rm -f $p)"; hay=1; }
   done
   for p in /usr/local/lib*/libgtk4-layer-shell* /usr/local/lib*/girepository-1.0/Gtk4LayerShell-* \

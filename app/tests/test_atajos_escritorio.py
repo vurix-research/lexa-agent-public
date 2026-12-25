@@ -245,10 +245,12 @@ def test_instalar_en_kde_sin_kglobalaccel_da_la_lista(monkeypatch=None):
 def test_distro_comandos():
     w = lambda nombres: (lambda x: "/usr/bin/" + x if x in nombres else None)  # noqa: E731
     assert distro.gestor(w({"apt-get"})) == "apt"
-    assert distro.comando_instalar("ydotool", w({"dnf"})) == "sudo dnf install ydotool"
-    assert distro.comando_instalar("python-cairo", w({"apt-get"})) == "sudo apt install python3-gi-cairo"
+    assert distro.comando_instalar("ydotool", w({"dnf"})) == "sudo dnf install -y ydotool"
+    assert distro.comando_instalar("python-cairo", w({"apt-get"})) == "sudo apt install -y python3-gi-cairo"
     assert distro.comando_hyprwhspr(w({"pacman", "yay"})) == "yay -S hyprwhspr"
-    assert "hyprwhspr.com/install.sh" in distro.comando_hyprwhspr(w({"zypper"}))
+    assert distro.comando_hyprwhspr(w({"zypper", "curl"})) == "curl -fsSL https://hyprwhspr.com/install.sh | bash"
+    # Ubuntu 26.04 recién instalado trae wget pero no curl
+    assert distro.comando_hyprwhspr(w({"apt-get", "wget"})) == "wget -qO- https://hyprwhspr.com/install.sh | bash"
 
 
 class CinnamonFalso:

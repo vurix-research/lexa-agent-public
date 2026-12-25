@@ -77,10 +77,10 @@ def test_pistas_identicas_aviso_en_resumen_sin_duplicar():
 
 
 def test_sin_resumen_auto_no_manda_nada_a_la_ia():
-    """Por defecto la llamada queda transcripta y nada sale a la IA hasta tocar «Resumir con Lexa»."""
+    """Con el automático apagado queda transcripta y nada sale a la IA hasta pedirlo."""
     with tempfile.TemporaryDirectory(prefix="flow-lexa.") as tmp:
         _entorno(tmp)
-        os.environ.pop("FLOW_LEXA_RESUMIR_AUTO", None)
+        os.environ["FLOW_LEXA_RESUMIR_AUTO"] = "0"
         from flow_lexa import grabador, llamadas, resumen, transcribir
         llamados = []
         orig = resumen.resumir
@@ -98,6 +98,7 @@ def test_sin_resumen_auto_no_manda_nada_a_la_ia():
             })
         finally:
             resumen.resumir = orig
+            os.environ.pop("FLOW_LEXA_RESUMIR_AUTO", None)
         d = llamadas.obtener(lid)
         assert llamados == []
         assert (d["resumen"] or "") == ""

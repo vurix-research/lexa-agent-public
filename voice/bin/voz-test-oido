@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""El Oído elegido en Ajustes (VOZ_OIDO): a quién va el audio en el dictado y en la voz. Sin red, sin micrófono, sin gasto real."""
+import io
+import json
+import os
+import sys
+import tempfile
+import types
+
+D = tempfile.mkdtemp(prefix="voz-oido-")
+AQUI = os.path.dirname(os.path.realpath(__file__))
+os.environ.pop("VOZ_OIDO", None)
+os.environ["XDG_RUNTIME_DIR"] = D
+sys.path[:0] = [os.path.join(AQUI, "../../dictation/config/pill"), AQUI]
+import voz_oir  # noqa: E402
+
+rd = voz_oir.respaldo
+rd._log = lambda m: None
+rd.CONFIG, rd.CRED = os.path.join(D, "config.txt"), os.path.join(D, "cred")
+rd.SERVICIOS, rd.DURACION = os.path.join(D, "servicios.jsonl"), os.path.join(D, "dur")
+voz_oir.CONFIG = os.path.join(D, "hw.json")
+json.dump({"language": "es", "rest_endpoint_url": "https://api.groq.com/x"}, open(voz_oir.CONFIG, "w"))
+json.dump({"groq": "clave-groq", "openai": "clave-openai", "elevenlabs": "clave-eleven"}, open(rd.CRED, "w"))
+salidas, respuesta, bien, total = [], {}, 0, 0
+rd.local = lambda wav: salidas.append("compu") or "en la compu"
+voz_oir.whisper_local = lambda wav: None
+voz_oir.con_vocabulario = lambda t: t
+rd.cabe_nube = lambda m, s: respuesta.get("cabe", True)
+WAV = os.path.join(D, "a.wav")
+voz_oir.voz_audio.escribir(WAV, voz_oir.array("h", [0] * 32000))
+
+
+def abrir(req, timeout):
+    salidas.append((req.full_url.split("/")[2], {k.lower(): v for k, v in req.header_items()}, req.data))
+    if respuesta.get("falla"):
+        raise OSError("sin red")
+    return io.BytesIO(json.dumps({"text": " hola  mundo "}).encode())
+
+
+rd._abrir = abrir
+
+
+def ok(nombre, cond):
+    global bien, total
+    total += 1
+    bien += bool(cond)
+    print(("🟢 " if cond else "❌ ") + nombre + ("" if cond else f"  {[s if isinstance(s, str) else s[0] for s in salidas]}"))
+
+
+def elegir(m, **r):
+    open(rd.CONFIG, "w").write(f"# nota\nOTRA=1\nVOZ_OIDO={m}\n" if m else "")
+    salidas.clear()
+    respuesta.clear()
+    respuesta.update(r)
+
+
+def dictar():
+    def post(url, files=None, data=None, **kw):
+        salidas.append("GROQ")
+        return types.SimpleNamespace(status_code=200, text="groq", headers={}, json=lambda: {"text": "groq"})
+    real = types.SimpleNamespace(post=post, exceptions=types.SimpleNamespace(ConnectionError=OSError, Timeout=TimeoutError))
+    c = rd.Cliente(real, lambda a: salidas.append("compu") or "en la compu")
+    return c.post("https://api.groq.com/openai/v1/audio/transcriptions", files={"file": ("a.wav", open(WAV, "rb").read(), "audio/wav")},
+                  data={"model": "whisper-large-v3-turbo", "language": "es"}).json()["text"]
+
+
+def voz():
+    return voz_oir.con_respaldo(WAV, voz_oir.PRINCIPAL, lambda m: salidas.append("GROQ") or "groq")
+
+
+for vacio in ("", "cualquiera"):
+    elegir(vacio)
+    ok(f"sin elegir ({vacio!r}): Groq, como siempre", rd.oido() == "groq" and voz() == "groq" and salidas == ["GROQ"])
+for m, host, cab, valor, campo in (("openai", "api.openai.com", "authorization", "Bearer clave-openai", b'name="languages[]"\r\n\r\nes'),
+                                   ("eleven", "api.elevenlabs.io", "xi-api-key", "clave-eleven", b'name="language_code"\r\n\r\nes')):
+    for nombre, fn in (("dictado", dictar), ("voz", voz)):
+        elegir(m)
+        t = fn()
+        ok(f"{m}, {nombre}: va solo a su servicio, con su clave y el idioma",
+           t == "hola mundo" and len(salidas) == 1 and salidas[0][0] == host and salidas[0][1].get(cab) == valor
+           and campo in salidas[0][2] and b"clave-groq" not in salidas[0][2])
+        elegir(m, falla=True)
+        ok(f"{m}, {nombre}: si no anda, sigue en la compu y nunca en Groq", fn() == "en la compu" and [s if s == "compu" else s[0] for s in salidas] == [host, "compu"])
+        elegir(m, cabe=False)
+        ok(f"{m}, {nombre}: en el tope del mes no sale ningún pedido", fn() == "en la compu" and salidas == ["compu"])
+    ok(f"{m}: una sola lectura", voz_oir.con_cupo(voz_oir.PRINCIPAL) and not voz_oir.alcanza("whisper-large-v3", 1))
+for nombre, fn in (("dictado", dictar), ("voz", voz)):
+    elegir("compu")
+    ok(f"compu, {nombre}: el audio no sale", fn() == "en la compu" and salidas == ["compu"])
+elegir("compu")
+rd.local = lambda wav: salidas.append("compu") and None
+ok("compu: si la compu no pudo, tampoco sale ('' y no None)", voz() == "" and "GROQ" not in salidas)
+ok("compu: sin cupo afuera para nadie", not any(map(voz_oir.con_cupo, rd.PAREJA)))
+try:
+    voz_oir.groq(WAV)
+    ok("compu: pedir a Groq directo se niega", False)
+except voz_oir.SinServicio:
+    ok("compu: pedir a Groq directo se niega", True)
+filas = [json.loads(l) for l in open(rd.SERVICIOS)]
+ok("cada pedido queda anotado con su servicio", {f["servicio"] for f in filas} == {"oido_openai", "oido_eleven", "compu"} and all(f.get("segundos") == 2.0 for f in filas))
+sys.path.insert(0, os.path.join(AQUI, "../../service"))
+from lexa_bot import gasto  # noqa: E402
+import datetime  # noqa: E402
+usd = gasto.gasto_servicios_mes(dia=datetime.date.today(), servicios=filas)
+esperado = sum(1 for f in filas if f["servicio"] == "oido_openai") * 2 / 3600 * 0.27 + sum(1 for f in filas if f["servicio"] == "oido_eleven") * 2 / 3600 * 0.22
+ok("y suma al tope del mes", abs(usd - esperado) < 1e-7)
+print(f"\n{bien}/{total}")
+sys.exit(bien != total)

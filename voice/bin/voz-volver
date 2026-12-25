@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+""" "Lexa, volvé como estaba": repone lo que cambió la última orden (voz_volver.py). Repetirlo deshace la anterior. Sin IA.
+No cierra ventanas ni deshace mensajes enviados. voz-volver --de T0 (la app): solo si esa orden sigue siendo la última;
+sale con 1 si no volvió todo. Pruebas: VOZ_VOLVER_PRUEBA=1 imprime en vez de hacer."""
+import os
+import subprocess
+import sys
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+import voz_path  # noqa: F401,E402
+import voz_aviso  # noqa: E402
+import voz_volver  # noqa: E402
+
+PRUEBA = os.environ.get("VOZ_VOLVER_PRUEBA") == "1"
+
+
+def correr(*cmd):
+    if PRUEBA:
+        print("corro", *cmd)
+        return True
+    try:
+        return subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def ventana(orden, d, args=""):
+    import re
+    return bool(re.fullmatch(r"0x[0-9a-f]+", d)) and correr("hyprctl", "dispatch", f'hl.dsp.{orden}({{ window = "address:{d}"{args} }})')
+
+
+def activa():
+    import voz_ventanas
+    return (voz_ventanas.hypr("activewindow") or {}).get("address")
+
+
+def reponer(que, d, v):
+    mio = lambda n: os.path.join(BIN, n)
+    if que == "ws":
+        return ventana("window.move", d, f", workspace = {int(v)}, follow = false")
+    if que == "flota":
+        return ventana("window.float", d, f', action = "{"set" if v else "unset"}"')
+    if que == "completa":
+        # Primero se saca lo que tenga ahora y después se pone lo de antes: pasar de maximizada a completa no es directo.
+        ok = all([ventana("window.fullscreen", d, f', mode = "{m}", action = "unset"') for m in ("maximized", "fullscreen")])
+        return ok if not v else ventana("window.fullscreen", d, f', mode = "{"maximized" if v == 1 else "fullscreen"}", action = "set"')
+    if que == "volumen":
+        return correr("wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{min(1.5, max(0, float(v))):.2f}")
+    if que == "mudo":
+        return correr("wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1" if v else "0")
+    if que == "brillo":
+        return correr("brightnessctl", "set", f"{max(1, int(v))}%")
+    if que == "foco":
+        return ventana("focus", d)
+    if que == "orden":
+        return v in voz_volver._INVERSA.values() and correr(mio("voz-media"), v.split()[1])
+    if que == "texto":   # Ctrl+Z solo si seguís en la misma ventana
+        return (PRUEBA or activa() == d) and correr(mio("voz-manos"), "tecla", "deshacer")
+    if que == "calendario":
+        return correr(mio("voz-agenda"), "deshacer")
+    return True
+
+
+def main():
+    de = float(sys.argv[2]) if sys.argv[1:2] == ["--de"] and len(sys.argv) > 2 else None
+    cambios, mal = voz_volver.ultimo(de), []
+    if not cambios:
+        msg = "No tengo nada para volver atrás."
+    else:
+        hechos = [(c[0], reponer(*c)) for c in cambios]
+        mal = [q for q, ok in hechos if not ok]
+        solo_nueva = all(q in ("nueva", "foco") for q, _ in hechos) and any(q == "nueva" for q, _ in hechos)
+        msg = "No pude volver todo como estaba." if mal else "Volví. La ventana que abrí la dejo abierta." if solo_nueva else "Listo, como estaba."
+    print(msg)
+    if not PRUEBA:
+        voz_aviso.aviso("Lexa", msg, id="lexa")
+    return 0 if cambios and not (mal and de is not None) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

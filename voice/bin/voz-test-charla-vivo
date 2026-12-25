@@ -14,12 +14,12 @@ def stub(d, nombre, cuerpo):
     p = os.path.join(d, nombre)
     with open(p, "w") as f: f.write("#!/bin/bash\n" + cuerpo + "\n")
     os.chmod(p, 0o755)
-def correr(audio, oidos, primera="Qué onda", hablar_seg=0.2, antes=None, term_en=None, silencio_cfg=15):
+def correr(audio, oidos, primera="Qué onda", hablar_seg=0.2, antes=None, term_en=None, silencio_cfg=15, respuesta="Respuesta larga, con coma. Y otra frase.", suena=False):
     d = tempfile.mkdtemp(prefix="vivo-", dir=os.environ.get("XDG_RUNTIME_DIR"))
     h = os.path.join(d, "hechos")
     sb = os.path.join(d, "bin"); os.mkdir(sb)
-    stub(sb, "voz-hablar", f'echo "voz $*" >> {h}; if [ "$1" = --flujo ]; then while read -r l; do echo "dice $l" >> {h}; done; fi; sleep {hablar_seg}')
-    for c in ("voz-media", "voz-ir-a", "voz-tarjeta", "setsid", "voz-indicador", "hyprctl"): stub(sb, c, f'echo "{c} $*" >> {h}')
+    stub(sb, "voz-hablar", f'echo "voz $*" >> {h}; if [ "$1" = --flujo ]; then {'touch "$VOZ_HABLAR_MARCA";' if suena else ''} while read -r l; do echo "dice $l" >> {h}; done; fi; sleep {hablar_seg}')
+    for c in ("voz-media", "voz-ventana", "voz-manos", "voz-ir-a", "voz-tarjeta", "setsid", "voz-indicador", "hyprctl"): stub(sb, c, f'echo "{c} $*" >> {h}')
     stub(sb, "pactl", 'echo "[]"')
     with open(os.path.join(d, "audio.raw"), "wb") as f: f.write(audio)
     with open(os.path.join(d, "mic.py"), "w") as f:
@@ -28,7 +28,7 @@ def correr(audio, oidos, primera="Qué onda", hablar_seg=0.2, antes=None, term_e
     stub(sb, "transcribir", f'n=$(cat {d}/n 2>/dev/null || echo 0); n=$((n+1)); echo $n > {d}/n; sed -n "${{n}}p" {d}/oidos')
     with open(os.path.join(d, "config.txt"), "w") as f: f.write(f"CHARLA_BURBUJA_SILENCIO={silencio_cfg}\n")
     st = os.path.join(d, "status"); open(st, "w").write("false\n")
-    e = {**os.environ, "PATH": sb + ":" + os.environ["PATH"], "VOZ_CHARLA_FAKE": "1", "VOZ_CHARLA_FAKE_RESPUESTA": "Respuesta larga, con coma. Y otra frase.",
+    e = {**os.environ, "PATH": sb + ":" + os.environ["PATH"], "VOZ_CHARLA_FAKE": "1", "VOZ_CHARLA_FAKE_RESPUESTA": respuesta,
          "VOZ_OIR_MIC": f"python3 {d}/mic.py {d}/audio.raw", "VOZ_OIR_TRANSCRIBIR": os.path.join(sb, "transcribir"), "VOZ_CONFIG": os.path.join(d, "config.txt"),
          "VOZ_CHARLA_DEBUG": os.path.join(d, "dbg"), "VOZ_CHARLA_LOG": os.path.join(d, "log"), "VOZ_CHARLA_LOCK": os.path.join(d, "lock"),
          "VOZ_CHARLA_HISTORIAL": os.path.join(d, "hist"), "VOZ_TARJETA": os.path.join(sb, "voz-tarjeta"), "VOZ_RECORDING_STATUS": st,
@@ -60,6 +60,18 @@ prueba("mezcla: y charla con el resto", "'una comedia'" in r["dbg"], r["dbg"])
 prueba("Lexa sola: Decime", "voz Decime." in r["h"], r["h"])
 prueba("voz sin texto: ¿Cómo?", "voz ¿Cómo?" in r["h"], r["h"] + r["dbg"])
 
+# Cerrar una ventana desde la burbuja (17/12 22:15 pedía F12): pregunta, el "sí" dicho la cierra; otra frase la descarta.
+r = correr(silencio(1) + voz(1) + silencio(2) + voz(1) + silencio(2), ["Sí, cerrala.", "chau"], primera="cerrá la ventana de Discord", hablar_seg=0.1)
+prueba("cerrar: pregunta sin pedir F12", "Cierro Discord? Decí «sí»" in r["h"] and "F12" not in r["h"], r["h"] + r["dbg"])
+prueba("cerrar: el sí dicho la cierra", "voz-ventana cerrar b64:ZGlzY29yZA==" in r["h"], r["h"] + r["dbg"])
+r = correr(silencio(1) + voz(1) + silencio(2) + voz(1) + silencio(2) + voz(1) + silencio(2), ["Poné pausa.", "Sí.", "chau"],
+           primera="cerrá la ventana de Discord", hablar_seg=0.1)
+prueba("cerrar: otra frase descarta la pregunta y un sí después no cierra", "voz-ventana cerrar" not in r["h"] and "pregunta de confirmación descartada" in r["dbg"],
+       r["h"] + r["dbg"])
+r = correr(silencio(1) + voz(1) + silencio(2), ["chau"], primera="cerrá la pestaña del LibreWolf", hablar_seg=0.1)
+prueba("22:15: cerrá la pestaña del LibreWolf la cierra", "voz-ventana enfocar b64:bGlicmV3b2xm" in r["h"] and "voz-manos tecla cerrar-pestana" in r["h"],
+       r["h"] + r["dbg"])
+
 # Silencio
 r = correr(silencio(5), [], silencio_cfg=2)
 prueba("sale por silencio", "segundos de silencio" in r["dbg"], r["dbg"] + r["err"])
@@ -83,6 +95,20 @@ time.sleep(0.2)
 vivos = subprocess.run(["pgrep", "-f", r["d"]], capture_output=True, text=True).stdout.split()
 prueba("TERM: el micrófono no queda abierto", not vivos, vivos)
 
+# 17/12: "¿puedes mover esta ventana…?" abría una charla que explicaba cómo pedirlo
+r = correr(silencio(9), [], primera="¿puedes mover esta ventana al workspace número 3?", silencio_cfg=15)
+prueba("orden: la hace", "voz-ventana mover - 3" in r["h"], r["h"] + r["dbg"])
+prueba("orden: callada, sin Listo ni charla", "voz " not in r["h"] and "dice " not in r["h"], r["h"])
+prueba("orden: deja de escuchar a los 6 s, no a los 15", "sale: 6 segundos de silencio" in r["dbg"], r["dbg"])
+LARGA = "Decime mové la ventana al workspace 3 y la muevo. Segunda. Tercera de más. Cuarta de más."
+r = correr(silencio(1.5) + voz(1) + silencio(2.5) + voz(1) + silencio(2), ["Ehm... mover la ventana al workspace 3.", "chau"], respuesta=LARGA)
+prueba("habla dos oraciones como mucho", "dice Segunda." in r["h"] and "de más" not in r["h"], r["h"])
+prueba("una orden que repite lo que dijo Lexa no es eco", "voz-ventana mover - 3" in r["h"], r["h"] + r["dbg"])
+r = correr(silencio(1.5) + voz(1) + silencio(4), ["No, pará, basta."])
+prueba("pará: se calla y cierra sin contestar", "sale: pará" in r["dbg"] and r["h"].count("voz --flujo") == 1, r["h"] + r["dbg"])
+r = correr(silencio(2.5) + voz(1) + silencio(2.5) + voz(1) + silencio(2), ["¿Qué me contás?", "chau"], primera="modo charla", respuesta=LARGA)
+prueba("modo charla: sin tope de oraciones", "dice Cuarta de más." in r["h"], r["h"] + r["dbg"])
+
 # Transcripción adelantada: se usa si la pausa cierra el turno, y se tira si seguís hablando
 os.environ["VOZ_OIR_ADELANTO"] = "1"
 r = correr(silencio(1) + voz(1.5, 9000) + silencio(1.5), ["Hola che.", "Hola che."], silencio_cfg=2)
@@ -90,6 +116,130 @@ prueba("adelanto: se usa al cerrar el turno", "adelanto usado" in r["dbg"] and "
 r = correr(silencio(1) + voz(1, 9000) + silencio(0.45) + voz(1, 9000) + silencio(1.5), ["Primera parte.", "Frase entera."], silencio_cfg=2)
 prueba("adelanto: seguir hablando lo descarta", "texto='Primera parte.'" not in r["dbg"] or "adelanto usado" not in r["dbg"], r["dbg"])
 os.environ.pop("VOZ_OIR_ADELANTO")
+
+# Cumplir una orden no le corta la frase que ya empezó (17/12: "nunca termina de arrancar")
+import importlib.util, types
+from importlib.machinery import SourceFileLoader
+_s = importlib.util.spec_from_loader("vivo_m", SourceFileLoader("vivo_m", os.path.join(BIN, "voz-modo-charla-vivo")))
+vm = importlib.util.module_from_spec(_s); _s.loader.exec_module(vm)
+def orden_en_charla(dicho, buf, hecha=True):
+    cortes, dichas = [], []
+    c = types.SimpleNamespace(turno_actual=1, hacer_orden=lambda *a, **k: hecha, callar=lambda: cortes.append(1), hizo_orden=hecha, larga=False, fallo="", avisar_tarea=lambda n: None)
+    f = object.__new__(vm.FlujoVivo)
+    f.charla, f.turno = c, 1
+    f.mudo, f.buf, f.dicho, f.oraciones, f.palabras, f.lleno, f.pedido, f.omitido = False, buf, dicho, 0, 0, False, "mové esto al 3", ""
+    f.retener, f.anuncio, f.tras_orden, f.t_primer_texto = False, "", False, 0
+    viejo, vm.vc.Flujo.decir = vm.vc.Flujo.decir, lambda self, t: dichas.append(t)
+    try:
+        vm.Charla.herramientas(c, 1, "mové esto al 3", [], f).orden("mové esto al 3")
+        despues = len(dichas)
+        f.decir("Listo.")
+    finally: vm.vc.Flujo.decir = viejo
+    return cortes, dichas[:despues], f.mudo, dichas[despues:]
+# 17/12 noche: "Dale, la muevo al workspace 2. Listo." -> primero la hace, después dice solo el resultado
+prueba("orden: el anuncio escrito antes de hacerla no se dice", orden_en_charla("", "Dale, la muevo al workspace 2.") == ([], [], False, ["Listo."]), orden_en_charla("", "Dale, la muevo al workspace 2."))
+prueba("orden: si ya dijo una frase entera, no agrega el anuncio ni nada más", orden_en_charla("Entiendo. ", "Lo hago ahora.") == ([], [], True, []), orden_en_charla("Entiendo. ", "Lo hago ahora."))
+prueba("orden: una frase que ya empezó a sonar la termina", orden_en_charla("Bueno, ya mismo ", "te la muevo.") == ([], ["te la muevo."], True, []), orden_en_charla("Bueno, ya mismo ", "te la muevo."))
+prueba("orden callada: si después contesta algo, se oye", orden_en_charla("", "")[:3] == ([], [], False))
+prueba("orden que no existe: tampoco se dice el anuncio", orden_en_charla("", "Dale, la muevo.", hecha=False)[1] == [])
+def retenido(pedazos, accion):
+    f = object.__new__(vm.FlujoVivo)
+    f.charla, f.turno = types.SimpleNamespace(turno_actual=1, hizo_orden=False, larga=False), 1
+    f.mudo, f.buf, f.dicho, f.oraciones, f.palabras, f.lleno, f.pedido, f.omitido = False, "", "", 0, 0, False, "cerrá esto", ""
+    f.retener, f.anuncio, f.tras_orden, f.t_primer_texto = accion, "", False, None
+    f.dichos, f.primera, f.tabla, f.empezo, f.proc = 0, True, False, True, None
+    dichas = []
+    viejo, vm.vc.Flujo.decir = vm.vc.Flujo.decir, lambda self, t: dichas.append(t)
+    try:
+        for x in pedazos: f(x)
+    finally: vm.vc.Flujo.decir = viejo
+    return dichas, f.buf
+prueba("pidió una acción: no habla hasta saber si la orden salió", retenido(["Dale. ", "La muevo al dos. ", "Ya va."], True) == ([], "Dale. La muevo al dos. Ya va."))
+prueba("charla común: sigue hablando frase por frase", retenido(["Dale. ", "La muevo al dos. "], False)[0] == ["Dale. ", "La muevo al dos. "])
+
+# 17/12: hablarle en el primer segundo quedaba como "eco" y no se callaba más
+r = correr(silencio(0.5) + voz(3, 6000) + silencio(3), ["chau"], hablar_seg=8, silencio_cfg=20, suena=True)
+prueba("interrumpir apenas arranca a hablar la corta", r["dbg"].count("interrumpida") == 1 and "sale: chau" in r["dbg"], r["dbg"])
+r = correr(silencio(1.2) + voz(1.2, 9000) + silencio(2) + voz(1) + silencio(1.5), ["Boludo, dejame hablar.", "chau"], hablar_seg=6, silencio_cfg=20)
+prueba("dejame hablar: se calla, no contesta y sigue escuchando", "cede" in r["dbg"] and "sale: chau" in r["dbg"] and "dejame" not in r["dbg"].split("cede")[1].split("\n", 1)[1], r["dbg"])
+
+def flujo(frases, pedido="qué onda", larga=False):
+    f = object.__new__(vm.FlujoVivo)
+    dichas = []
+    f.charla = types.SimpleNamespace(larga=larga, hizo_orden=False)
+    f.mudo, f.dicho, f.oraciones, f.palabras, f.lleno, f.pedido, f.omitido = False, "", 0, 0, False, pedido, ""
+    f.retener, f.anuncio, f.tras_orden = False, "", False
+    viejo, vm.vc.Flujo.decir = vm.vc.Flujo.decir, lambda self, t: dichas.append(t)
+    try:
+        for x in frases: f.decir(x)
+    finally: vm.vc.Flujo.decir = viejo
+    return " ".join(" ".join(dichas).split())
+LARGA25 = "Esta es una segunda oración bastante larga que tiene muchas más palabras de las que hacen falta para contestar bien."
+prueba("largo: la segunda oración no entra si se pasa", flujo(["Son diez palabras que entran bien en el tope puesto. ", LARGA25]) == "Son diez palabras que entran bien en el tope puesto.", flujo(["Son diez palabras que entran bien en el tope puesto. ", LARGA25]))
+prueba("largo: si pidió que le explique, entra", LARGA25 in flujo(["Son diez palabras que entran bien en el tope puesto. ", LARGA25], "explicame eso"))
+eterna = flujo(["palabra, " * 80 + "fin. "])
+prueba("largo: una oración eterna se corta", len(eterna.split()) <= 38 and eterna.endswith("."), eterna)
+ec = vm.Eco(os.path.join(tempfile.mkdtemp(), "eco.json"))
+for n in (50, 60, 4000, 55, 52):
+    ec.actual = [n] * 40; ec.termino(True)
+prueba("eco: una respuesta donde le hablaste encima no lo mueve", ec.nivel() == 55 and vm.Eco(ec.ruta).nivel() == 55, ec.ultimos)
+ec.actual = [900] * 40; ec.termino(False)
+prueba("eco: si la interrumpieron no aprende", ec.nivel() == 55)
+ec.era_eco([700] * 10)
+prueba("eco: si se cortó sola, sube", ec.nivel() >= 700, ec.ultimos)
+c = types.SimpleNamespace(hechos=[]); vm.Charla.anotar_hecho(c, "entrá a Wikipedia", "entra a wikipedia", "hecha")
+prueba("registro: sabe qué hizo", "entrá a Wikipedia" in vm.Charla.registro(c) and "ninguna" in vm.Charla.registro(types.SimpleNamespace(hechos=[])))
+
+# --- cancelar al interrumpir (2026-12-18): el vigilante corta la llamada en el próximo pedazo, con o sin voz
+c_int = types.SimpleNamespace(turno_actual=2)
+try:
+    vm.Vigilante(c_int, 1)("pedazo"); vigila_ok = False
+except vm.Cancelado:
+    vigila_ok = True
+vm.Vigilante(c_int, 2)("pedazo")
+prueba("cancelar: sin voz, un pedazo con turno cortado levanta Cancelado; con turno vigente no", vigila_ok)
+import voz_llm as _L
+_sim = []
+def _abrir(raw, cab, t):
+    class R:
+        status = 200
+        def __iter__(s):
+            for i, x in enumerate(["Hola ", "que ", "tal."]):
+                if i == 1: c_int.turno_actual = 3       # barge-in a mitad de la respuesta
+                yield b"data: " + json.dumps({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": x}}).encode() + b"\n"
+                _sim.append(x)
+    return R()
+import json as _json
+json = _json
+_viejo_abrir = _L._abrir_flujo
+_L._abrir_flujo = _abrir
+try:
+    c_int.turno_actual = 2
+    try:
+        _L._http_flujo({"model": "m", "max_tokens": 5, "messages": [{"role": "user", "content": "x"}]}, "k", 5, vm.Vigilante(c_int, 2))
+        corto = False
+    except vm.Cancelado:
+        corto = True
+finally:
+    _L._abrir_flujo = _viejo_abrir
+prueba("cancelar: la llamada en streaming se corta al primer pedazo tras el barge-in", corto and _sim == ["Hola "], _sim)
+nota_ok = False
+try:
+    c2 = types.SimpleNamespace(interrumpido="pregunta vieja", turno_actual=1)
+    nota = f'(Te interrumpieron mientras contestabas a: "{c2.interrumpido[:200]}".'
+    nota_ok = "interrumpieron" in nota
+except Exception:
+    pass
+prueba("cancelar: la nota de interrupción existe en el código", "Te interrumpieron mientras contestabas" in open(os.path.join(BIN, "voz-modo-charla-vivo"), encoding="utf-8").read() and nota_ok)
+# --- nota de cierre de una tarea: se dice cuando la charla no está contestando
+dichas_t = []
+c3 = types.SimpleNamespace(hilo=None, decir=lambda t, turno=None: dichas_t.append(t), turno_actual=1)
+c3.ocupada = lambda: False
+vm.Charla.avisar_tarea(c3, "Listo, terminé de algo.")
+for _ in range(50):
+    if dichas_t: break
+    time.sleep(0.02)
+prueba("tarea: la nota de cierre sale una vez, en una oración", dichas_t == ["Listo, terminé de algo."], dichas_t)
 
 print(f"vivo {ok}/{ok + mal} OK")
 sys.exit(0 if not mal else 1)

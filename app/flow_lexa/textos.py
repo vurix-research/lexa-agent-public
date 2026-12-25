@@ -53,7 +53,7 @@ NAV = (
     ("inicio", "Inicio", "go-home-symbolic"),
     ("lexa", "Lexa", "audio-input-microphone-symbolic"),
     ("agenda", "Agenda", "x-office-calendar-symbolic"),
-    ("grabaciones", "Grabaciones", "lexa-grabaciones-symbolic"),
+    ("grabaciones", "Conversaciones", "lexa-grabaciones-symbolic"),
     ("dictado", "Dictado", "document-open-recent-symbolic"),
 )
 NAV_PIE = (
@@ -63,13 +63,13 @@ NAV_PIE = (
 TITULO_PAGINA = {
     "inicio": "Inicio",
     "agenda": "Agenda",
-    "grabaciones": "Grabaciones",
+    "grabaciones": "Conversaciones",
     "dictado": "Dictado",
     "lexa": "Lexa",
     "ajustes": "Ajustes",
     # Claves viejas (CLI / voz / títulos de pestaña) → misma sección
-    "llamadas": "Grabaciones",
-    "notas": "Grabaciones",
+    "llamadas": "Conversaciones",
+    "notas": "Notas de voz",
     "tareas": "Tareas",
     "calendario": "Calendario",
     "historial": "Historial",
@@ -79,12 +79,12 @@ TITULO_PAGINA = {
     "estilos": "Estilos",
     "papelera": "Papelera",
     "general": "General",
-    "lexa_voz": "Voz y atajos",
-    "claves": "Claves API",
-    "atajos": "Atajos de teclado",
+    "lexa_voz": "Voz de Lexa",
+    "claves": "Conexiones",
+    "atajos": "Atajos",
     "uso": "Uso y gasto",
     "privacidad": "Privacidad",
-    "sistema": "Sistema",
+    "sistema": "Avanzado",
 }
 
 USO_GASTO_NAV = "Uso y gasto"
@@ -99,8 +99,8 @@ TECLA_F12 = "F12"
 TEMA_CLARO = "Claro"
 TEMA_OSCURO = "Oscuro"
 TEMA_SISTEMA = "Sistema"
-TRANSPARENTE = "Modo transparente"
-TRANSPARENTE_DET = "Se ve tu fondo de pantalla detrás. Funciona con claro y con oscuro."
+TRANSPARENTE = 'Fondo transparente'
+TRANSPARENTE_DET = 'Se ve tu fondo de pantalla detrás.'
 MODO_SILENCIO = "No molestar"
 MODO_SILENCIO_DET = "Sin sonido de recordatorios ni avisos hablados."
 ATAJO_CAMBIAR = "Cambiar"
@@ -111,8 +111,8 @@ LLAMADAS_ESTADO_IDLE = "Grabar"
 LLAMADAS_ESTADO_ON = "{tiempo}"
 LLAMADAS_NIVEL = "Nivel de audio"
 LLAMADAS_LISTA = "Grabaciones"
-GRABAR_TIT = "Grabar llamada"
-GRABAR_SUB = "Lexa la transcribe y la resume"
+GRABAR_TIT = "Grabar conversación"
+GRABAR_SUB = "Tocá acá cuando empiece. Al terminar te doy el resumen y las tareas."
 GRABACIONES_VACIO = "Todavía no hay grabaciones. Tocá Grabar arriba."
 LLAMADAS_VACIO = GRABACIONES_VACIO
 GRABACION_LISTA = "Grabación lista"
@@ -121,7 +121,7 @@ NOTAS_SUB = ""
 # --- Privacidad (Dictado, primer arranque, Ajustes) ---
 PRIVACIDAD = (
     "El audio del dictado y de la charla con Lexa se transcribe en Groq si cargaste su clave. "
-    "Lexa manda texto al proveedor de IA que elijas (por ejemplo Gemini o Claude). "
+    "Lexa manda texto a la IA que elijas (por ejemplo Gemini o Claude). "
     "La pantalla, los mails y las transcripciones de llamadas solo salen cuando los pedís. "
     "Una vez por día Lexa pregunta a GitHub si hay versión nueva (se apaga en Ajustes › General)."
 )
@@ -142,22 +142,42 @@ ACCION_IR = "Ir a {nombre}"
 # --- Estado del sistema ---
 ESTADO_SIST = "Estado del sistema"
 ESTADO_SIST_DET = "Micrófono, dictado, claves y servicios. Nunca muestra el valor de una clave."
+INST_DICTADO = 'Instalar el dictado'
+INST_DICTADO_DET = 'Lexa usa un programa gratis, hyprwhspr, para escribir lo que decís.\n\nSe abre una ventana que lo instala. Si pide la contraseña de tu compu, escribila ahí (no se ve mientras la escribís) y apretá Enter. Al terminar, Lexa sigue sola.'
+INST_DICTADO_SOLO = 'Lexa usa un programa gratis, hyprwhspr, para escribir lo que decís.\n\nTe va a pedir la contraseña de tu compu y lo instala sola: baja cerca de 1 GB y tarda entre 5 y 20 minutos. Podés seguir usando la compu.'
+INST_DICTADO_WEB = 'Lexa usa un programa gratis, hyprwhspr, para escribir lo que decís. En tu sistema se instala desde su página: seguí los pasos de ahí y después volvé a Lexa.'
+INST_DICTADO_FIN = 'Terminar de preparar el dictado'
+INST_DICTADO_FIN_DET = 'El programa del dictado ya está, falta prepararlo.\n\nSe abre una ventana con algunas preguntas. Si no sabés qué elegir, apretá Enter para dejar lo que propone.'
+INST_ESCRIBIR = 'Dejar que Lexa escriba por vos'
+INST_ESCRIBIR_DET = 'Falta un programa gratis, ydotool, que Lexa usa para pegar texto y apretar teclas.\n\nSe abre una ventana que lo instala. Escribí ahí la contraseña de tu compu (no se ve mientras la escribís) y apretá Enter. Al terminar, Lexa sigue sola.'
+INST_PERMISO = 'Dar permiso para usar el teclado'
+INST_PERMISO_DET = 'Para escribir por vos, Lexa necesita permiso para apretar teclas. No le deja leer lo que escribís. Los otros programas que abras también van a poder apretar teclas.\n\nSe abre una ventana que te pide la contraseña de tu compu (no se ve mientras la escribís). Al terminar, Lexa sigue sola.'
+INST_PERMISO_BOTON = 'Dar permiso'
+INST_VOZ = 'Instalar la voz de Lexa'
+INST_VOZ_DET = 'Falta el programa gratis que le da voz a Lexa. Funciona en tu compu, sin internet.\n\nSe abre una ventana que baja lo necesario. Puede tardar unos minutos.'
+INST_QUE_HACE = 'Ver qué se va a ejecutar'
+INST_BOTON = 'Instalar'
+INST_AHORA_NO = 'Ahora no'
+INST_SEGUI = 'Seguí en la ventana que se abrió.'
+INST_REENTRAR = 'Listo. Cerrá la sesión de la compu y volvé a entrar para que valga.'
+INST_NO_TERMINO = 'No se terminó de instalar. Podés probar de nuevo.'
+INST_SIN_VENTANA = 'No pude abrir la ventana. Te copié el comando: abrí la Terminal, pegalo y apretá Enter.'
+INST_VENTANA = 'Lexa está instalando lo que falta. Si pide la contraseña, escribila (no se ve) y apretá Enter.'
+INST_VENTANA_OK = 'Listo. Apretá Enter para cerrar esta ventana y volvé a Lexa.'
+INST_VENTANA_MAL = 'Algo no salió bien. Apretá Enter para cerrar y probá de nuevo desde Lexa.'
+ATAJO_MANUAL_TIT = 'Poner la tecla de Lexa'
+ATAJO_MANUAL_PASOS = 'Lexa no puede ponerla sola en tu escritorio, pero son tres pasos:\n\n1. Abrí la configuración de tu compu y buscá Teclado › Atajos.\n2. Agregá un atajo nuevo con la tecla F12.\n3. Donde pide el comando, pegá: voz --f12'
+ATAJO_MANUAL_COPIAR = 'Copiar el comando'
+ATAJO_MANUAL_COPIADO = 'Copiado. Pegalo en el atajo nuevo.'
 COMO_ARREGLAR = "Cómo arreglarlo"
-CARGAR_CLAVE = "Cargar clave"
-COMANDO_COPIADO = "Comando copiado"
+CARGAR_CLAVE = 'Conectar'
 
 # --- Claves API (Ajustes) ---
 CLAVES_ANTHROPIC = "Anthropic (Claude)"
-CLAVES_GROQ = "Transcripción (Groq)"
+CLAVES_GROQ = 'Dictado por voz (Groq)'
 CLAVES_GCAL = "Google Calendar"
 CLAVES_GCAL_SI = "Conectado"
 CLAVES_GCAL_NO = "No conectado"
-CLAVES_GCAL_PASOS = (
-    "1. Abrí Google Cloud y creá un proyecto (por ejemplo, Lexa).",
-    "2. Activá la API de Google Calendar.",
-    "3. Creá un ID de cliente de tipo Aplicación de escritorio.",
-    "4. Pegá acá el ID y el secreto, y tocá Conectar.",
-)
 CLAVES_ANTHROPIC_DESBLOQUEA = "Órdenes con F12, charla y resúmenes. La búsqueda web y el gasto en dólares funcionan solo con Claude."
 CLAVES_GROQ_DESBLOQUEA = "Pasa tu voz a texto: dictado y transcripción de grabaciones. Es Groq (no Grok) y tiene un plan gratis para empezar."
 CLAVES_GCAL_DESBLOQUEA = "Agenda con tu calendario"
@@ -165,38 +185,36 @@ CLAVES_AYUDA = "Las claves se guardan solo en esta compu y nunca se muestran com
 CLAVES_CIFRADAS = "Las claves se guardan cifradas en el llavero del sistema, solo en esta compu, y nunca se muestran completas."
 CLAVES_SIN_LLAVERO = ("Tu sistema no tiene llavero (gnome-keyring o KWallet): las claves se guardan SIN cifrar, "
                       "solo legibles por tu usuario. Instalá gnome-keyring y volvé a abrir Lexa para cifrarlas.")
-CLAVES_SIN_LLAVERO_AVISO = "Claves sin cifrar: tu sistema no tiene llavero. Lexa sigue andando igual (más en Ajustes › Claves)."
+CLAVES_SIN_LLAVERO_AVISO = "Claves sin cifrar: tu sistema no tiene llavero. Lexa sigue andando igual (más en Ajustes › Conexiones)."
 CLAVES_MIGRADAS = "Listo: tus claves ahora están cifradas en el llavero del sistema."
 CLAVES_SIN_CLAVE = "Sin claves la app funciona igual: agenda y tareas quedan locales."
 TECLA_LEXA_NOTA = "La tecla de Lexa se aplica en Hyprland."
-CLAVES_PROBAR = "Probar"
-CLAVES_GUARDAR = "Guardar"
 CLAVES_CAMPO_ANTHROPIC = "Clave de Anthropic"
-CLAVES_CAMPO_GROQ = "Clave de Groq"
-CLAVES_XAI = "Voz premium (xAI)"
-CLAVES_CAMPO_XAI = "Clave de xAI"
-ARRANQUE_XAI_DET = "Opcional: con clave de xAI, Lexa habla con una voz natural (Eve). Sin clave habla la voz local, robótica pero sin internet. Podés ponerla después en Ajustes › Claves."
+CLAVES_CAMPO_GROQ = 'Pegá la clave de Groq acá'
+CLAVES_XAI = 'Voz natural (xAI, opcional)'
+CLAVES_CAMPO_XAI = 'Pegá la clave de xAI acá'
+ARRANQUE_XAI_DET = "Opcional: con clave de xAI, Lexa habla con una voz natural (Eve). Sin clave habla la voz local, robótica pero sin internet. Podés ponerla después en Ajustes › Conexiones."
 CLAVES_XAI_DESBLOQUEA = "La voz de Lexa suena con Eve de xAI. Sin clave o sin activar, habla la voz local (robótica, sin internet). El texto que se lee viaja a xAI."
 CLAVES_XAI_SWITCH = "Hablar con la voz premium"
 CLAVE_XAI_CORTA = 'La clave de xAI es muy corta'
-IA_TIT = "Proveedor de IA"
+IA_TIT = 'La inteligencia de Lexa'
 IA_SIN_CLAVE = "Sin clave de IA, Lexa solo entiende comandos simples; la charla, los resúmenes y las órdenes más libres necesitan una."
-IA_CAMPO_CLAVE = "Clave de API (pegala acá)"
-IA_CAMPO_CLAVE_OPC = "Clave de API (opcional)"
+IA_CAMPO_CLAVE = 'Pegá la clave acá'
+IA_CAMPO_CLAVE_OPC = 'Clave (opcional)'
 IA_PROVEEDORES = ("Gemini", "Claude", "ChatGPT", "OpenRouter", "Ollama (local, sin clave)", "Otro compatible con OpenAI")  # mismo orden que claves.PROVEEDORES_IA
-IA_ELEGIR = "Elegí un proveedor…"
+IA_ELEGIR = 'Elegí una IA…'
 IA_ETIQ_GEMINI = "Gemini · Sugerido (nivel gratis)"
 IA_ETIQ_CLAUDE = "Claude · simple, muy buena calidad"
-IA_SUGERENCIA = "Sugerido: Google Gemini (lo más fácil, tiene nivel gratis). También Claude (simple, muy buena calidad), ChatGPT, OpenRouter u Ollama (local, gratis, sin clave)."
-IA_NO_CONFIGURADA = "No hay proveedor de IA configurado. Elegí uno en Ajustes → Claves (sugerido: Google Gemini, tiene nivel gratis; también Claude, OpenAI, OpenRouter u Ollama)."
+IA_SUGERENCIA = '¿No sabés cuál? Elegí Gemini: es de Google, lo más fácil y tiene nivel gratis. Al elegirla aparece un «?» con los pasos.'
+IA_NO_CONFIGURADA = 'Falta conectar una IA. Hacelo en Ajustes › Conexiones: Gemini, de Google, es gratis para empezar.'
 IA_CONSEGUIR_CLAVE = "Conseguir la clave de {nombre}"
 IA_DETECTADO = "Detectado: {nombre}"
 IA_URL = "Dirección (URL)"
 IA_AVANZADO = "Avanzado"
 IA_MODELO = "Modelo (opcional)"
-IA_CONFIGURADO = "{nombre} configurado ({mascara})"
-IA_CONFIGURADO_SIN = "{nombre} configurado"
-IA_ELEGI_PROVEEDOR = "Elegí un proveedor de IA."
+IA_CONFIGURADO = '{nombre} conectado ({mascara})'
+IA_CONFIGURADO_SIN = '{nombre} conectado'
+IA_ELEGI_PROVEEDOR = 'Primero elegí una IA de la lista.'
 CLAVE_IA_CORTA = "La clave es demasiado corta."
 IA_FALTA_URL = "Falta la dirección (URL) del servicio."
 GCAL_DESCONECTAR = "Desconectar"
@@ -204,9 +222,19 @@ GCAL_DESCONECTAR_PREG = "¿Desconectar Google Calendar?"
 GCAL_DESCONECTAR_DET = "Lexa deja de ver y crear eventos en tu calendario. Podés volver a conectarlo."
 CLAVES_OK = "Funciona"
 CLAVES_MALA = "Clave inválida"
-CLAVES_SIN_RED = "Sin conexión"
-CLAVES_GUARDADA = "Clave guardada ({mascara})"
-CLAVES_FALTA = "Pegá la clave y tocá Probar o Guardar."
+CLAVES_SIN_RED = 'No pude conectarme. Revisá internet y probá de nuevo.'
+CLAVES_GUARDADA = 'Conectado ({mascara})'
+CLAVE_ABRIR_PAGINA = 'Abrir la página'
+CLAVES_MALA_AYUDA = 'Esa clave no funciona. Copiala de nuevo, completa, y pegala otra vez. Si la página ya no la muestra entera, creá una nueva.'
+IA_LOCAL_CERRADA = 'No encuentro la IA local. Abrila en esta compu y tocá Conectar.'
+IA_GUARDADO_SIN_PROBAR = 'Guardado, pero no pude comprobar que funcione.'
+CLAVE_PASOS_GEMINI = 'Una clave es como una contraseña que deja a Lexa usar Gemini. Tiene nivel gratis.\n\n1. Abrí la página y entrá con tu cuenta de Google.\n2. Tocá Create API key (Crear clave).\n3. Copiala, pegala en Lexa y tocá Conectar.'
+CLAVE_PASOS_GROQ = 'Con esta clave Lexa pasa tu voz a texto. Tiene un plan gratis. Es Groq, no Grok.\n\n1. Abrí la página y creá una cuenta.\n2. Creá una clave (API Key) y ponele de nombre Lexa.\n3. Copiala, pegala en Lexa y tocá Conectar.'
+CLAVE_PASOS_CLAUDE = 'Se paga por uso, aparte de la suscripción a Claude.\n\n1. Abrí la página y entrá con tu cuenta.\n2. Cargá un poco de saldo: sin saldo no contesta.\n3. Tocá Create key (Crear clave) y ponele de nombre Lexa.\n4. Copiala en el momento: se muestra una sola vez.\n5. Pegala en Lexa y tocá Conectar.'
+CLAVE_PASOS_OPENAI = 'Se paga por uso, aparte de la suscripción a ChatGPT.\n\n1. Abrí la página y entrá con tu cuenta. La primera vez te pide un número de celular.\n2. Cargá un poco de saldo: sin saldo no contesta.\n3. Creá una clave (API key) y ponele de nombre Lexa.\n4. Copiala, pegala en Lexa y tocá Conectar.'
+CLAVE_PASOS_OPENROUTER = 'Una sola cuenta para usar muchas IA. Tiene un uso gratis chico por día; para más, se carga saldo.\n\n1. Abrí la página y creá una cuenta.\n2. Creá una clave y ponele de nombre Lexa.\n3. Copiala en el momento: se muestra una sola vez.\n4. Pegala en Lexa y tocá Conectar.'
+CLAVE_PASOS_XAI = 'Es opcional: le da a Lexa una voz más natural. Es un servicio pago.\n\n1. Abrí la página, creá una cuenta y cargá saldo.\n2. Entrá en API Keys y creá una clave.\n3. Copiala, pegala en Lexa y tocá Conectar.'
+CLAVES_FALTA = 'Copiá la clave de la página y tocá Pegar.'
 
 # --- Primer arranque ---
 ARRANQUE_TIT = "Primeros pasos"
@@ -234,26 +262,25 @@ ARRANQUE_SUB = "Ocho pasos cortos. Podés saltearlos y volver desde Ajustes. Lex
 ARRANQUE_PASO_DE = "{n} de {total}"
 ARRANQUE_P_IDIOMA = "Idioma"
 ARRANQUE_P_SISTEMA = "Tu sistema"
-ARRANQUE_P_CLAVES = "Claves"
+ARRANQUE_P_CLAVES = 'Conexiones'
 ARRANQUE_P_GCAL = "Calendario (opcional)"
 ARRANQUE_P_OBSIDIAN = "Obsidian (opcional)"
 ARRANQUE_P_MIC = "Micrófono"
 ARRANQUE_IDIOMA_DET = "Elegí el idioma de la app. Se aplica al terminar la guía."
 ARRANQUE_IDIOMA_REINICIA = "La app se reinicia al terminar para aplicar el idioma."
 ARRANQUE_SISTEMA_DET = "Esto es lo que encontramos en esta compu."
-SISTEMA_HYPR_OK = "{escritorio} detectado: F12 y dictado disponibles."
-SISTEMA_HYPR_SIN_HW = "{escritorio} detectado: F12 disponible; el dictado necesita hyprwhspr."
-SISTEMA_OTRO = "{escritorio} detectado: la app funciona; F12 con un atajo de tu escritorio (flow-lexa atajos instalar) y dictado con hyprwhspr."
-SISTEMA_DESCONOCIDO = "No pudimos identificar tu escritorio: la app funciona; F12 con un atajo de tu escritorio (flow-lexa atajos instalar) y dictado con hyprwhspr."
+SISTEMA_HYPR_OK = "Tu escritorio es {escritorio}. Las teclas de Lexa y el dictado ya funcionan."
+SISTEMA_HYPR_SIN_HW = 'Tu escritorio es {escritorio}: la tecla F12 ya funciona. Falta instalar el dictado; lo hacés en un paso de esta guía.'
+SISTEMA_OTRO = 'Tu escritorio es {escritorio}: Lexa funciona. Las teclas y el dictado los revisás en Ajustes › Avanzado.'
+SISTEMA_DESCONOCIDO = 'No reconocimos tu escritorio, pero Lexa funciona. Las teclas y el dictado los revisás en Ajustes › Avanzado.'
 SISTEMA_MIC_SI = "Micrófono detectado."
 SISTEMA_MIC_NO = "No encontramos un micrófono; podés seguir y revisarlo después."
-ARRANQUE_CLAVES_DET = "Son opcionales. Pegá la clave, tocá Probar y después Guardar."
+ARRANQUE_CLAVES_DET = 'Lexa no trae claves: cada persona usa las suyas. Para empezar gratis alcanza con dos: Gemini (entiende y responde) y Groq (pasa tu voz a texto).'
 CLAVES_CONSEGUIR = "Conseguir clave"
 CLAVES_PROBANDO = "Probando…"
 CLAVES_VALIDA = "Válida"
-CLAVES_INVALIDA = "Inválida"
 ARRANQUE_GCAL_DET = "Para ver tu agenda en Lexa. Lo más fácil es el link secreto de tu calendario. Podés hacerlo después."
-ARRANQUE_OBSIDIAN_DET = "Si usás Obsidian, elegí tu carpeta para guardar notas ahí. Podés hacerlo después."
+ARRANQUE_OBSIDIAN_DET = "Obsidian es un programa para tomar notas. Si lo usás, elegí tu carpeta para que Lexa guarde ahí. Si no lo conocés, tocá Siguiente."
 ARRANQUE_MIC_DET = "Lexa usa el micrófono para el dictado y las grabaciones."
 ARRANQUE_RESUMEN_TIT = "Todo listo"
 ARRANQUE_RESUMEN_DET = "Esto es lo que quedó configurado. Lo podés cambiar cuando quieras en Ajustes."
@@ -264,11 +291,9 @@ ARRANQUE_EMPEZAR = "Empezar"
 # --- Primer arranque: paso Dictado ---
 ARRANQUE_P_DICTADO = "Dictado"
 ARRANQUE_DICTADO_DET = "Una tecla para dictar ({dictar}) y otra para hablar con Lexa ({lexa})."
-DICTADO_HW_OK = "hyprwhspr está instalado y andando: el dictado ya funciona."
-DICTADO_HW_FALTA = "Falta hyprwhspr, el motor del dictado. Instalalo con este comando y volvé a abrir la guía:"
-DICTADO_HW_APAGADO = "hyprwhspr está instalado pero apagado. Tocá Arreglar para encenderlo."
-DICTADO_COPIAR_CMD = "Copiar comando"
-DICTADO_ARREGLAR = "Arreglar"
+DICTADO_HW_OK = 'El dictado ya funciona.'
+DICTADO_HW_FALTA = 'Falta instalar el dictado. Tocá Instalar y Lexa te guía.'
+DICTADO_HW_APAGADO = 'El dictado está instalado pero apagado. Tocá Arreglar para encenderlo.'
 DICTADO_PRUEBA_TIT = "Probalo (opcional)"
 DICTADO_PRUEBA_DET = "Hacé clic en el campo, apretá {dictar} y decí algo: tu voz se escribe acá."
 DICTADO_PRUEBA_PH = "Tu dictado aparece acá…"
@@ -297,7 +322,7 @@ def titulo_ventana(pagina="inicio"):
 # --- Inicio / Hoy ---
 HOY_AGENDA = "Agenda"
 HOY_TAREAS = "Tareas"
-HOY_INBOX = "Inbox"
+HOY_INBOX = 'Notas nuevas'
 HOY_VACIO_AGENDA = "Nada en tu agenda hoy"
 HOY_VACIO_TAREAS = "No hay tareas para hoy"
 TAREAS_AL_DIA = "Todo al día"
@@ -308,7 +333,7 @@ HOY_MAILS = "Mails"
 HOY_MAILS_ERROR = "No pude leer los mails"
 HOY_NOTICIAS = "Noticias"
 MEMORIA_TIT = "Lo que Lexa recuerda de vos"
-MEMORIA_DET = 'Lo aprende de lo que le decís en la charla. Se guarda en tu carpeta de Obsidian.'
+MEMORIA_DET = 'Lo aprende de lo que le decís en la charla. Se guarda en tu compu.'
 MEMORIA_VACIA = "Todavía no recuerda nada."
 MEMORIA_BORRAR = "Borrar"
 MEMORIA_BORRAR_TODO = "Borrar todo"
@@ -325,18 +350,18 @@ KPI_LLAMADAS_MES = "Llamadas del mes"
 KPI_RACHA = "Racha"
 KPI_PALABRAS = "Palabras"
 KPI_VELOCIDAD = "Velocidad"
-KPI_TIEMPO = "Tiempo ahorrado en total (estimado)"
+KPI_TIEMPO = 'Tiempo ahorrado (aprox.)'
 UNIDAD_PALABRAS = "palabras"
 UNIDAD_ORDENES = "órdenes"
 UNIDAD_DIAS = "días"
 UNIDAD_PPM = "ppm"
 SEMANA = "Esta semana"
 ULTIMOS_DICTADOS = "Últimos dictados"
-VACIO_DICTADOS = "Todavía no hay dictados. Tocá Copilot y van a aparecer acá."
+VACIO_DICTADOS = "Todavía no hay dictados. Apretá {dictar}, hablá y van a aparecer acá."
 PLANTILLA_TIP = "Plantilla del resumen de la nota"
 
 # --- Grabaciones (lista + detalle) ---
-NOTAS_BUSCAR = "Buscar en las grabaciones"
+NOTAS_BUSCAR = "Buscar por palabra o tema"
 NOTAS_FILTRO_TODAS = "Todas"
 NOTAS_FILTRO_CLASES = "Clases"
 NOTAS_FILTRO_LLAMADAS = "Llamadas"
@@ -376,15 +401,16 @@ LEXA_CHARLA = "Modo charla"
 LEXA_HABLAR = "Hablar con Lexa"
 TECLA_DICTAR_TIT = "Tecla de dictado"
 ARRANQUE_P_TECLAS = "Tus teclas"
-ARRANQUE_TECLAS_DET = "Elegí con qué tecla querés dictar y con cuál hablar con Lexa. Tocá una y apretá la combinación nueva."
+ARRANQUE_TECLAS_DET = "Con estas teclas dictás y hablás con Lexa. SUPER es la tecla Windows. Para cambiar una, tocala y apretá la combinación nueva."
+ARRANQUE_RES_GROQ = "Oído: pasa tu voz a texto"
 TECLAS_DICTAR_TIT = "Dictar"
 TECLAS_DICTAR_SUB = "Hablás y se escribe donde tengas el cursor"
 TECLAS_LEXA_TIT = "Hablar con Lexa"
 TECLAS_LEXA_SUB = "Pedile cosas, charlá, que abra apps por vos"
 TECLAS_COMO_TIT = "Cómo se usan"
 TECLAS_COMO = "Un toque empieza y otro toque termina. Si la mantenés apretada, graba mientras la sostenés. Doble toque: manos libres. Esc cancela."
-TECLAS_CAMBIAR_DESPUES = "Las podés cambiar cuando quieras en Ajustes › Voz y atajos."
-TECLA_REPETIDA = "Esa tecla ya la usa la otra acción. Elegí una distinta."
+TECLAS_CAMBIAR_DESPUES = "Las podés cambiar cuando quieras en Ajustes › Atajos."
+TECLA_REPETIDA = "Esa tecla ya la usa otra acción. Elegí una distinta."
 LEXA_BURBUJA = "Burbuja en pantalla"
 ACC_HABLAR = "Hablar con Lexa"
 ACC_GRABAR = "Grabar llamada"
@@ -524,30 +550,30 @@ CAL_MOVIDO = "Evento movido"
 CAL_BORRADO = "Evento enviado a la papelera de Google"
 CAL_AL_DIA = "Calendario al día"
 CAL_SIN_HORA = "¿A qué hora?"
-CAL_WIZ_VER = "Solo ver mi agenda (1 minuto)"
-CAL_WIZ_EDITAR = "Ver y editar desde Lexa (10 minutos)"
-CAL_WIZ_VER_INTRO = "Pegá la dirección secreta del calendario. Lexa solo lee: no puede crear ni mover eventos."
-CAL_WIZ_PASO1 = "Entrá a Google Calendar en el navegador."
-CAL_WIZ_PASO2 = "Tocá el calendario → Ajustes y uso compartido → Integrar calendario."
-CAL_WIZ_PASO3 = "Copiá la dirección secreta en formato iCal y pegala acá."
-CAL_WIZ_URL = "Pegá acá la dirección secreta"
-CAL_WIZ_PROBAR = "Probar"
-CAL_WIZ_ABRIR_CLOUD = "Abrir Google Cloud"
 CAL_WIZ_CONECTAR = "Conectar"
-CAL_WIZ_ID = "ID de cliente (el código largo que te da Google)"
-CAL_WIZ_SECRETO = "Secreto de cliente"
-CAL_WIZ_EDITAR_INTRO = "Hace falta un proyecto tuyo en Google Cloud. Lexa va a poder crear, mover y borrar eventos. Los próximos pasos están numerados."
-CAL_WIZ_E1 = "Creá un proyecto. Nombre sugerido: Lexa."
-CAL_WIZ_E2 = "Activá la API de Google Calendar (Biblioteca → Calendar API → Habilitar)."
-CAL_WIZ_E3 = "Pantalla de consentimiento: tipo Externo, nombre Lexa, y tu Gmail como usuario de prueba."
-CAL_WIZ_E4 = "Credenciales → Crear → ID de cliente → Aplicación de escritorio. Pegá el ID y el secreto acá."
-CAL_PASO_HECHO = "Listo"
-CAL_PASO_PENDIENTE = "Pendiente"
+CAL_WIZ_ID = 'Código de la app (en Google dice «ID de cliente»)'
+CAL_WIZ_SECRETO = 'Contraseña de la app (en Google dice «Secreto de cliente»)'
+CAL_WIZ_EDITAR_INTRO = 'Para que Lexa pueda crear, mover y borrar eventos, Google pide una app tuya. Se hace una sola vez y lleva unos 10 minutos.'
+CAL_WIZ_E1 = 'Creá un proyecto. Nombre sugerido: Lexa.'
+CAL_WIZ_E2 = 'Tocá Habilitar para activar Google Calendar en ese proyecto.'
+CAL_WIZ_E3 = 'Completá los datos de la app: nombre Lexa, tu mail y tipo Externo.'
+CAL_WIZ_E3B = 'Tocá Publicar app. Si queda en prueba, Google te desconecta cada 7 días.'
+CAL_WIZ_E4 = 'Creá un cliente de tipo Aplicación de escritorio.'
+CAL_ABRIR = 'Abrir'
+CAL_AYUDA_TIP = 'Ayuda'
+CAL_AYUDA_GCAL = 'Se hace una sola vez y es gratis. Usá la misma cuenta de Google en todos los pasos y fijate que arriba esté elegido tu proyecto.\n\n• «Google no verificó esta app»: es tu propia app. Tocá Configuración avanzada → Ir a Lexa.\n• «Acceso bloqueado»: falta publicar la app.\n• Se desconecta cada 7 días: la app quedó en prueba. Publicala y volvé a conectar.'
+CAL_AYUDA_VENCIDO = 'Google cortó el permiso. Tocá Reconectar Google, elegí tu cuenta y aceptá.\n\n¿Te pasa cada 7 días? Tu app de Google quedó en prueba. Abrí Google Cloud, tocá Publicar app y después reconectá.'
+CAL_AYUDA_PUBLICAR = 'Abrir Google Cloud'
 CAL_PROBAR_OK = "Anduvo. Encontré {n} evento(s)."
 CAL_PROBAR_VACIO = "Anduvo, pero no vi eventos. El enlace está bien: si el calendario está vacío, es normal."
 CAL_PROBAR_MAL = "No pude leer esa dirección. Revisá que sea la secreta y que esté completa."
 CAL_PROBAR_HOST = "Solo sirve un enlace de Google Calendar (o de un sitio que hayas permitido en Ajustes)."
-CAL_CLOUD_URL = "https://console.cloud.google.com/"
+CAL_URL_GCAL = "https://calendar.google.com/calendar/u/0/r/settings"
+CAL_URL_PROYECTO = "https://console.cloud.google.com/projectcreate"
+CAL_URL_API = "https://console.cloud.google.com/apis/library/calendar-json.googleapis.com"
+CAL_URL_APP = "https://console.cloud.google.com/auth/overview"
+CAL_URL_PUBLICAR = "https://console.cloud.google.com/auth/audience"
+CAL_URL_CLIENTE = "https://console.cloud.google.com/auth/clients"
 CAL_CREAR_EVENTO = "¿Crear este evento?"
 CAL_BTN_CREAR = "Crear"
 CAL_ESTADO_SIN = "Todavía no hay una agenda conectada."
@@ -555,11 +581,11 @@ CAL_ESTADO_ICAL = "Agenda en modo lectura (dirección secreta)."
 CAL_ESTADO_ARCHIVO = 'Agenda desde un archivo de calendario (solo lectura).'
 CAL_ESTADO_SIN_CUENTA = "Falta entrar con Google. Tocá Conectar."
 CAL_ESTADO_OFFLINE = "Sin conexión: te muestro lo último que bajé · {cuenta}"
-CAL_ESTADO_VENCIDO = "Venció el permiso de Google: volvé a entrar · {cuenta}"
+CAL_ESTADO_VENCIDO = "Venció la conexión con Google · {cuenta}"
 CAL_ESTADO_SYNC = "{cuenta} · última sync {hora}"
 CAL_ESTADO_OK = "{cuenta} · aún no sincronicé"
-CAL_CLIENT_FALTA = "Pegá el ID de cliente y el secreto en Calendario o en Ajustes."
-CAL_LOGIN_MAL = "Google no dio el permiso. Revisá el ID de cliente y que tu Gmail esté como usuario de prueba."
+CAL_CLIENT_FALTA = 'Pegá el código y la contraseña de la app de Google en Calendario.'
+CAL_LOGIN_MAL = 'Google no dio el permiso. Revisá el código de la app y que tu Gmail esté como usuario de prueba.'
 CAL_PROPUESTAS = "Propuestas (solo se aplican las casillas)"
 CAL_NADA_ORDENAR = "Nada para ordenar."
 CAL_APLICAR = "Aplicar"
@@ -585,7 +611,7 @@ HIST_RESUMIR = "Resumir"
 HIST_HOY = "Los de hoy"
 HIST_PEGAR = "Pegar texto"
 HIST_VACIO_Q = "No hay dictados con esa búsqueda."
-HIST_VACIO = "Todavía no hay dictados. Hablá con Copilot y van a aparecer acá."
+HIST_VACIO = "Todavía no hay dictados. Apretá {dictar}, hablá y van a aparecer acá."
 HIST_COPIAR = "Copiar"
 HIST_BORRAR = "Borrar"
 HIST_MENU = "Más"
@@ -608,13 +634,13 @@ GASTOS_30 = "Últimos 30 días"
 GASTOS_DIA_TOPE = "tope {tope} USD/día"
 
 # --- Diccionario / snippets / estilos ---
-DICC_SUB = "Correcciones del dictado: lo que entiende mal → lo correcto. Se guarda con copia de seguridad."
+DICC_SUB = 'Enseñale palabras: lo que escribe mal y cómo va.'
 DICC_MAL = "lo que entiende mal"
 DICC_BIEN = "lo correcto"
-SNIP_SUB = "Atajo → texto largo. El dictado los usa en cuanto los guardás."
-ESTILOS_SUB = "Tono según la app (mail, chat, terminal, código). Gana la primera regla que calza."
-SNIP_USA = "El dictado usa estos snippets"
-ESTILOS_USA = "El dictado usa estos estilos"
+SNIP_SUB = 'Decís una palabra corta y se escribe un texto largo.'
+ESTILOS_SUB = 'Cómo escribe Lexa en cada app: más formal en el mail, más suelto en el chat.'
+SNIP_USA = 'Usar estos atajos al dictar'
+ESTILOS_USA = 'Usar estos estilos al dictar'
 BTN_PROBAR = "Probar"
 PROBAR_TIT = "Probar dictado"
 PROBAR_DET = "Escribí una frase como si la dictaras. No graba. Los snippets se expanden acá."
@@ -637,15 +663,15 @@ PAPELERA_VACIA_DET = (
 # --- Ajustes ---
 AJUSTES_SUB = ""
 AJUSTES_CAT_GENERAL = "General"
-AJUSTES_CAT_LEXA = "Voz y atajos"
+AJUSTES_CAT_LEXA = 'Voz de Lexa'
 AJUSTES_CAT_VOZ_ATAJOS = AJUSTES_CAT_LEXA
-AJUSTES_CAT_DICTADO = "Dictado y grabaciones"
+AJUSTES_CAT_DICTADO = 'Dictado'
 AJUSTES_CAT_DICTADO_GRAB = AJUSTES_CAT_DICTADO
-AJUSTES_CAT_NOTAS = "Grabaciones"
+AJUSTES_CAT_NOTAS = 'Conversaciones'
 AJUSTES_CAT_GRABACIONES = AJUSTES_CAT_NOTAS
 AJUSTES_CAT_CAL = "Calendario"
-AJUSTES_CAT_CLAVES = "Claves API"
-AJUSTES_CAT_ATAJOS = "Atajos de teclado"
+AJUSTES_CAT_CLAVES = 'Conexiones'
+AJUSTES_CAT_ATAJOS = 'Atajos'
 AJUSTES_CAT_USO = "Uso y gasto"
 AJUSTES_CAT_PRIV = "Privacidad"
 BORRAR_DATOS = "Borrar mis datos"
@@ -656,16 +682,16 @@ BORRAR_DATOS_DET = (
 BORRAR_DATOS_TIT = "¿Borrar todos tus datos?"
 BORRAR_DATOS_CUERPO = "Se eliminan {n} archivos ({tam}) de Lexa para siempre. No se puede deshacer."
 BORRAR_DATOS_OK = "Datos borrados"
-AJUSTES_CAT_SIST = "Sistema"
+AJUSTES_CAT_SIST = 'Avanzado'
 AJUSTES_CAT_PAPELERA = "Papelera"
 MOVIMIENTO = "Movimiento"
 REDUCIR = "Reducir movimiento"
 REDUCIR_DET = "Sin animaciones en la app. También se respeta el ajuste del sistema."
 DICTADO = "Dictado"
 DICTADO_INTRO = "Estos tres ajustes se guardan con copia de seguridad. El resto no se toca."
-ESC_CANCELA = "Esc cancela la grabación"
+ESC_CANCELA = 'Esc cancela'
 ESC_CANCELA_DET = "Mientras grabás o transcribís, Esc no pega el texto."
-MANOS_LIBRES = "Manos libres"
+MANOS_LIBRES = 'Dictar sin mantener apretado'
 MANOS_LIBRES_DET = "Doble toque de Copilot para dictar sin mantener."
 TOPE_GRAB = "Tope de grabación (segundos)"
 TOPE_GRAB_DET = "0 = sin tope."
@@ -700,7 +726,7 @@ GROQ_TOPE = "Tope de Groq (USD al mes, solo aviso, no bloquea)"
 GROQ_TOPE_CAMPO = "tope en USD"
 GUARDAR_GROQ = "Guardar"
 RESUMEN_LLAMADAS = "Resumen de llamadas"
-RESUMEN_DET = "Los resúmenes van por tu proveedor de IA (solo texto, nunca audio)."
+RESUMEN_DET = 'Los resúmenes los hace la IA que conectaste (solo texto, nunca audio).'
 GCAL_CUENTA = "Google Calendar (cuenta)"
 GCAL_CUENTA_DET = (
     "La agenda de Google es la que vale. El conector de Claude y Lexa escriben en el mismo calendario. "
@@ -713,7 +739,7 @@ GCAL_LISTA = "Calendarios que lee y escribe Lexa (por defecto solo el principal)
 GCAL_ENTRA_LISTA = "Entrá a la cuenta para listar calendarios."
 ICS_LOCAL = "Calendario en un archivo"
 ICS_LOCAL_DET = "Sin red ni cuentas. Si hay un evento a esa hora, ese es el título."
-ICS_RUTA = "ruta al archivo .ics"
+ICS_RUTA = 'dónde está el archivo de calendario'
 GUARDAR_CAL = "Guardar"
 ICS_SECRETA = "Google Calendar (dirección secreta)"
 ICS_SECRETA_DET = (
@@ -731,7 +757,7 @@ REC_SONIDO = "Sonido"
 REC_SONIDO_DET = "Al disparar un recordatorio, Lexa habla si tenés la voz instalada."
 REC_BG = "En segundo plano Lexa revisa sola los avisos (queda de la instalación)."
 PAPELERA_DIAS = "Papelera (días)"
-PAPELERA_DIAS_DET = "Cuántos días se guarda lo borrado. Mínimo 1."
+PAPELERA_DIAS_DET = 'Cuántos días se guarda lo borrado.'
 GUARDAR_DIAS = "Guardar"
 LEER_RESUMEN_VOZ = "Leer el resumen de la mañana en voz alta"
 LEER_RESUMEN_VOZ_DET = "Si está instalada la voz, Lexa lee la agenda a la hora que elijas."
@@ -756,7 +782,6 @@ NO_VOZ_HABLAR = "No está la voz instalada."
 SESION_CERRADA = "Sesión cerrada"
 CREDS_OK = "Datos guardados"
 ENTRASTE = "Entraste como {cuenta}"
-ABRE_NAVEGADOR = "Se abre el navegador…"
 CONFIRMA_COSTO = "Confirmá el costo"
 RESUMEN_LISTO = "Resumen listo"
 RESUMIENDO = "Resumiendo…"
@@ -798,8 +823,8 @@ ERR_GROQ_NUM = "Escribí números (USD) para Groq."
 ERR_ICS_LOCAL = "Acá va un archivo de tu computadora, no un enlace."
 ERR_ICS_HOST = "Solo un enlace de Google Calendar (o de un sitio de la lista)."
 ERR_COMPLETA_DOS = "Completá las dos palabras."
-ERR_COMPLETA_DISPARADOR = "Completá el disparador."
-ERR_COMPLETA_ESTILO = "Completá el patrón y un estilo válido."
+ERR_COMPLETA_DISPARADOR = 'Escribí qué vas a decir y qué se escribe.'
+ERR_COMPLETA_ESTILO = 'Escribí el nombre de la app.'
 ERR_NO_MARCA = "No hay esa marca de tiempo."
 ERR_NO_NOTA = "No pude escribir la nota."
 ERR_NO_CEREBRO = 'No había nota en Obsidian.'
@@ -876,7 +901,7 @@ ROT_TITULO = 'Título: '
 ROT_ETIQUETAS = 'Etiquetas: '
 ROT_CARPETA = 'Carpeta: '
 PROPUESTA_LISTA = 'Propuesta lista'
-RESUMIR_PISTA = 'Solo texto a tu proveedor de IA. El mail es un borrador copiable: nunca se envía.'
+RESUMIR_PISTA = 'Solo va el texto a la IA que conectaste. El mail es un borrador copiable: nunca se envía.'
 CONFIRMAR_COSTO_BTN = 'Confirmar costo'
 NO_PUDE_RESUMIR = 'No pude resumir'
 TIPO_ACCION = 'Acción'
@@ -907,10 +932,10 @@ MES = 'Mes'
 ORDENES = 'Órdenes'
 HABLAR = 'Hablar'
 CHARLA = 'Charla'
-BARRA_OIDO = 'Oído'
-BARRA_OIDO_TIP = 'El oído de la burbuja: con el oído prendido, Lexa obedece cuando decís "Lexa, <orden>".'
+BARRA_OIDO = 'Te escucha'
+BARRA_OIDO_TIP = 'Prendido, Lexa te hace caso cuando decís "Lexa" y lo que querés.'
 BARRA_HABLAR_TIP = 'Dictale una orden a Lexa por voz (F12)'
-BARRA_CAMPO_PH = 'Escribile a Lexa…  (Enter = orden)'
+BARRA_CAMPO_PH = 'Escribile a Lexa y apretá Enter'
 BARRA_CAMPO_TIP = 'Escribí una orden y apretá Enter. Ctrl+L para venir acá.'
 BARRA_CHARLAR_TIP = 'Con texto escrito, charlás por escrito con Lexa. Vacío, empieza o termina la charla de voz.'
 BARRA_PENSANDO = 'Pensando…'
@@ -923,21 +948,77 @@ BARRA_SIN_ISLA = 'No encontré la burbuja de Lexa (voz-isla).'
 BARRA_NO_LANZO = 'No pude abrir la burbuja de Lexa.'
 BARRA_COPIAR_TIP = 'Copiar la respuesta'
 SIN_ORDENES_AUN = 'sin órdenes aún'
-ORDENES_HOY = 'Órdenes hoy'
-ENTENDIO = 'Entendió'
-HORA_PICO = 'Hora pico'
+ORDENES_HOY = 'Órdenes de hoy'
+ENTENDIO = 'Te entendió'
+HORA_PICO = 'Tu hora más activa'
 SIN_DATOS = 'sin datos'
-SIN_GASTAR_IA = 'Sin gastar IA'
-SE_RESUELVEN_LOCAL = 'se resuelven en local'
-SIN_REPETIDOS = 'Todavía no hay comandos repetidos este mes.'
-SIN_ORDENES_4S = 'Todavía no hay órdenes en las últimas 4 semanas.'
+SIN_GASTAR_IA = 'Resueltas sin IA'
+SE_RESUELVEN_LOCAL = 'en tu compu, sin costo'
+SIN_REPETIDOS = 'Todavía no repetiste ninguna orden este mes.'
+SIN_ORDENES_4S = 'Todavía no le pediste nada a Lexa en estas 4 semanas.'
 LEXA_MEJORA = '¿Lexa mejora?'
-MEJORA_FALTAN = 'Hacen falta al menos 2 semanas con 5 órdenes para ver la tendencia.'
+LEXA_ARREGLAR = 'Arreglar'
+LEXA_PROBA = 'Probá decirle'
+LEXA_EJEMPLO_TIP = 'Lo escribe en el campo; apretá Enter para pedirlo'
+LEXA_VER_APRENDIDO = 'Ver lo que aprendió'
+VER_TODAS = 'Ver todas'
+RESUELTO_SOLA = 'Lo entendió sola'
+RESUELTO_IA = 'Con ayuda de IA'
+COMO_SE_RESOLVIO_DET = 'Tus órdenes de este mes. Las que entiende sola no gastan nada.'
+MEJORA_SUBE = 'Te entendió mejor: {a} %, antes {b} %.'
+MEJORA_IGUAL = 'Igual que la semana pasada: {a} %.'
+MEJORA_BAJA = 'Te entendió menos: {a} %, antes {b} %.'
+UNA_VEZ = '1 vez'
+N_VECES = '{n} veces'
+FRASE_DIA = 'Tenés {eventos} y {tareas}.'
+FRASE_DIA_UNO = 'Tenés {x}.'
+FRASE_DIA_LIBRE = 'No tenés nada pendiente.'
+FRASE_EVENTO_1 = '1 evento'
+FRASE_EVENTO_N = '{n} eventos'
+FRASE_TAREA_1 = '1 tarea'
+FRASE_TAREA_N = '{n} tareas'
+FRASE_LO_PROXIMO = 'Lo próximo: {titulo}, {hora}.'
+MAS_ATAJOS = 'Más atajos de teclado'
+EJEMPLOS_INICIO = ('¿Qué tengo hoy?', 'Resumen del día', '¿Qué tengo esta semana?')
+EJEMPLOS_AGENDA = ('¿Qué tengo mañana?', '¿Cuál es mi próximo evento?', 'Agendá mañana a las 10 dentista')
+EJEMPLOS_GRABAR = ('Grabá esta reunión', 'Pará la grabación', 'Mis tareas')
+HOY_NADA_MAS = 'Nada más agendado por hoy'
+VER_TODOS = 'Ver todos'
+VER_TODA = 'Ver agenda'
+KPI_PALABRAS_HOY = 'Palabras dictadas hoy'
+KPI_PALABRAS_DET = 'palabras dictadas'
+KPI_TIEMPO_CORTO = 'Tiempo ahorrado'
+KPI_TIEMPO_DET = 'en total, aproximado'
+KPI_EVENTOS_HOY = 'Eventos hoy'
+KPI_APP = 'Donde más dictás'
+EVENTOS_POR_DIA = 'eventos'
+DICTAR_TECLA = 'Apretá {tecla} y hablá'
+VENCIDA_1 = '1 vencida'
+QUEDA_1 = 'queda 1'
+QUEDAN_N = 'quedan {n}'
+QUEDAN_0 = 'ya pasaron todos'
+PALABRAS_SEMANA = '{n} palabras esta semana'
+GRAB_LISTA = 'Tus conversaciones'
+GRAB_LISTA_NOTAS = 'Tus notas'
+GRAB_N_MES = 'Este mes'
+GRAB_N_TOTAL = '{n} en total'
+GRAB_N_TIEMPO = 'Tiempo grabado'
+GRAB_N_TIEMPO_DET = 'este mes'
+GRAB_N_HACER = 'Por hacer'
+GRAB_HECHA_1 = '1 ya hecha'
+GRAB_HECHAS_N = '{n} ya hechas'
+GRAB_N_TIPICA = 'Duración promedio'
+GRAB_N_TIPICA_DET = 'por grabación'
+GRAB_POR_HACER = 'Te quedó por hacer'
+GRAB_NADA_POR_HACER = 'No quedó nada pendiente.'
+GRAB_MIN_SEMANA = '{n} min grabados'
+LEXA_EJEMPLOS = ('Abrí YouTube', '¿Qué tengo hoy?', 'Subí el volumen', 'Poné música', 'Pausá la música', 'Abrí Spotify', 'Volumen al 50')
+MEJORA_FALTAN = 'Usá Lexa un par de semanas y acá vas a ver si te entiende mejor.'
 MEJORA_PORCENTAJE = 'Porcentaje de órdenes que Lexa entendió, por semana'
-COMO_SE_RESOLVIO = 'Cómo se resolvió este mes'
+COMO_SE_RESOLVIO = 'Cómo resolvió tus órdenes'
 IA = 'IA'
 NO_ENTENDIO = 'No entendió'
-SIN_NO_ENTENDIDAS = 'Este mes no hubo frases sin entender.'
+SIN_NO_ENTENDIDAS = 'Este mes entendió todo.'
 VER_MENOS = 'Ver menos'
 VER_MAS = 'Ver más'
 LISTO_DESHICE = 'Listo, lo deshice'
@@ -945,7 +1026,7 @@ EJ_ABRI_YOUTUBE = 'Ej: abrí YouTube'
 ESCRIBI_QUE_QUERIAS = 'Escribí qué querías decir'
 PROBANDO_SEGUROS = 'Probando que no rompa nada, unos segundos…'
 NO_PUDE_ABRIR_LEXA = 'No pude abrir Lexa'
-SIN_ORDENES_LOG = 'Todavía no hay órdenes en el log de Lexa.'
+SIN_ORDENES_LOG = 'Todavía no le pediste nada a Lexa.'
 PUNTO_IA = ' · IA'
 LOG_LEXA = 'Log de Lexa'
 NO_PUDE_ABRIR_LOG = 'No pude abrir el log'
@@ -954,10 +1035,8 @@ NO_PUDE_ABRIR_CHARLA = 'No pude abrir el modo charla'
 SIN_RESUMEN = '(sin resumen)'
 GRAB_SIN_TRANS = 'Esta grabación no tiene transcripción'
 ARMANDO_PUNTOS = 'Armando los puntos clave…'
-NO_PUDE_PUNTOS = 'No pude armar los puntos clave'
 DESCARGAR = 'Descargar'
 FMT_DOCX = 'Word (.docx)'
-SOLO_TRANS_TXT = 'Solo transcripción (.txt)'
 ENVIADO_CEREBRO = 'Enviado a Obsidian'
 GRAB_CORTADA = 'La grabación se cortó. El audio quedó guardado.'
 NO_MARCA_TIEMPO = 'No hay esa marca de tiempo'
@@ -972,7 +1051,7 @@ NO_HABIA_NOTA = 'No había nota en Obsidian'
 PROCESANDO_INTERRUMPIDA = 'Procesando llamada interrumpida…'
 RESUMEN_LARGO = 'Resumen largo'
 RESUMEN_ACTUALIZADO = 'Resumen actualizado'
-BORRAR_LLAMADA_TIT = '¿Borrar esta llamada?'
+BORRAR_LLAMADA_TIT = '¿Borrar esta conversación?'
 SINCRONIZADO = 'Sincronizado '
 CAL_CHIP_SYNC = 'Sincronizado {hora}'
 MAS_NUEVO = '+ Nuevo'
@@ -992,10 +1071,9 @@ DICC_VACIO = 'No hay palabras corregidas todavía. Escribí lo que entiende mal 
 COMPLETA_DOS = 'Completá las dos palabras'
 GUARDADO_BACKUP = 'Guardado (backup .bak)'
 SACAR_CORRECCION = '¿Sacar esta corrección?'
-DISPARADOR_EJ = 'disparador (ej. firma)'
-SNIP_VACIO = 'No hay snippets todavía. Un disparador (ej. firma) y el texto largo.'
+DISPARADOR_EJ = 'Por ejemplo: firma'
+SNIP_VACIO = 'Todavía no hay atajos. Por ejemplo: decís «firma» y se escribe tu firma completa.'
 BORRAR_SNIPPET_TIT = '¿Borrar este snippet?'
-PATRON_EJ = 'patrón (class:firefox, title:gmail, *)'
 BORRAR_ESTILO_TIT = '¿Borrar esta regla de estilo?'
 ELIMINAR_SIEMPRE_TIT = '¿Eliminar para siempre?'
 VACIAR_PAPELERA_TIT = '¿Vaciar la papelera?'
@@ -1006,60 +1084,90 @@ AJUSTES_GRUPO_APARIENCIA = 'Apariencia'
 AJUSTES_GRUPO_AVISOS = 'Avisos'
 AJUSTES_GRUPO_APP = 'Aplicación'
 REDUCIR_DET2 = 'Sin animaciones en la app.'
-SONIDO_REC = 'Sonido de recordatorios'
-SONIDO_REC_DET = 'Lexa habla al disparar un recordatorio.'
+INICIO_TODO_ANDA = 'Todo anda'
+INICIO_SIN_MIC = 'No escucho el micrófono'
+INICIO_FALTA_CONECTAR = 'Falta conectar algo'
+INICIO_ARREGLAR = 'Arreglar'
+INICIO_CONECTAR = 'Conectar'
+INICIO_BUSCAR = 'Buscar'
+INICIO_BUSCAR_TIP = 'Buscar en dictados, conversaciones y tareas (Ctrl+K)'
+INICIO_URGENTE = 'Lo más urgente'
+INICIO_HECHA = 'Hecha'
+INICIO_MANANA = 'Mañana'
+INICIO_MANANA_TIP = 'Pasarla a mañana'
+INICIO_PASADA_MANANA = 'La pasé a mañana'
+INICIO_GRABAR = 'Grabar'
+INICIO_GRABAR_TIP = 'Grabar esta reunión'
+INICIO_NUEVA_TAREA = 'Nueva tarea… y Enter'
+INICIO_TAREA_CREADA = 'Tarea agregada'
+INICIO_AGREGAR_EVENTO = 'Agregar evento'
+INICIO_AGREGAR_EVENTO_TIP = 'Escribile a Lexa qué agendar, por ejemplo: mañana a las 10 dentista'
+INICIO_AGENDA_PREFIJO = 'Agendá '
+INICIO_COPIAR_TIP = 'Copiar este dictado'
+INICIO_AHORRO_SEMANA = 'Esta semana te ahorraste {t} escribiendo.'
+PASOS_TIT = 'Primeros pasos'
+PASOS_OCULTAR = 'Ocultar'
+PASO_CONECTAR = 'Conectá lo que Lexa necesita'
+PASO_DICTAR = 'Probá un dictado: mantené {tecla} y hablá'
+PASO_ORDEN = 'Dale tu primera orden'
+PASO_ORDEN_BTN = 'Escribirle'
+LEXA_EJEMPLO_TIP_MANDA = 'Tocá para pedírselo ahora'
+AVISOS_AUTO = 'Avisarme sola'
+AVISOS_AUTO_DET = 'Recordatorios, avisos antes de un evento y el resumen del día salen solos. Apagado, Lexa avisa solo si se lo pedís.'
+SONIDO_REC = 'Decir los recordatorios en voz alta'
+SONIDO_REC_DET = 'Lexa te los lee cuando llega la hora.'
 RECORRIDO_DET = 'Volvé a ver el recorrido inicial.'
 CEREBRO_CONF_DET2 = 'Vista previa antes de enviar (sin transcripción).'
-ESC_DET2 = 'Esc no pega mientras grabás.'
-MANOS_LIBRES_DET2 = 'Doble Copilot para dictar sin mantener.'
-TOPE_GRAB_TIT = 'Tope de grabación'
-TOPE_GRAB_DET2 = 'Segundos máximos por dictado (0 = sin tope).'
-IDIOMA_FILA = 'Idioma'
+ESC_DET2 = 'Corta el dictado y no pega nada.'
+MANOS_LIBRES_DET2 = 'Doble toque a la tecla de dictar para empezar.'
+TOPE_GRAB_TIT = 'Cortar solo después de'
+TOPE_GRAB_DET2 = 'Por si te olvidás el micrófono prendido.'
+IDIOMA_FILA = 'Idioma en que se escribe'
 DEL_SISTEMA = 'Del sistema.'
 ESTILOS = 'Estilos'
-MAX_HORAS = 'Máx. horas'
-MAX_HORAS_DET = 'Corta la grabación sola después de este tiempo.'
-RESUMIR_AUTO_SW = 'Resumir llamadas solas'
-RESUMIR_AUTO_DET = ('Al cortar, manda la transcripción a tu proveedor de IA sin preguntar. '
-                    'Apagado: queda la transcripción y vos tocás «Resumir con Lexa».')
-LLAMADA_LISTA_SIN_RESUMEN = 'Transcripción lista. Para el resumen, tocá «Resumir con Lexa».'
-AVISO_PILDORA = 'Aviso píldora'
-AVISO_PILDORA_DET = 'La píldora avisa cuando la grabación llega a este tiempo.'
-PRESU_API = 'Presupuesto mensual de la API'
+MAX_HORAS = 'Cortar la grabación a las'
+MAX_HORAS_DET = 'Se guarda sola, no se pierde nada.'
+RESUMIR_AUTO_SW = 'Hacer el resumen al terminar'
+RESUMIR_AUTO_DET = ('Al cortar, manda el texto a la IA que conectaste, sin preguntar. '
+                    'Apagado: queda la transcripción y vos tocás «Hacer el resumen».')
+LLAMADA_LISTA_SIN_RESUMEN = 'Tu conversación ya está escrita. Abrí Lexa para leerla.'
+AVISO_PILDORA = 'Avisarme si sigo grabando'
+AVISO_PILDORA_DET = 'Un aviso cuando pasa este tiempo.'
+PRESU_API = 'Tope por mes'
 CLIC_CAMBIAR = 'Clic para cambiar'
 CLIC_TECLA = 'Clic en la tecla para cambiarla.'
 BUSQUEDAS_MES = 'Búsquedas del mes'
 GROQ_ESTIM = 'Groq (estimación)'
 USD_HORA_TOPE = 'USD por hora / tope mes'
-RETENCION = 'Retención'
-TAREAS_A_CAL = 'Tareas → calendario'
-TAREAS_A_CAL_DET = 'Si tienen hora, crean evento con alerta.'
+RETENCION = 'Guardar lo borrado'
+TAREAS_A_CAL = 'Pasar las tareas al calendario'
+TAREAS_A_CAL_DET = 'Las que tienen hora se agregan como evento, con aviso.'
 SIN_CUENTA = 'Sin cuenta conectada.'
 PRINCIPAL_PAR = ' (principal)'
 PRINCIPAL = 'Principal'
 DONDE_EVENTOS = 'Dónde se crean los eventos nuevos.'
 INCLUIR_AGENDA = 'Incluir en la agenda de Lexa.'
-PARSER_CLAUDE = 'Parser con Claude'
-PARSER_CLAUDE_DET = 'Solo si el local falla. Cuenta para el presupuesto mensual.'
+PARSER_CLAUDE = 'Usar la IA si no entiendo la fecha'
+PARSER_CLAUDE_DET = 'Solo cuando Lexa sola no la entiende. Cuenta para el tope del mes.'
 RESUMEN_DIARIO = 'Resumen diario'
 RESUMEN_HORA_DET = 'Agenda del día a esta hora.'
 LEER_EL_RESUMEN = 'Leer el resumen'
-LEER_EL_RESUMEN_DET = 'Con voz-hablar si está instalado.'
+LEER_EL_RESUMEN_DET = 'Lexa lo lee en voz alta, si tiene la voz instalada.'
 ARCHIVO_CAL = 'Archivo de calendario'
 AVANZADO = 'Avanzado'
 SOLO_TU_MAQUINA = 'Solo en tu máquina.'
 NO_SE_SUBE = 'No se sube a ningún lado.'
-SECRETO = 'Secreto'
-GUARDAR_CREDENCIALES = 'Guardar credenciales'
+SECRETO = 'Contraseña de la app'
+GUARDAR_CREDENCIALES = 'Guardar'
 ENTRAR_DE_NUEVO = 'Entrar de nuevo'
-ICS_LOCAL_CORTO = '.ics local'
-ICS_DISCO = 'Archivo de calendario en tu disco.'
+ICS_LOCAL_CORTO = 'Calendario en un archivo'
+ICS_DISCO = 'Un archivo de calendario guardado en esta compu.'
 GUARDAR_URL2 = 'Guardar URL'
 ICAL_PRIVADA = 'Dirección iCal privada (Google, Outlook o iCloud).'
-URL_SECRETA = 'URL secreta'
-GUARDAR_HOSTS2 = 'Guardar hosts'
-DOMINIOS_ICS = 'Dominios de los que se puede bajar el .ics.'
-HOSTS_PERMITIDOS = 'Hosts permitidos'
+URL_SECRETA = 'Link secreto'
+GUARDAR_HOSTS2 = 'Guardar sitios'
+DOMINIOS_ICS = 'Sitios de los que Lexa puede bajar tu calendario.'
+HOSTS_PERMITIDOS = 'Sitios permitidos'
 SIN_DETALLE = 'Sin detalle'
 SERVICIO = 'Servicio'
 MAXIMA = 'máxima'
@@ -1067,15 +1175,15 @@ NO_MOLESTAR_ON = 'No molestar activado'
 NO_MOLESTAR_OFF = 'No molestar desactivado'
 TECLA_LEXA_TIT = 'Tecla de Lexa'
 TECLA_LEXA_BODY = 'Apretá la tecla o la combinación que querés usar (por ejemplo F12 o SUPER+F10).'
-TECLA_LEXA_RELOAD = 'Guardé la tecla, pero no pude recargar Hyprland. Corré: hyprctl reload'
+TECLA_LEXA_RELOAD = 'Guardé la tecla. Para que empiece a andar, cerrá la sesión y volvé a entrar.'
 ERR_GROQ_NUM2 = 'Escribí números (USD) para Groq'
 CREDS_GUARDADAS = 'Credenciales guardadas'
 ENTRASTE_COMO = 'Entraste como '
-SOLO_ICS_LOCAL = 'Solo un archivo local .ics, sin red'
+SOLO_ICS_LOCAL = 'Solo un archivo de calendario de esta compu, sin internet'
 SOLO_HTTPS = 'Solo links https de Google, Outlook o iCloud (o un host de la lista)'
 URL_GUARDADA = 'URL guardada'
 URL_QUITADA = 'URL quitada'
-HOSTS_GUARDADOS = 'Hosts guardados'
+HOSTS_GUARDADOS = 'Sitios guardados'
 TIPO_IR = 'Ir'
 EN_UN_MOMENTO = 'en un momento'
 EN_1_MIN = 'en 1 min'
@@ -1111,25 +1219,25 @@ PASA_MOUSE = 'Pasá el mouse por una celda'
 A11Y_MAPA = 'Mapa de calor: órdenes por día y hora, últimas 4 semanas'
 A11Y_EVOLUCION = 'Evolución de los últimos días'
 A11Y_RESOLVIERON = 'Cómo se resolvieron las órdenes: '
-SIST_SIN_PLACA = 'No se detectó placa de sonido'
-SIST_HYPRWHSPR = 'Servicio hyprwhspr'
+SIST_SIN_PLACA = 'No encuentro un micrófono ni una placa de sonido'
+SIST_HYPRWHSPR = 'Dictado por voz'
 SIST_ACTIVO = 'Activo'
 SIST_APAGADO = 'Apagado o no instalado'
-SIST_CLAVE_GROQ = 'Clave Groq'
-SIST_GROQ_OK = 'Configurada en hyprwhspr'
-SIST_GROQ_FALTA = 'Falta la clave de Groq'
+SIST_CLAVE_GROQ = 'Oído: pasa tu voz a texto'
+SIST_GROQ_OK = 'Conectado'
+SIST_GROQ_FALTA = 'Falta conectar el Oído'
 SIST_VAR_ANTHROPIC = 'Variable de IA (LEXA_IA_KEY)'
 SIST_ANTHROPIC_FALTA = IA_NO_CONFIGURADA
 SIST_CLAVE_ANTHROPIC = 'Clave de IA'
-SIST_YDOTOOL = 'Servicio ydotool'
-SIST_EN_PATH = 'En el PATH'
-SIST_NO_PATH = 'No está en el PATH (hace falta para pegar y atajos)'
+SIST_YDOTOOL = 'Escribir y pegar por vos'
+SIST_EN_PATH = 'Instalado'
+SIST_NO_PATH = 'Falta instalarlo: sin esto Lexa no puede pegar texto ni apretar teclas'
 SIST_CMD_YDOTOOL = 'pacman -S ydotool   # o el paquete de tu distro; después: systemctl --user enable --now ydotool'
-SIST_PIPER = 'Piper (voz hablada)'
-SIST_PIPER_FALTA = 'Falta Piper: Lexa responde por escrito, sin voz'
+SIST_PIPER = 'Voz de Lexa'
+SIST_PIPER_FALTA = 'Falta instalarla: por ahora Lexa responde por escrito'
 SIST_CMD_PIPER = 'bash "$(cat ~/.config/voz/repo)/voice/install.sh" --skip-system   # arma Piper (Python 3.10–3.14 o uv) y baja las voces'
-SIST_TOKEN_OK = 'Token guardado'
-SIST_TOKEN_FALTA = 'Sin token: entrá desde Calendario o Ajustes'
+SIST_TOKEN_OK = 'Conectado'
+SIST_TOKEN_FALTA = 'Sin conectar'
 SIST_CMD_GCAL = 'flow-lexa   # abrí Calendario → Conectar, o Ajustes → Google Calendar'
 GASTO_SOLO_HOY = 'Solo está el gasto de hoy: no hay log diario del mes.'
 GASTO_DIAS_ABIERTA = 'Gasto de los días en que se abrió Lexa (no hay historial diario de voz).'
@@ -1139,16 +1247,16 @@ AT_LEXA_ORDEN = 'Lexa: una orden'
 AT_HISTORIAL = 'Historial de dictado'
 AT_COMANDO = 'Modo comando sobre el texto seleccionado'
 AT_BUSCAR = 'Buscar (incluye Obsidian)'
-PRESU_LLEGASTE = 'Llegaste al presupuesto de {presu} USD este mes (Claude/Anthropic).'
-PRESU_80 = 'Vas por el 80 % del presupuesto de {presu} USD (Claude/Anthropic).'
+PRESU_LLEGASTE = 'Llegaste al presupuesto de {presu} USD este mes.'
+PRESU_80 = 'Vas por el 80 % del presupuesto de {presu} USD.'
 GROQ_TOPE_AVISO = 'El Groq estimado ({gasto} USD) llegó al tope de aviso ({tope} USD). Verificá la consola de Groq.'
 AVISO_DICTANDO = 'Estoy dictando: esperá a que termine Copilot y después reintentá.'
 AVISO_LOCK = 'Ya hay una grabación de llamada en curso.'
 AVISO_CONSENT = 'Avisá a la otra persona que se graba'
-AVISO_PILDORA_MUERTA = 'La píldora se cerró. La grabación sigue. Para parar: flow-lexa detener'
+AVISO_PILDORA_MUERTA = 'Se cerró el indicador, pero la grabación sigue. Para terminarla, abrí Lexa › Conversaciones.'
 AVISO_DISCO_STOP = 'Queda poco espacio. Guardo la llamada y la proceso.'
 GRABAR_TIT_TARJETA = 'Grabando llamada'
-PARA_PARAR = 'Para parar: flow-lexa detener'
+PARA_PARAR = 'Para terminar, tocá el botón del indicador o abrí Lexa › Conversaciones.'
 PROCESANDO = 'Procesando…'
 LLAMADA_INTERRUMPIDA = 'Llamada interrumpida'
 TODO_EL_DIA_MIN = 'todo el día'
@@ -1169,7 +1277,6 @@ LLEVAS_H_MARCA = 'Llevás {h} h grabando · {marca}'
 GRABANDO_MARCA = 'Grabando · {marca}'
 LLEVAS_H = 'Llevás {h} h grabando'
 GRABANDO_CERO = 'Grabando · 0:00'
-ESCONDER = 'Esconder'
 TIPO_SNIPPET = 'Snippet'
 TIPO_ESTILO = 'Estilo'
 TIPO_TAREA = 'Tarea'
@@ -1217,16 +1324,18 @@ FALTA_KEY_TRANS = IA_NO_CONFIGURADA + ' La transcripción quedó guardada.'
 AVISO_SIN_VOZ = 'No se detectó voz en la grabación'
 NO_HAY_TEXTO = 'No hay texto para resumir.'
 RESUMEN_COSTO_SEGUIR = 'El resumen estimado sale {usd} USD (más de 0,03). Confirmá para seguir.'
-TRANS_LISTA_COSTO = 'Transcripción lista. El resumen estimado sale {usd} USD (más de 0,05). Resumí con Lexa desde Grabaciones para confirmar.'
+TRANS_LISTA_COSTO = 'Transcripción lista. El resumen estimado sale {usd} USD (más de 0,05). Resumí con Lexa desde Conversaciones para confirmar.'
 GCAL_SIN_INTERNET = 'No hay internet. Mostrando la caché.'
-GCAL_REVOCADO = 'Google revocó el acceso. Entrá de nuevo: flow-lexa cal login'
+GCAL_REVOCADO = 'Venció la conexión con Google. Tocá Reconectar en la Agenda.'
+GCAL_RECONECTAR = 'Reconectar Google'
+GCAL_ABRE = 'Se abre el navegador: elegí tu cuenta y aceptá. Lexa se conecta sola.'
 GCAL_CUOTA = 'Google dijo que llegaste a la cuota. Probá más tarde.'
-GCAL_PERMISO = 'Google no dejó hacer eso (permiso o API apagada). Revisá docs/google-calendar.md'
+GCAL_PERMISO = 'Google no dejó hacer eso. En la Agenda tocá Reconectar Google y aceptá todos los permisos.'
 GCAL_NO_RESPONDIO = 'Google no respondió. Probá de nuevo.'
 GCAL_CANCELO = 'Google canceló el acceso.'
 GCAL_SIN_CODIGO = 'No llegó el código. Probá de nuevo.'
-GCAL_OAUTH_ESTADO = 'El estado de OAuth no coincidió. Probá de nuevo.'
-GCAL_NO_CUENTA = 'No hay cuenta. flow-lexa cal login'
+GCAL_OAUTH_ESTADO = 'Se mezclaron dos intentos de conexión. Probá de nuevo.'
+GCAL_NO_CUENTA = 'No hay una cuenta de Google conectada. Conectala en la Agenda.'
 GCAL_NO_ELEGIDO = 'Ese calendario no está elegido en Ajustes.'
 GCAL_FALTA_INICIO = 'Falta la hora de inicio.'
 GCAL_NO_EVENTO = 'No encontré ese evento.'
@@ -1337,7 +1446,7 @@ DIAS_LARGO = ('lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', '
 DIAS_CORTO = ('Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom')
 
 
-OBSIDIAN_SIN_CARPETA = 'Elegí primero una carpeta de Obsidian en Ajustes > General.'
+OBSIDIAN_SIN_CARPETA = 'Elegí primero una carpeta de Obsidian en Ajustes > Conexiones.'
 OBSIDIAN_CARPETA = 'Carpeta de Obsidian'
 OBSIDIAN_CARPETA_DET = 'Las notas y envíos se guardan aquí. Sin carpeta, las opciones de Obsidian quedan ocultas.'
 OBSIDIAN_NINGUNA = 'Ninguna'
@@ -1388,6 +1497,45 @@ def n_dias(n):
     """7 → '7 días' / '7 days'; 1 → '1 día' / '1 day'."""
     n = int(n)
     return (N_DIA_1 if n == 1 else N_DIA_N).format(n=n)
+
+
+def una_o_n_veces(n):
+    n = int(n)
+    return UNA_VEZ if n == 1 else N_VECES.format(n=n)
+
+
+def frase_mejora(ahora, antes):
+    """Compara esta semana con la anterior en una frase, sin puntos ni porcentajes sueltos."""
+    clave = MEJORA_SUBE if ahora > antes else MEJORA_BAJA if ahora < antes else MEJORA_IGUAL
+    return clave.format(a=int(ahora), b=int(antes))
+
+
+def vencidas_n(n):
+    return VENCIDA_1 if n == 1 else VENCIDAS_N.format(n=n)
+
+
+def quedan_n(n):
+    return QUEDAN_0 if not n else QUEDA_1 if n == 1 else QUEDAN_N.format(n=n)
+
+
+def grab_hechas(n):
+    return GRAB_HECHA_1 if n == 1 else GRAB_HECHAS_N.format(n=n)
+
+
+def palabras_semana(n):
+    from flow_lexa.util import miles
+    return PALABRAS_SEMANA.format(n=miles(n))
+
+
+def frase_dia(eventos, tareas):
+    partes = []
+    if eventos:
+        partes.append(FRASE_EVENTO_1 if eventos == 1 else FRASE_EVENTO_N.format(n=eventos))
+    if tareas:
+        partes.append(FRASE_TAREA_1 if tareas == 1 else FRASE_TAREA_N.format(n=tareas))
+    if len(partes) == 2:
+        return FRASE_DIA.format(eventos=partes[0], tareas=partes[1])
+    return FRASE_DIA_UNO.format(x=partes[0]) if partes else FRASE_DIA_LIBRE
 
 
 def pendientes_hoy(n):
@@ -1513,16 +1661,16 @@ ATAJOS_TU_ESCRITORIO = 'tu escritorio'
 ATAJOS_GNOME_LISTO = 'Listo: {n} atajos de Lexa en GNOME (Configuración → Teclado → Atajos personalizados). Se sacan con: flow-lexa atajos quitar'
 ATAJOS_CINNAMON_LISTO = 'Listo: {n} atajos de Lexa en Cinnamon (Configuración → Teclado → Atajos → Atajos personalizados). Dictado: Super+Alt+D. Se sacan con: flow-lexa atajos quitar'
 SIST_ATAJOS_GNOME_OK = 'Atajos de Lexa cargados en GNOME'
-SIST_ATAJOS_GNOME_FALTA = 'Faltan los atajos de Lexa en GNOME (flow-lexa atajos instalar los pone)'
+SIST_ATAJOS_GNOME_FALTA = 'Faltan. Tocá Arreglar y Lexa los pone sin tocar los tuyos.'
 SIST_ATAJOS_CINNAMON_OK = 'Atajos de Lexa cargados en Cinnamon (dictado: Super+Alt+D)'
 ATAJOS_ESC_LISTO = 'Listo: {n} atajos de Lexa en {escritorio} (Configuración → Teclado → Atajos). Dictado: Super+Alt+D. Se sacan con: flow-lexa atajos quitar'
 SIST_ATAJOS_ESC_OK = 'Atajos de Lexa cargados en {escritorio} (dictado: Super+Alt+D)'
-SIST_ATAJOS_ESC_FALTA = 'Faltan los atajos de Lexa en {escritorio} (flow-lexa atajos instalar los pone)'
-SIST_ATAJOS_CINNAMON_FALTA = 'Faltan los atajos de Lexa en Cinnamon (flow-lexa atajos instalar los pone)'
+SIST_ATAJOS_ESC_FALTA = 'Faltan. Tocá Arreglar y Lexa los pone sin tocar los tuyos.'
+SIST_ATAJOS_CINNAMON_FALTA = 'Faltan. Tocá Arreglar y Lexa los pone sin tocar los tuyos.'
 ATAJOS_KDE_LISTO = 'Listo: {n} atajos de Lexa en KDE Plasma. Ya andan (los ves en Configuración del sistema → Teclado → Atajos). Se sacan con: flow-lexa atajos quitar'
 SIST_ATAJOS_KDE_OK = 'Atajos de Lexa cargados en KDE Plasma'
-SIST_ATAJOS_KDE_FALTA = 'Faltan los atajos de Lexa en KDE Plasma (flow-lexa atajos instalar los pone)'
-SIST_ATAJOS_MANUAL = 'Sin Hyprland: cargá F12 → voz --f12 en los atajos de tu escritorio (flow-lexa atajos instalar muestra la lista)'
+SIST_ATAJOS_KDE_FALTA = 'Faltan. Tocá Arreglar y Lexa los pone sin tocar los tuyos.'
+SIST_ATAJOS_MANUAL = 'Falta poner la tecla F12 en tu escritorio. Son tres pasos.'
 ATAJOS_YA_TUYOS = 'Ya tenés los atajos de Lexa en tu config de Hyprland: no toqué nada.'
 ATAJOS_OMITIDO = 'Atajo sin poner: {nombre} ({combo}) ya lo usás para otra cosa.'
 ATAJOS_NADA = 'Los atajos de Lexa ya estaban puestos: no cambié nada.'
@@ -1536,13 +1684,13 @@ ATAJOS_INCLUDE = 'Línea de include'
 ATAJOS_SI = 'sí'
 ATAJOS_NO = 'no'
 ATAJOS_DICTADO_AJUSTE = 'Tecla de dictado'
-CAL_LINK_TITULO = 'Conectar con link'
-CAL_LINK_DET = 'Recomendado. Tu agenda en 1 minuto, sin cuentas ni Google Cloud (solo lectura).'
+CAL_LINK_TITULO = 'Tu calendario'
+CAL_LINK_DET = 'Lexa ve tus eventos, no los cambia. Con Google, Outlook o iCloud, en un minuto.'
 CAL_LINK_AYUDA = 'Google: calendar.google.com › Configuración › tu calendario › «Dirección secreta en formato iCal». Outlook: Configuración › Calendario › Calendarios compartidos › Publicar › link ICS. iCloud: compartí el calendario como público y copiá el link webcal://. El link es secreto: queda solo en esta compu.'
-CAL_LINK_EJEMPLO = 'https://… o webcal://… (link .ics)'
+CAL_LINK_EJEMPLO = 'https://… o webcal://…'
 CAL_LINK_CONECTAR = 'Conectar'
-CAL_LINK_O_GOOGLE = '¿Querés crear y mover eventos desde Lexa? Eso necesita Google con credenciales propias (avanzado):'
-GCAL_AVANZADO = 'Google Calendar con cuenta (avanzado: crear y mover eventos)'
+CAL_LINK_O_GOOGLE = '¿Querés crear y mover eventos desde Lexa? Eso necesita preparar tu cuenta de Google (son unos pasos):'
+GCAL_AVANZADO = 'Crear y mover eventos desde Lexa (con tu cuenta de Google)'
 ATAJOS_N_COMANDO = 'modo comando'
 ATAJOS_SIN_ARCHIVO_BINDS = 'Todavía no hay archivo de atajos de Lexa.'
 
@@ -1552,36 +1700,36 @@ ARREGLANDO = 'Arreglando…'
 ARREGLAR_NADA = 'No hay nada que arreglar solo.'
 ARR_NO_EN_TEST = 'Arreglo desactivado en modo prueba.'
 ARR_ERROR = 'No se pudo: {err}'
-ARR_HW_NO_INSTALADO = 'hyprwhspr no está instalado. Instalalo en una terminal con: {cmd}'
-ARR_HW_CONFIG_OK = 'Configuración de hyprwhspr creada (con copia de seguridad).'
-ARR_HW_CONFIG_FALLO = 'No pude crear la configuración de hyprwhspr.'
-ARR_HW_REINICIADO = 'hyprwhspr reiniciado.'
-ARR_HW_REINICIO_FALLO = 'No pude reiniciar hyprwhspr. Mirá: journalctl --user -u hyprwhspr'
-ARR_HW_SIN_SERVICIO = 'hyprwhspr no tiene servicio de usuario. Corré en una terminal: hyprwhspr setup'
-ARR_HW_YA_OK = 'hyprwhspr ya está funcionando.'
+ARR_HW_NO_INSTALADO = 'El dictado no está instalado. Se instala con: {cmd}'
+ARR_HW_CONFIG_OK = 'Dictado configurado.'
+ARR_HW_CONFIG_FALLO = 'No pude configurar el dictado. Probá de nuevo.'
+ARR_HW_REINICIADO = 'Dictado encendido.'
+ARR_HW_REINICIO_FALLO = 'No pude encender el dictado. Reiniciá la compu y probá de nuevo.'
+ARR_HW_SIN_SERVICIO = 'Falta terminar de preparar el dictado.'
+ARR_HW_YA_OK = 'El dictado ya funciona.'
 ARR_ATAJOS_OK = 'Atajos de Lexa instalados. No toqué los tuyos.'
 ARR_ATAJOS_YA = 'Los atajos de Lexa ya estaban.'
 ARR_ATAJOS_FALLO = 'No pude instalar los atajos.'
-ARR_MIC_OK = 'Audio reiniciado (PipeWire y WirePlumber).'
-ARR_MIC_FALLO = 'No pude reiniciar el audio. Probá: systemctl --user restart pipewire pipewire-pulse wireplumber'
-ARR_YD_NO_INSTALADO = 'ydotool no está instalado. Instalalo con el gestor de paquetes de tu distro (necesita sudo).'
-ARR_YD_OK = 'Servicio ydotool activado.'
-ARR_YD_FALLO = 'No pude activar el servicio ydotool.'
-ARR_YD_SIN_SERVICIO = 'ydotool no tiene servicio de usuario en este equipo.'
-ARR_YD_GRUPO = 'Falta estar en el grupo input (necesita sudo). Corré: sudo usermod -aG input $USER y cerrá sesión.'
-ARR_YD_YA_OK = 'ydotool ya está funcionando.'
-ARR_PIPER = 'Falta Piper (voz hablada). Corré install.sh del repo de Lexa (sin LEXA_SKIP_PIPER=1) con red; la app no descarga nada.'
-ARR_PIPER_YA = 'Piper ya está instalado.'
+ARR_MIC_OK = 'Sonido reiniciado. Probá el micrófono de nuevo.'
+ARR_MIC_FALLO = 'No pude reiniciar el sonido. Desenchufá y enchufá el micrófono, o reiniciá la compu.'
+ARR_YD_NO_INSTALADO = 'Falta instalar ydotool, que Lexa usa para escribir por vos.'
+ARR_YD_OK = 'Listo: Lexa ya puede escribir por vos.'
+ARR_YD_FALLO = 'No pude activarlo. Reiniciá la compu y probá de nuevo.'
+ARR_YD_SIN_SERVICIO = 'Está instalado, pero tu sistema no lo enciende solo.'
+ARR_YD_GRUPO = 'Falta un permiso para usar el teclado.'
+ARR_YD_YA_OK = 'Ya está funcionando.'
+ARR_PIPER = 'Falta la voz de Lexa. Volvé a correr el instalador de Lexa con internet.'
+ARR_PIPER_YA = 'La voz ya está instalada.'
 ARR_SIN_ARREGLO = 'Ese punto no se arregla solo.'
-ARR_TODO_RESUMEN = 'Arreglos: {ok} listos, {mal} pendientes.'
-SIST_CLAVE_IA = 'IA'
+ARR_TODO_RESUMEN = 'Arreglos: {ok} listos, {mal} pendientes. En los pendientes, tocá Arreglar uno por uno.'
+SIST_CLAVE_IA = 'Cerebro (la IA)'
 SIST_IA_OK = 'Proveedor: {proveedor}'
 SIST_IA_OK_LOCAL = 'Proveedor: {proveedor} (no necesita clave)'
 SIST_IA_FALTA = IA_NO_CONFIGURADA
 SIST_ATAJOS = 'Atajos de Lexa'
-SIST_ATAJOS_OK = 'Incluidos en la configuración de Hyprland'
+SIST_ATAJOS_OK = 'Listos'
 SIST_ATAJOS_TUYOS = 'Ya tenés atajos propios de Lexa'
-SIST_ATAJOS_FALTA = 'No están incluidos en la configuración de Hyprland'
+SIST_ATAJOS_FALTA = 'Faltan. Tocá Arreglar y Lexa los pone sin tocar los tuyos.'
 SIST_ATAJOS_SIN_HYPR = 'No se encontró configuración de Hyprland'
 
 # --- lexa doctor (CLI) ---
@@ -1604,11 +1752,11 @@ DOC_MARCA_FALTA = "[falta]"
 DOC_RESUMEN = "{faltan} falta(n), {avisos} aviso(s) de {n} chequeos."
 DOC_ARREGLAR = "Arreglar: {msg}"
 
-ERR_MODELO_LOCAL = 'Falta el modelo para transcribir en tu compu (~{mb} MB). Bajalo con `lexa doctor --arreglar` (o desde el primer arranque). El audio quedó guardado: después reintentá.'
+ERR_MODELO_LOCAL = 'Falta bajar lo que usa Lexa para transcribir en tu compu (~{mb} MB). En Ajustes, abrí la guía y, en Dictado, tocá Bajar modelo. El audio quedó guardado: después reintentá.'
 ARR_MODELO_OK = 'Modelo de transcripción local descargado.'
 ARR_MODELO_YA = 'El modelo de transcripción local ya está.'
 ARR_MODELO_FALLO = 'No se pudo bajar el modelo (¿hay internet y espacio? son ~670 MB). Reintentá más tarde.'
-ARR_MODELO_SIN_VENV = 'Falta hyprwhspr (su venv trae onnx_asr). Instalalo y volvé a probar.'
+ARR_MODELO_SIN_VENV = 'Primero hay que instalar el dictado. Hacelo en Ajustes › Avanzado y volvé a probar.'
 DOC_MODELO = 'Transcripción local de grabaciones'
 DOC_MODELO_OK = 'modelo listo (sin internet)'
 DOC_MODELO_FALTA = 'falta el modelo (~{mb} MB); lo necesitan las grabaciones aunque dictes con Groq'
@@ -1619,7 +1767,7 @@ ARRANQUE_MODELO_BAJAR = 'Bajar modelo (~670 MB)'
 ARRANQUE_GROQ_VS_LOCAL = ('Dictado: con clave de Groq, tu voz se transcribe en la nube de Groq (rápido y gratis con límites; '
                           'el audio sale de tu compu). Sin clave, hyprwhspr puede usar un motor local: sin internet ni costo, '
                           'más lento en compus sin placa de video; se elige en la configuración de hyprwhspr. '
-                          'Las grabaciones de reuniones siempre se transcriben en tu compu.')
+                          'Tus conversaciones siempre se transcriben en tu compu.')
 DICTADO_LIMPIEZA_BASICA = ('Sin clave de IA, la limpieza del dictado es la básica: saca muletillas y repeticiones y pone '
                            'mayúscula y punto, pero no corrige ni da formato. Con una clave de IA queda pulido.')
 DOC_LIMPIEZA = 'Limpieza del dictado'
@@ -1634,10 +1782,10 @@ BORRAR_DATOS_DET2 = (
     "Elimina llamadas, notas, tareas, papelera, historial de dictado, gasto, memoria y charlas de Lexa, "
     "frases aprendidas y cachés de voz. No toca el resto de tu carpeta de Obsidian."
 )
-BORRAR_DATOS_LISTA = "Se borra:\n{rutas}"
+BORRAR_DATOS_LISTA = 'Se borra: {rutas}'
 BORRAR_DATOS_CLAVES = "También borrar mis claves y ajustes"
-BORRAR_DATOS_CLAVES_DET = "Claves API (las cifradas del llavero y las del .env) y config de Lexa. Sin esto se conservan."
-BORRAR_DATOS_LLAVERO = "Llavero del sistema: claves de Lexa (cifradas)"
+BORRAR_DATOS_CLAVES_DET = 'Las claves que conectaste (Cerebro, Oído, Voz) y tus ajustes de Lexa. Si no marcás esto, se conservan.'
+BORRAR_DATOS_LLAVERO = 'Las claves de Lexa guardadas en el sistema'
 
 # Actualizaciones con un botón
 ACT_BANNER = 'Hay una versión nueva de Lexa'
@@ -1678,7 +1826,7 @@ AVISO_LLAMADA_SW = 'Preguntar si grabo al entrar a una llamada'
 AVISO_LLAMADA_SW_DET = 'Cuando otra app usa el micrófono, Lexa pregunta «¿La grabo?». Nunca graba sola.'
 AVISO_LLAMADA_MUDA_DET = 'Lexa no pregunta cuando esta app usa el micrófono.'
 AVISO_LLAMADA_VOLVER = 'Volver a preguntar'
-SEGUIMIENTO_BTN = 'Seguimiento'
+SEGUIMIENTO_BTN = 'Mail de seguimiento'
 SEGUIMIENTO_TIP = 'Mensaje con lo acordado y las tareas, para copiar o abrir en el mail'
 SEGUIMIENTO_TIT = 'Mensaje de seguimiento'
 SEGUIMIENTO_PISTA = 'Armado con el resumen que ya tenés, sin gastar IA. Nunca se envía solo.'
@@ -1719,10 +1867,9 @@ ESCUCHAR_INCOMPLETO = 'La grabación se cortó: puede faltar el final del audio.
 ESCUCHAR_GRABANDO = 'Mientras grabás una llamada no se puede escuchar otra.'
 ESCUCHAR_CORTADO_GRAB = 'Pausé el audio porque empezó una grabación.'
 AUDIO_OCUPA = 'Audio: {tam}'
-AUDIO_BORRAR_MENU = 'Borrar solo el audio ({tam})'
-AUDIO_BORRAR_TIT = '¿Borrar solo el audio?'
-AUDIO_BORRAR_BODY = 'Ocupa {tam}. La transcripción, el resumen y las tareas de «{titulo}» se quedan. El audio va a la papelera {dias}; cuando sale de ahí se libera el espacio y ya no vas a poder escucharlo ni volver a transcribirlo.'
-AUDIO_BORRAR_BTN = 'Borrar audio'
+AUDIO_BORRAR_AYUDA = 'Si solo querés liberar espacio ({tam}), borrá el audio: el texto y el resumen se quedan.'
+AUDIO_BORRAR_BTN = 'Solo el audio'
+AUDIO_BORRAR_TODO = 'Borrar todo'
 AUDIO_RECUPERADO = 'Audio recuperado'
 AUDIO_NO_RECUPERA = 'No pude recuperar el audio.'
 BUSCAR_TRANS = 'Buscar en la transcripción'
@@ -1732,10 +1879,11 @@ BUSCAR_TRANS_ANT = 'Anterior'
 BUSCAR_TRANS_SIG = 'Siguiente'
 BUSCAR_TRANS_CERRAR = 'Cerrar la búsqueda'
 
-PREG_TIT = 'Preguntale a la grabación'
-PREG_PLACEHOLDER = 'Escribí una pregunta sobre esta grabación'
+PREG_TIT = 'Preguntale a la conversación'
+PREG_HECHAS = 'Lo que preguntaste'
+PREG_PLACEHOLDER = 'Preguntá lo que quieras: ¿qué quedó para mí?'
 PREG_BTN = 'Preguntar'
-PREG_AVISO = 'Tu pregunta y la transcripción se mandan como texto al proveedor de IA que elegiste. El audio no se manda.'
+PREG_AVISO = 'Lo que se dijo va como texto a la IA que elegiste. El audio nunca sale de tu compu.'
 PREG_BUSCANDO = 'Buscando en la transcripción…'
 PREG_IR = 'Ir a este momento'
 PREG_IR_TIP = 'Escuchar desde {hora}'
@@ -1749,8 +1897,8 @@ PREG_NO_DICE = 'La transcripción no lo dice.'
 PREG_CITA_VIEJA = 'La transcripción cambió desde esta respuesta y la frase citada ya no está. Volvé a preguntar.'
 PREG_VACIA = 'Escribí una pregunta primero.'
 PREG_SIN_TRANS = 'Esta grabación todavía no tiene transcripción para consultar.'
-PREG_ERR_KEY = 'Para preguntar hace falta un proveedor de IA. Elegí uno en Ajustes, Claves.'
-PREG_ABRIR_CLAVES = 'Abrir Claves'
+PREG_ERR_KEY = 'Para preguntar hace falta conectar una IA. Hay una gratis.'
+PREG_ABRIR_CLAVES = 'Conectar una IA'
 PREG_ERR_GUARDAR = 'Llegó la respuesta pero no la pude guardar. Probá de nuevo.'
 PREG_ERR_TOPE = 'Llegué al presupuesto mensual de la API, así que no puedo responder ahora.'
 PREG_ERR_RED = 'No pude consultar a la IA: sin conexión o error del proveedor. Probá de nuevo en un rato.'
@@ -1769,7 +1917,7 @@ VOZ_UNIR_TIP = 'Unir con {nombre}'
 VOZ_RENOMBRADA = '{viejo} ahora es {nuevo}'
 VOZ_UNIDAS = '{viejo} y {nuevo} ahora son la misma voz'
 VOZ_VACIO = 'Escribí un nombre.'
-VOCES_BTN = 'Separar voces'
+VOCES_BTN = 'Distinguir personas'
 VOCES_TIP = 'Vuelve a escuchar el audio en tu computadora y distingue a cada persona. No usa la IA: el resumen y las tareas quedan como están.'
 VOCES_SEPARANDO = 'Separando voces…'
 VOCES_FALTA = 'Hace falta bajar un modelo de {mb} MB.'
@@ -1780,7 +1928,7 @@ VOCES_LISTO_N = 'Encontré {n} voces. Tocá un nombre para cambiarlo.'
 VOCES_ESPERA = 'Esperá a que termine la transcripción en curso.'
 VOCES_OCUPADO = 'Esperá a que termine de separar las voces.'
 VOCES_SIN_AUDIO = 'Esta grabación ya no tiene el audio, así que no se pueden separar las voces.'
-VOCES_SIN_MOTOR = 'Para separar voces hace falta el mismo motor local que transcribe (hyprwhspr). Corré `lexa doctor`.'
+VOCES_SIN_MOTOR = 'Para separar voces primero hay que instalar el dictado, en Ajustes › Avanzado.'
 VOCES_ERR_RED = 'No pude bajar el modelo de voces (27 MB). Revisá la conexión y probá de nuevo.'
 VOCES_ERR_DISCO = 'No pude guardar el modelo de voces: revisá el espacio en disco.'
 VOCES_ERR = 'No pude separar las voces. La transcripción quedó como estaba.'
@@ -1793,4 +1941,450 @@ ARR_VOCES_OK = 'Modelo de voces descargado.'
 ARR_VOCES_YA = 'El modelo de voces ya está.'
 ARR_VOCES_FALLO = 'No se pudo bajar el modelo de voces (~27 MB). Reintentá más tarde.'
 
-_aplicar(elegir_idioma())
+# --- Píldora: aviso, Marcar, en vivo y preguntar en vivo -----------------------------------
+PILDORA_AVISO = 'Avisá que estás grabando'
+PILDORA_TIP = 'Tocá para ver lo que se dice'
+PILDORA_CANCELAR = 'Cancelar sin guardar'
+GRAB_CANCELADA = 'Grabación cancelada'
+PILDORA_MARCAR = 'Marcar'
+PILDORA_MARCADA = 'Marcado en {marca}'
+PILDORA_SIN_SESION = 'No hay grabación en curso para marcar.'
+VIVO_SW = 'Transcribir en vivo mientras grabás'
+VIVO_SW_DET = 'Muestra el texto en la píldora. Usa un poco de CPU en segundo plano; la transcripción final no cambia.'
+VIVO_ESPERANDO = 'Escuchando… el texto aparece en unos segundos.'
+VIVO_MEMORIA = "Usa unos 1,75 GB de memoria mientras grabás. Se aplica desde la próxima grabación."
+VIVO_APAGADO = 'La transcripción en vivo está apagada (Ajustes).'
+VIVO_QUE_DIJO = '¿Qué dijo?'
+VIVO_QUE_CONTESTO = '¿Qué contesto?'
+VIVO_PREGUNTAR = 'Preguntar'
+VIVO_PREG_PH = 'Preguntá algo'
+VIVO_PENSANDO = 'Pensando…'
+VIVO_SIN_TEXTO = 'Todavía no hay texto de los últimos minutos.'
+VIVO_PRIVACIDAD = ('Para responder, se manda a la IA que conectaste el texto de los últimos 5 minutos. '
+                   'El audio nunca sale de tu compu.')
+VIVO_PROMPT_RECAP = ('Resumí en 3 o 4 viñetas cortas lo último que se dijo en la llamada. '
+                     'Solo lo que surge de la transcripción; si algo no se entiende, decilo.')
+VIVO_PROMPT_CONTESTO = ('Sugerí una respuesta corta (2 o 3 oraciones, en primera persona) para contestar '
+                        'lo último que se dijo. Sin datos inventados; si falta contexto, decilo.')
+
+# ---- Grabaciones: diccionario, calidad, notas rápidas, filtros, tareas ----
+NOTA_RAPIDA = "Grabar una nota de voz"
+NOTA_RAPIDA_TIT = "Nota rápida"
+NOTA_RAPIDA_TIP = "Grabá una nota de voz corta. Solo se escucha tu micrófono."
+NOTA_RAPIDA_GRABANDO = "Grabando la nota… tocá de nuevo para terminar"
+NOTA_RAPIDA_TRANS = "Transcribiendo la nota…"
+NOTA_RAPIDA_VACIA = "No se escuchó nada. Probá de nuevo y hablá más cerca del micrófono."
+NOTA_RAPIDA_LISTA = "Nota guardada en Notas de voz."
+NOTA_TIPO_IDEA = "Idea"
+NOTA_TIPO_PENDIENTE = "Pendiente"
+NOTA_TIPO_MAIL = "Mail"
+NOTA_DICTAR = "Dictar"
+NOTA_DICTAR_TIP = "Dictar con el micrófono"
+NOTA_DICTANDO = "Escuchando… tocá de nuevo para terminar"
+NOTA_DICTADO_LISTO = "Texto agregado."
+GRAB_FILTRO_TODAS = "Todas"
+GRAB_FILTRO_LLAMADAS = "Llamadas"
+GRAB_FILTRO_NOTAS = "Notas"
+GRAB_FILTRO_PENDIENTES = "Con tareas"
+GRAB_CALIDAD_TAG = "Audio confuso"
+GRAB_CALIDAD_TIP = "Hay partes que no se entienden bien en la transcripción. Revisala antes de confiar."
+TRANS_VER = "Ver transcripción"
+TRANS_OCULTAR = "Ocultar transcripción"
+DICC_TIT = "Corregir una palabra"
+DICC_MAL = "Como se escuchó"
+DICC_BIEN = "Como se escribe"
+DICC_GUARDAR = "Guardar en el diccionario"
+DICC_OK = "Listo. La próxima vez se escribe así."
+DICC_ERR = "No pude guardar esa palabra."
+DICC_VACIO = "Escribí las dos palabras."
+TRANS_PLEGAR_TIP = "Mostrar u ocultar la transcripción"
+TRANS_MENU_TIP = "Más opciones de la transcripción"
+TAREA_RECORDAR = "Recordarme"
+TAREA_RECORDAR_TIP = "Elegí cuándo te avisamos. No se crea nada hasta que elijas."
+TAREA_OP_MANANA = "Mañana 9:00"
+TAREA_OP_HORA = "En 1 hora"
+TAREA_OP_ELEGIR = "Elegir…"
+TAREA_OP_TAREAS = "Agregar a Tareas"
+TAREA_OP_VOLVER = "Volver"
+TAREA_ELEGIR_HORA = "Hora"
+TAREA_ELEGIR_OK = "Recordarme"
+TAREA_CUANDO_HOY = "hoy a las {h}"
+TAREA_CUANDO_MANANA = "mañana a las {h}"
+TAREA_CUANDO_FECHA = "el {d}/{m} a las {h}"
+TAREA_RECORDADA = "Te lo recuerdo {cuando}."
+TAREA_AGENDADA = "Agregada a Tareas para mañana."
+TAREA_PASADA = "Esa fecha y hora ya pasaron. Elegí otra."
+TAREA_ERR = "No pude crear eso. Probá de nuevo."
+
+NOTA_RAPIDA_OCUPADO = "Ya hay una grabación en curso. Esperá a que termine."
+NOTA_TERMINAR_CORTO = "Terminar nota"
+NOTA_RAPIDA_TRANS_CORTO = "Transcribiendo…"
+NOTA_TERMINAR = "Terminar"
+NOTA_RAPIDA_ERR = "No pude guardar la nota. Probá de nuevo."
+
+# Estados de Grabaciones: qué pasa + una sola acción que lo arregla.
+GRAB_PRIMERA_VEZ = "Acá aparecen tus conversaciones grabadas."
+GRAB_VACIO_FILTRO = "No hay grabaciones en «{filtro}»."
+GRAB_VACIO_BUSCA = "No encontré «{q}»."
+GRAB_VER_TODAS = "Ver todas"
+GRAB_BORRAR_BUSCA = "Borrar búsqueda"
+GRAB_SIN_KEY = 'Para resumir y preguntar hace falta conectar una IA. Hay una gratis. El texto de la conversación ya quedó guardado.'
+GRAB_RESUMEN_FALLO = "No se pudo resumir. La transcripción quedó guardada."
+GRAB_PROCESO_FALLO = "No se pudo transcribir esta grabación. El audio quedó guardado."
+GRAB_REINTENTAR = "Reintentar"
+GRAB_SIN_MODELO = "Falta el modelo para transcribir en tu compu (~670 MB). El audio quedó guardado."
+GRAB_MIC_NO = "No encuentro un micrófono conectado. Conectalo y reintentá."
+GRAB_REVISAR_MIC = "Revisar micrófono"
+GRAB_MIC_OCUPADO = "El micrófono está en uso por otra grabación de llamada. Terminá esa y reintentá."
+NOTA_SIN_KEY = 'Para ordenar la nota hace falta conectar una IA. Hay una gratis.'
+
+
+# Grabaciones, versión simple: pestañas, Compartir y a quién le toca cada tarea.
+GRAB_COPIAR = "Copiar texto"
+GRAB_IA_BTN = "Copiar para mi IA"
+GRAB_IA_COPIADO = "Copiado. Pegalo en ChatGPT, Claude o la IA que uses."
+GRAB_IA_INTRO = ("Te paso una conversación que grabé ({fecha}). Está transcripta sola: puede tener errores. "
+                 "Leela y esperá mi pregunta.")
+PREG_ABRIR = "Preguntarle a Lexa"
+GRAB_COPIADO = "Copiado. Pegalo donde quieras."
+GRAB_GUARDAR_COMO = "Guardar {fmt}"
+GRAB_TAMBIEN_PEND = "También quedó pendiente"
+GRAB_MIS_NOTAS_AYUDA = "Lo que escribas acá le da contexto a Lexa: lo usa para ordenar el resumen."
+GRAB_TRANS_AYUDA = "Tocá la hora de una frase para escucharla desde ahí."
+GRAB_NOTA_SUB = "Solo tu voz. Para guardar una idea sin escribirla."
+GRAB_NOTA_TERMINAR = "Terminar la nota"
+GRAB_NOTA_ESCUCHO = "Te escucho. Tocá acá cuando termines."
+GRAB_NOTA_ESPERA = "Aparece en la lista en unos segundos."
+GRAB_TERMINAR = "Terminar y guardar"
+GRAB_EN_CURSO_SUB = "Al terminar, Lexa hace el resumen y las tareas."
+GRAB_NIVEL_TIP = "Se mueve cuando tu micrófono te escucha"
+GRAB_MARCAR = "Marcar momento"
+GRAB_MARCAR_TIP = "Lo que se está diciendo es importante: Lexa lo destaca en el resumen"
+GRAB_MARCAR_NO = "No pude marcar: la grabación recién empieza o ya terminó."
+GRAB_FILA_PROCESO = "Escribiendo el resumen…"
+GRAB_FILA_TAREA = "1 tarea"
+GRAB_FILA_TAREAS = "{n} tareas"
+GRAB_LEER_TODO = "Leer todo lo que se dijo"
+GRAB_VOLVER_RESUMEN = "‹  Resumen"
+GRAB_AGREGAR_NOTA = "Agregar una nota"
+GRAB_CALIDAD_CLARO = "Se escuchó mal. Acercá el micrófono la próxima vez."
+GRAB_VACIO_NOTAS = "Acá aparecen tus notas de voz."
+GRAB_VACIO_NOTAS_DET = "Tocá el botón de arriba y decí tu idea. Lexa la escribe por vos."
+GRAB_VOLVER = "‹  Conversaciones"
+GRAB_VOLVER_NOTAS = "‹  Notas de voz"
+GRAB_CONVERSACION = "Lo que se dijo"
+GRAB_DICHO_VACIO = "Todavía no hay texto de esta conversación."
+GRAB_HACER = "Qué hay que hacer"
+GRAB_PUNTOS = "Puntos principales"
+GRAB_ACUERDOS = "Acuerdos"
+GRAB_ARREGLAR = "Arreglar el texto"
+GRAB_SIN_TITULO = "Conversación"
+GRAB_OFRECE = "Lexa puede escribirte el resumen y las tareas. Le manda el texto a tu IA; el audio no sale de tu compu."
+GRAB_RESUMIR = "Hacer el resumen"
+GRAB_RESUMIR_SIEMPRE = "Resumir siempre"
+GRAB_RESUMIR_UNA = "Solo esta vez"
+GRAB_PASOS_TIT = "Cómo funciona"
+GRAB_PASOS = (
+    ("Tocá Grabar conversación", "Funciona con Zoom, Meet, WhatsApp o cualquier app. Avisá que grabás."),
+    ("Hablá normal", "Si algo importa, tocá Marcar momento."),
+    ("Tocá Terminar y guardar", "Acá aparecen el resumen, las tareas y todo lo que se dijo."),
+)
+GRAB_TOCA_YO = "Te toca a vos"
+GRAB_TOCA_OTRO = "Le toca a {quien}"
+GRAB_TOCA_OTRA = "Le toca a la otra persona"
+
+
+# --- Ajustes simples (2026-12-23) ---
+ABRIR = 'Abrir'
+NUNCA = 'Nunca'
+CONFIGURAR = 'Configurar'
+LIMITES = 'Límites'
+N_MIN = '{n} min'
+N_SEG = '{n} s'
+N_HORAS = '{n} h'
+GENERAL_SUB = 'Cómo se ve Lexa y cuándo te avisa.'
+ANIMACIONES = 'Animaciones'
+ANIMACIONES_DET = 'Suaves deja solo el paso entre páginas.'
+ANIM_TODAS = 'Todas'
+ANIM_SUAVES = 'Suaves'
+ANIM_NINGUNA = 'Ninguna'
+VOZ_SUB = 'Cómo suena cuando te contesta.'
+VOZ_CUAL = 'Voz'
+VOZ_CUAL_DET = 'La natural suena como una persona. La de tu compu anda sin internet.'
+VOZ_COMPU = 'De tu compu'
+VOZ_NATURAL = 'Natural'
+VOZ_VELOCIDAD = 'Velocidad'
+VOZ_LENTA = 'Lenta'
+VOZ_NORMAL = 'Normal'
+VOZ_RAPIDA = 'Rápida'
+VOZ_PROBALA = 'Probala'
+VOZ_PRUEBA = 'Hola, soy Lexa. Así sueno cuando te contesto.'
+VOZ_ESCUCHAR = 'Escuchar'
+DICTADO_AJ_SUB = 'Hablás y se escribe solo.'
+IDIOMA_FILA_DET = 'Automático respeta el idioma en que hablaste.'
+IDIOMA_CORTO_AUTO = 'Automático'
+IDIOMA_CORTO_EN = 'Inglés'
+TUS_PALABRAS = 'Tus palabras'
+DICC_AJ_DET = 'Nombres y palabras que querés que escriba bien.'
+SNIP_AJ_DET = 'Decís una frase corta y escribe una larga.'
+ESTILOS_AJ_DET = 'Cómo escribe en cada app: más formal o más suelto.'
+GRAB_AJ_SUB = 'Reuniones, clases y llamadas grabadas.'
+CAL_AJ_SUB = 'De dónde salen tus eventos y qué hace Lexa con ellos.'
+ATAJOS_SUB = 'Tocá una tecla para cambiarla.'
+ATAJO_HABLAR = 'Hablar con Lexa'
+ATAJO_HABLAR_DET = 'Le das una orden por voz.'
+ATAJO_DICTAR = 'Dictar'
+ATAJO_DICTAR_DET = 'Escribe lo que decís donde tengas el cursor.'
+ATAJO_COMANDO_DET = 'Elegís un texto y decís qué hacerle.'
+ATAJOS_GLOBALES = 'Desde cualquier programa'
+ATAJOS_TAREAS = 'Dentro de la lista de tareas'
+CON_IA = 'Cerebro'
+CON_IA_DET = 'Entiende lo que le pedís, charla y hace los resúmenes. Hay una opción gratis.'
+CON_GROQ = 'Oído'
+CON_GROQ_DET = 'Pasa tu voz a texto: dictado y conversaciones. Gratis para empezar.'
+CON_XAI = 'Voz de Lexa'
+CON_XAI_DET = 'Lexa habla como una persona. Es pago; sin esto usa la voz de tu compu, gratis.'
+CON_CAL = 'Calendario'
+CON_CAL_DET = 'Lexa ve tus eventos y te avisa antes. Gratis.'
+CON_CAL_LINK = 'por link'
+CON_CAL_MAS = 'Más opciones'
+CON_TODO = 'Lexa tiene todo lo que necesita.'
+CON_FALTA_UNA = 'Falta una conexión para que Lexa ande completa.'
+CON_FALTAN = 'Faltan {n} conexiones para que Lexa ande completa.'
+CON_CONECTADO = 'Conectado · {con}'
+CON_FALTA = 'Falta conectar'
+CON_OPCIONAL = 'Opcional'
+CON_CAMBIAR = 'Cambiar'
+CON_GASTO = 'Gasto'
+CON_PASO_IA = 'Elegí cuál usar'
+CON_PASO_CAL = 'Elegí cuál usás'
+CON_PASO_CLAVE = 'Creá tu clave en {nombre}'
+CON_PASO_LINK = 'Copiá el link de tu calendario en {nombre}'
+CON_PASO_PEGAR = 'Pegala acá'
+CON_PASO_PEGAR_LINK = 'Pegalo acá'
+CON_PEGA_LINK = 'Pegá el link acá'
+CON_ABRIR = 'Abrir {nombre}'
+CON_SE_PRUEBA = 'Se prueba sola y queda guardada solo en esta compu.'
+CON_LISTO = '{nombre} conectado. Ya podés usarlo.'
+CON_DESCONECTAR = 'Desconectar'
+CON_DESCONECTADO = 'Desconectado.'
+CON_SIGUE = 'La saqué de Lexa, pero sigue puesta en otro lugar de tu compu.'
+CON_QUITAR_TIT = '¿Desconectar {nombre}?'
+CON_QUITAR_CLAVE = 'Se borra la clave de esta compu. Para volver a conectar vas a tener que pegarla de nuevo.'
+CON_QUITAR_CAL = 'Lexa deja de ver tus eventos. Tu calendario no cambia.'
+IA_DATO_GEMINI = 'Gratis · recomendada'
+IA_DATO_CLAUDE = 'Paga · muy buena calidad'
+IA_DATO_OPENAI = 'Paga por uso'
+IA_DATO_OPENROUTER = 'Muchas IA en una cuenta'
+CAL_PASOS_GOOGLE = ('A la izquierda, tocá el nombre de tu calendario.', 'Bajá hasta «Dirección secreta en formato iCal» y copiala.')
+CAL_PASOS_OUTLOOK = ('Entrá en Configuración › Calendario › Calendarios compartidos.', 'En «Publicar un calendario», publicalo y copiá el link ICS.')
+CAL_PASOS_ICLOUD = ('Tocá el ícono de compartir al lado de tu calendario.', 'Marcá «Calendario público» y copiá el link.')
+PRIV_SUB = 'Qué sale de tu compu y qué no.'
+PRIV_SALE = 'Va a {a}'
+PRIV_NO_SALE = 'No sale'
+PRIV_SI_PEDIS = 'Solo si pedís'
+PRIV_VOZ = 'Tu voz'
+PRIV_VOZ_DET = 'Al dictar o charlar, para pasarla a texto.'
+PRIV_TEXTO = 'Lo que le pedís'
+PRIV_TEXTO_DET = 'El texto va a la IA que conectaste.'
+PRIV_PEDIDO = 'Pantalla, correos y conversaciones'
+PRIV_PEDIDO_DET = 'Cuando lo pedís, o al terminar una conversación si prendiste el resumen automático.'
+PRIV_XAI_DET = 'El texto que Lexa lee en voz alta.'
+PRIV_VERSION = 'Buscar versiones nuevas'
+PRIV_VERSION_DET = 'Una pregunta por día. Se apaga en General.'
+PRIV_BORRAR = 'Borrar'
+AVANZADO_SUB = 'Para revisar o arreglar algo. Lexa anda bien sin tocar nada de acá.'
+REVISAR = 'Revisar ahora'
+REVISAR_TIT = 'Revisar que todo ande'
+REVISAR_DET = 'Si algo falla, al lado aparece cómo arreglarlo.'
+REVISADO = 'Revisado'
+TECNICAS = 'Opciones técnicas'
+TEC_IA = 'Modelo o servidor de IA propio'
+TEC_IA_DET = 'Elegir otro modelo o usar una IA instalada en tu compu.'
+TEC_CAL = 'Calendario con más opciones'
+TEC_CAL_DET = 'Cuenta de Google, archivo de calendario y resumen del día.'
+
+
+# --- Claves propias, para cualquiera (2026-12-23) ---
+CON_EMPEZAR_TIT = 'Empezá gratis, en unos minutos'
+CON_EMPEZAR_DET = 'Lexa no trae claves: cada persona usa las suyas. Te llevo paso a paso por las dos que hacen falta, las dos gratis para empezar.'
+CON_EMPEZAR = 'Empezar gratis'
+CON_QUE_ES = '¿Qué es una clave?'
+CON_QUE_ES_DET = 'Para qué sirve, cuánto cuesta y quién la ve.'
+CON_VER = 'Ver'
+CON_ENTENDIDO = 'Entendido'
+CON_QUE_ES_PARTES = (('Es como una contraseña', 'La crea el servicio (Gemini, Groq…) para que Lexa pueda usarlo en tu nombre. En esas páginas aparece como «API key».'), ('Cuánto cuesta', 'Gemini y Groq son gratis para empezar, con un límite de uso. Claude, ChatGPT, xAI y ElevenLabs se pagan aparte, según lo que uses. A Lexa no le pagás nada por esto.'), ('Quién la ve', 'Se guarda solo en esta compu. Lexa la usa únicamente con el servicio que la creó.'), ('Cuidala', 'No se la pases a nadie. Si se te escapa, borrala en la página donde la creaste y hacé otra.'))
+CON_PEGAR = 'Pegar'
+CON_CARGAR_SALDO = 'Cargar saldo'
+CON_NADA_COPIADO = 'Todavía no copiaste nada. Copiá la clave en la página y volvé a tocar Pegar.'
+CON_NADA_LINK = 'Todavía no copiaste nada. Copiá el link en la página y volvé a tocar Pegar.'
+CON_RECORTADA = 'Esa clave está cortada: la página muestra solo una parte. Creá una nueva y copiala con el botón de copiar.'
+CON_NO_PARECE = 'Eso no parece una clave. Es un texto largo, sin espacios, que da la página.'
+CON_ES_DE_OTRO = 'Esa clave es de {nombre}. Cerrá acá y pegala en «{bloque}».'
+CON_LISTO_SALDO = '{nombre} conectado, pero la cuenta no tiene saldo. Cargá un poco para que conteste.'
+CON_TODO_LISTO = 'Listo: Lexa ya te escucha y te entiende.'
+CON_DESPUES = 'Más tarde'
+CON_YA_CARGUE = 'Ya cargué'
+CON_EST_CLAVE = 'La clave no anda'
+CON_EST_SALDO = 'Sin saldo'
+CON_EST_LIMITE = 'Límite por ahora'
+CON_PROB_CLAVE = 'Tu clave de {nombre} dejó de funcionar. Creá una nueva y pegala: tarda un minuto.'
+CON_PROB_SALDO = 'Tu cuenta de {nombre} se quedó sin saldo. Cargale un poco y listo; la clave sigue siendo la misma. También podés elegir otra IA.'
+CON_PROB_LIMITE = 'Llegaste al límite de {nombre} por ahora. Se arregla solo en un rato.'
+
+
+def quien_hace(nombre, es_yo=False):
+    """«Te toca a vos» / «Le toca a Otra persona»: dice qué significa la etiqueta, no solo un nombre."""
+    if es_yo:
+        return GRAB_TOCA_YO
+    if str(nombre or "").strip().lower() == VOZ_OTRA.lower():
+        return GRAB_TOCA_OTRA
+    return GRAB_TOCA_OTRO.format(quien=nombre)
+
+
+# Números por período
+PERIODO = {"hoy": "Hoy", "semana": "Semana", "mes": "Mes"}
+PERIODO_LARGO = {"hoy": "hoy", "semana": "esta semana", "mes": "este mes"}
+VS_PERIODO = {"hoy": "{signo}{cifra} vs ayer a esta hora", "semana": "{signo}{cifra} vs semana pasada", "mes": "{signo}{cifra} vs mes pasado"}
+TUS_NUMEROS = "Tus números"
+KPI_PALABRAS_DICT = "Palabras dictadas"
+KPI_DICTADOS = "Dictados"
+KPI_ORDENES = "Órdenes"
+PALABRAS_CADA_UNO = "{n} palabras cada uno"
+SIN_DICTADOS = "sin dictados aún"
+AHORRO_SIN_MEDIR = "se mide desde tu próximo dictado"
+AHORRO_RITMO = "a tu ritmo: {n} palabras/min"
+N_DE_M = "{n} de {m}"
+ORDENES_SUELTAS = "órdenes sueltas, sin la charla"
+SOLO_CHARLA = "en charla no se mide"
+HORA_RANGO = "{a} a {b} h"
+SIN_USO = "sin uso aún"
+AHORRO_DET = "vs escribir a {n} palabras/min"
+GRAB_N_CUANTAS = "Grabaciones"
+ULTIMOS_7 = "Últimos 7 días"
+
+
+def de_ordenes(n):
+    if IDIOMA_ACTUAL == "en":
+        return "of 1 command" if n == 1 else f"of {n} commands"
+    return "de 1 orden" if n == 1 else f"de {n} órdenes"
+
+
+def usos_a_hora(n):
+    if IDIOMA_ACTUAL == "en":
+        return "1 use, dictation included" if n == 1 else f"{n} uses, dictation included"
+    return "1 uso, con el dictado" if n == 1 else f"{n} usos, con el dictado"
+
+
+# Uso y gasto
+GASTO_TIT = "Gasto de este mes"
+GASTO_DE_TOPE = "{usd} de {tope} USD"
+GASTO_MENOS = "menos de 0,01 USD"
+GASTO_RITMO = "Hoy {hoy}. A este ritmo, el mes cierra en {proy}."
+GASTO_IA_DET = "Lo que informó cada respuesta, a su precio oficial"
+GASTO_GROQ = "Groq · oírte"
+GASTO_GROQ_DET = "Audio medido a precio de lista. Con cuenta gratis no pagás."
+GASTO_XAI = "xAI · voz de Lexa"
+GASTO_XAI_DET = "Letras leídas a precio de lista. Se cuenta desde el {dia}."
+GROQ_GRATIS = "Si tu cuenta de Groq es gratis, poné 0 por hora."
+
+
+def fecha_corta(iso):
+    """'2026-12-24' → '24 dic' / 'Dec 24'."""
+    mes = MESES_CORTO[int(iso[5:7]) - 1]
+    return f"{mes} {int(iso[8:10])}" if IDIOMA_ACTUAL == "en" else f"{int(iso[8:10])} {mes}"
+
+CON_CLAVE_DE = "Clave de {nombre}"
+PRESU_OTRO = "Otro…"
+PRESU_OTRO_TIT = "Tu propio tope"
+PRESU_OTRO_DET = "Cuántos dólares por mes puede gastar Lexa como máximo."
+PRESU_OTRO_CAMPO = "Monto en USD, por ejemplo 15"
+
+BORRAR_VER_ARCHIVOS = "Ver archivos"
+BORRAR_QUE = "Conversaciones, notas, tareas, papelera, dictados, gasto, lo que Lexa recuerda y aprendió."
+BORRAR_QUE_CLAVES = "Además: tus claves y tus ajustes."
+RESUMEN_GRUPO = "Resumen del día"
+
+CON_CAL_SOLA = "Copiá el link y volvé a Lexa: se conecta sola. O tocá Pegar."
+
+CLAVE_PASOS_ELEVEN = "Es opcional: le da a Lexa una voz más natural. Tiene un plan gratis con límite; lo demás se paga.\n\n1. Abrí la página y creá una cuenta.\n2. En Voices, agregá a tu cuenta una voz que hable español.\n3. En API Keys creá una clave que pueda usar Text to Speech y leer Voices.\n4. Copiala, pegala en Lexa y tocá Conectar."
+CLAVE_ELEVEN_CORTA = "La clave de ElevenLabs es muy corta"
+CON_PASO_VOZ = "Elegí qué voz usar"
+GASTO_ELEVEN = "ElevenLabs · voz de Lexa"
+BARRA_ENTENDI = "Entendí: {que}"
+BARRA_DESHECHO = "Listo, lo deshice."
+BARRA_DESHACER_TIP = "Vuelve atrás lo que cambió esta orden. Las ventanas que abrió quedan abiertas."
+
+
+
+# --- Conexiones para cualquiera, y lo que Lexa aprende sola (2026-12-24) ---
+AJUSTES_CAT_APRENDE = 'Lo que aprende'
+APRENDE_SUB = 'Lexa mejora con el uso. Acá ves todo lo que aprendió y podés borrarlo.'
+APRENDE_CORRIGIO = 'Lo que corrigió sola'
+APRENDE_CORRIGIO_DET = 'De noche repasa las órdenes que salieron mal y las arregla.'
+APRENDE_LEYENDO = 'Leyendo…'
+APRENDE_PALABRAS = 'Palabras que aprendió a escribir'
+APRENDE_PALABRAS_DET = 'Nombres que usás seguido, para que el dictado los escriba bien.'
+APRENDE_PALABRAS_VACIO = 'Todavía ninguna. Se suman solas cuando repetís un nombre varios días.'
+APRENDE_ENSENAR = 'Enseñarle vos'
+PRIV_APRENDE_DET = 'Todo lo que aprendió, para verlo o borrarlo.'
+CON_COMPU = 'Tu compu'
+CON_NOTAS = 'Tus notas'
+CON_QUEDA = 'Desconectado. Ahora se usa {nombre}.'
+CON_PASO_OIDO = 'Elegí quién te escucha'
+CON_YA_TENES = 'Lexa ya tiene tu clave de {nombre}'
+CON_USAR_ESA = 'Usar esa'
+CON_OTRA_CLAVE = 'Poner otra'
+CAL_OTRO = 'Otro'
+CAL_PASO_OTRO = 'Copiá el link de tu calendario'
+CAL_PASOS_OTRO = ('En la página de tu calendario buscá «Compartir», «Exportar» o «Suscribirse».', 'Copiá el link. Suele terminar en .ics.')
+OIDO_PASOS_ELEVEN = 'Pasa tu voz a texto. Tiene un plan gratis con límite; lo demás se paga.\n\n1. Abrí la página y creá una cuenta.\n2. En API Keys creá una clave que pueda usar Speech to Text.\n3. Copiala, pegala en Lexa y tocá Conectar.'
+COMPU_IA_DET = 'Gratis y privado: nada sale de tu compu. Necesita una compu potente y contesta más lento.'
+COMPU_OIDO_DET = 'Gratis y sin internet: tu voz no sale de tu compu. Puede tardar un poco más y errar más palabras.'
+COMPU_VOZ_DET = 'Gratis y sin internet. Suena menos natural.'
+COMPU_USAR = 'Usar tu compu'
+COMPU_BAJAR_OIDO = 'Bajar y usar (670 MB)'
+COMPU_BAJANDO = 'Bajando… puede tardar unos minutos. No cierres Lexa.'
+COMPU_SIN_DICTADO = 'Primero hay que instalar el dictado.'
+COMPU_SIN_VOZ = 'Primero hay que instalar la voz de la compu.'
+COMPU_IR_ESTADO = 'Ver cómo instalarlo'
+OLLAMA_BUSCANDO = 'Buscando Ollama en tu compu…'
+OLLAMA_CERRADO = 'Se usa con Ollama, un programa gratis. No lo encontré abierto: instalalo o abrilo y buscá de nuevo.'
+OLLAMA_SIN_MODELO = 'Ollama está abierto, pero sin ningún modelo. Bajá uno (por ejemplo, llama3.2) y buscá de nuevo.'
+OLLAMA_BUSCAR = 'Buscar de nuevo'
+OLLAMA_MODELO = 'Modelo'
+DICTADO_QUIEN = 'Quién te escucha'
+VOZ_OTRA_CON = 'Conectar otra'
+GASTO_OIDO_OPENAI = 'OpenAI · escucharte'
+GASTO_OIDO_ELEVEN = 'ElevenLabs · escucharte'
+GASTO_OIDO_DET = 'Audio medido, a precio de lista. Se cuenta desde el {dia}.'
+
+# Estilos del dictado, prioridades y Agenda sin conectar, sin palabras técnicas
+ESTILO_NOMBRE = {"mail": "Formal", "chat": "Suelto", "terminal": "En una línea", "codigo": "Tal cual", "normal": "Normal"}
+ESTILO_APPS = {
+    "title:nvim|neovim|(^| )vim( |$)": ("Neovim y Vim", "Editores de código en la terminal."),
+    "class:code|cursor|codium|code-oss|vscodium": ("VS Code y Cursor", "Programas para escribir código."),
+    "class:thunderbird|evolution|geary": ("Programas de correo", "Thunderbird, Evolution y Geary."),
+    r"title:proton\.me|mail\.google|gmail|outlook\.live|mail\.proton": ("Correo en el navegador", "Gmail, Outlook y Proton Mail."),
+    "class:discord|telegram|slack|signal|element": ("Chats", "Discord, Telegram, Slack, Signal y Element."),
+    r"title:whatsapp|web\.whatsapp": ("WhatsApp", "En el navegador o en su ventana."),
+    "class:kitty|alacritty|foot|konsole|ghostty|wezterm|terminal|xterm": ("Terminal", "Para escribir comandos."),
+    "*": ("Todo lo demás", "Cualquier app que no esté en esta lista."),
+}
+ESTILO_TUYA = "La agregaste vos."
+ESTILO_OTRA = "Agregar otra app"
+ESTILO_OTRA_DET = "Escribí su nombre como aparece en la ventana. También sirve el nombre de una página."
+ESTILO_APP_EJ = "Por ejemplo: Notion"
+SNIP_DECIS = "Cuando digo"
+SNIP_ESCRIBE = "Se escribe"
+PRIO_NOMBRE = {"p1": "Urgente", "p2": "Normal", "p3": "Sin apuro"}
+TAREA_MARCAR = "Marcar como hecha"
+TAREA_DESMARCAR = "Marcar como pendiente"
+CAL_VACIO_TIT = "Conectá tu calendario"
+CAL_VACIO_DET = "Lexa te muestra tus eventos y te avisa antes. Sirve Google, Outlook o iCloud: copiás un link y listo."
+CAL_VACIO_EDITAR = "Crear y mover eventos"
+CAL_VACIO_NOTA = "Con el link, Lexa solo mira. Para que también los cree o los mueva, usá el segundo botón: es solo para Google y lleva más pasos."
+CAL_WIZ_E5 = "Pegá acá los dos datos que te da Google."
+CAL_ID_CORTO = 'Código de la app'
+
+_aplicar(elegir_idioma())      # siempre al final: lo que se defina después queda en español

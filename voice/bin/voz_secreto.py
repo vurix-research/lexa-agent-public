@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Claves de Lexa cifradas en el llavero del sistema (Secret Service: GNOME Keyring, KWallet, KeePassXC...).
 
-Un solo lugar para guardar/leer/borrar las claves secretas. Lo usan flow_lexa (app), voz_llm y voz_xai.
+Un solo lugar para guardar/leer/borrar las claves secretas. Lo usan flow_lexa (app), voz_llm, voz_xai y voz_eleven.
 - Con llavero: las claves viven cifradas en el llavero (libsecret por PyGObject, sin dependencias de pip)
   y NO en ~/.config/voz/.env ni en ~/.config/xai.env (ahí queda solo lo que no es secreto: proveedor, modelo...).
 - Sin llavero (Linux sin escritorio, sin gnome-keyring/kwallet): todo sigue como antes, en texto plano
@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 # Nombres que son secretos. Todo lo demás del .env (proveedor, modelo, presupuesto...) no lo es.
-SECRETOS = ("LEXA_IA_KEY", "LEXA_ANTHROPIC_KEY", "GROQ_API_KEY", "XAI_API_KEY")
+SECRETOS = ("LEXA_IA_KEY", "LEXA_ANTHROPIC_KEY", "GROQ_API_KEY", "XAI_API_KEY", "ELEVENLABS_API_KEY")
 ESQUEMA = "ar.lexa.flow.Clave"
 ETIQUETA = "Lexa: {}"
 TIMEOUT_SONDEO_S = 4.0

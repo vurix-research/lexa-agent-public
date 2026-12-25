@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Pruebas de archivos y documentos por voz (voz_archivos.py, voz-archivos, voz_clave.pedido_archivo), sin abrir nada.
+Arma una carpeta temporal con documentos de mentira, la indexa y busca como si lo dijeras."""
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+tmp = tempfile.mkdtemp(prefix="voz-test-archivos-")
+os.environ.update(VOZ_ARCHIVOS_DIRS=os.path.join(tmp, "casa"), VOZ_ARCHIVOS_DB=os.path.join(tmp, "a.db"),
+                  VOZ_ARCHIVOS_ESTADO=os.path.join(tmp, "estado.json"), VOZ_ARCHIVOS_PRUEBA="1")
+sys.path.insert(0, BIN)
+import voz_archivos as va  # noqa: E402
+import voz_clave as v  # noqa: E402
+
+fallas = total = 0
+
+
+def prueba(nombre, esperado, obtenido):
+    global fallas, total
+    total += 1
+    if esperado != obtenido:
+        fallas += 1
+        print(f"FALLA: {nombre}\n   esperado: {esperado!r}\n   obtenido: {obtenido!r}")
+
+
+def archivo(rel, contenido=b"", dias=0):
+    ruta = os.path.join(tmp, "casa", rel)
+    os.makedirs(os.path.dirname(ruta), exist_ok=True)
+    with open(ruta, "wb") as f:
+        f.write(contenido)
+    t = time.time() - dias * 86400
+    os.utime(ruta, (t, t))
+    return ruta
+
+
+def docx(rel, texto, dias=0):
+    ruta = archivo(rel, dias=dias)
+    with zipfile.ZipFile(ruta, "w") as z:
+        z.writestr("word/document.xml", f"<w:document><w:body><w:p><w:r><w:t>{texto}</w:t></w:r></w:p></w:body></w:document>")
+    t = time.time() - dias * 86400
+    os.utime(ruta, (t, t))
+    return ruta
+
+
+contrato = archivo("Documentos/Contrato alquiler 2026.pdf", b"%PDF-1.4 sin texto", dias=40)
+factura = archivo("Descargas/factura_luz_octubre.pdf", b"%PDF", dias=60)
+beca = docx("Documentos/Facultad/carta.docx", "Solicitud de beca para el semestre de primavera", dias=5)
+gastos = archivo("Documentos/gastos-casa.csv", "fecha,monto\n2026-10-01,20\n".encode(), dias=70)
+playa = archivo("Imagenes/playa_miami.jpg", b"\xff\xd8", dias=1)
+playa2 = archivo("Imagenes/playa_cancun.jpg", b"\xff\xd8", dias=100)
+captura = archivo("Imagenes/Screenshots/captura hoy.png", b"\x89PNG", dias=0)
+notas1 = archivo("Documentos/notas reunion lunes.txt", b"temas de la reunion", dias=3)
+notas2 = archivo("Documentos/notas reunion martes.txt", b"temas de la reunion", dias=2)
+archivo("Documentos/secret/claves banco.txt", b"no se indexa")
+archivo("Documentos/.ocultos/factura oculta.pdf", b"%PDF")
+archivo("Documentos/mi-repo/.git/HEAD", b"ref")
+archivo("Documentos/mi-repo/contrato del repo.md", b"codigo")
+archivo("Documentos/programa.py", b"print(1)")
+
+r = va.actualizar()
+prueba("indexa lo que sirve, ni secretos ni ocultos ni repos ni código", (9, 0), r)
+prueba("segunda vuelta: nada nuevo", (0, 0), va.actualizar())
+prueba("lee el texto del docx", True, "beca" in va.texto_de(beca, "docx").lower())
+
+
+def busca(frase):
+    p = va.entender(v.normalizar(frase))
+    if p is None:
+        return None
+    res = va.buscar(p)
+    ruta = va.decidir(res, p["ultimo"])
+    return ruta or [r for r, *_ in res[:va.MAX_LISTA]]
+
+
+prueba("pdf por nombre", contrato, busca("buscame el pdf del contrato"))
+prueba("dónde está + archivo", factura, busca("dónde está el archivo de la factura"))
+prueba("por el texto de adentro", beca, busca("buscame el documento que habla de la beca"))
+prueba("planilla", gastos, busca("abrí la planilla de gastos"))
+prueba("foto por nombre: dos playas, lista", {playa, playa2}, set(busca("buscame la foto de la playa")))
+prueba("foto con fecha", playa, busca("buscame la foto de la playa de ayer"))
+prueba("la última", captura, busca("abrime la última foto"))
+prueba("dos parecidas: lista", {notas1, notas2}, set(busca("buscame el archivo de las notas de la reunión")))
+prueba("una sola por nombre entre parecidas", notas2, busca("buscame el archivo notas reunión martes"))
+prueba("letra cambiada por la transcripción", factura, busca("buscame el pdf de la factula"))
+prueba("coincide solo una palabra: lista, no abre", [contrato], busca("buscame el pdf del contrato de mi abuela"))
+prueba("lo secreto no aparece", [], busca("buscame el archivo claves banco"))
+prueba("en mis documentos", contrato, busca("buscá en mis documentos alquiler"))
+
+# Qué entiende y qué no
+prueba("sin qué buscar: no es mío", None, va.entender("buscame un pdf"))
+prueba("carpeta: no es mío", None, va.entender("abri mis fotos"))
+prueba("en la web: no es mío", None, va.entender("buscame el pdf del contrato en la web"))
+prueba("dónde", "donde", (va.entender("donde esta el pdf del contrato") or {}).get("modo"))
+prueba("adónde", "donde", (va.entender("adonde quedo la foto de la playa") or {}).get("modo"))
+p = va.entender("buscame el pdf de octubre")
+prueba("mes", (None, True), (p and p["q"] or None, p and p["desde"] is not None))
+
+# voz_clave: a quién va cada frase
+C = os.path.join(BIN, "..", "config", "comandos.txt")
+C = C if os.path.exists(C) else os.path.expanduser("~/.config/voz/comandos.txt")
+R = os.path.join(tmp, "correcciones.txt")
+
+
+def destino(frase):
+    r = v._procesar(frase, C, R, usar_ia=False)
+    return r[3][0][1].split()[2] if r[2] == "MATCH" and r[3] and r[3][0][1].startswith("setsid -f voz-") else r[3][0][1].split()[0] if r[3] else None
+
+
+prueba("archivo → voz-archivos", "voz-archivos", destino("Lexa, buscame el pdf del contrato"))
+prueba("dónde está → voz-archivos", "voz-archivos", destino("dónde está el archivo de la factura"))
+prueba("carpeta sigue en voz-app", "voz-app", destino("abrime la carpeta de descargas"))
+prueba("lo último sigue en voz-app", "voz-app", destino("abrí la última captura"))
+prueba("fotos sigue en voz-app", "voz-app", destino("mostrame mis fotos"))
+prueba("búsqueda web sigue en la web", "voz-buscar", destino("buscame recetas de pizza"))
+prueba("sin lista, 'la segunda' no es mío", True, destino("la segunda") != "voz-archivos")
+
+# Lista y elección
+salida = subprocess.run([os.path.join(BIN, "voz-archivos"), "voz", "buscame la foto de la playa"], capture_output=True, text=True).stdout
+prueba("lista: tarjeta y pregunta", True, "Encontré 2. ¿Cuál abro?" in salida and "voz-tarjeta respuesta" in salida)
+prueba("con lista, 'la segunda' sí", "setsid -f voz-archivos elegir 2", v._procesar("la segunda", C, R, usar_ia=False)[3][0][1])
+prueba("con lista, 'abrí la carpeta' sí", "setsid -f voz-archivos carpeta", v._procesar("abrí la carpeta", C, R, usar_ia=False)[3][0][1])
+prueba("la quinta no está", True, va.eleccion("la quinta") is None)
+salida = subprocess.run([os.path.join(BIN, "voz-archivos"), "elegir", "2"], capture_output=True, text=True).stdout
+prueba("elegir abre la segunda", True, f"abro {playa2}" in salida)
+salida = subprocess.run([os.path.join(BIN, "voz-archivos"), "carpeta"], capture_output=True, text=True).stdout
+prueba("carpeta muestra la elegida", True, "dolphin --select" in salida and playa2 in salida)
+prueba("vencida no vale", None, va.eleccion("la segunda", ahora=time.time() + va.VIGENCIA + 1))
+
+# Borrados
+os.remove(factura)
+prueba("borrado sale del índice", (0, 1), va.actualizar())
+
+prueba("'en YouTube' no es un archivo", None, va.entender("abrí un video de mukbang en YouTube"))
+prueba("un pdf sí sigue siendo un archivo", True, bool(va.entender("buscame el pdf del contrato")))
+
+print(f"{total - fallas}/{total} bien")
+sys.exit(1 if fallas else 0)

@@ -80,7 +80,7 @@ def indice():
             out.append(dict(id=id_, nombre=nombres[0] if nombres else id_, nombres=[norm(n) for n in nombres] or [norm(id_)],
                             gen=[norm(g) for g in ((d.get("GenericName[es]") or ""), (d.get("GenericName") or "")) if g],
                             kw=[norm(k) for k in kws if k.strip()], exe=norm(exe), idn=norm(id_.split(".")[-1]),
-                            idc=norm(id_), path=path))
+                            idc=norm(id_), path=path, wm=d.get("StartupWMClass") or ""))
     return out
 
 
@@ -183,8 +183,105 @@ def lanzar(id_):
     else:
         return False
     try:
+        # Las apps Qt muestran sus botones como texto solo si se abren con esto (voz_botones).
         subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+                         start_new_session=True, env={**os.environ, "QT_LINUX_ACCESSIBILITY_ALWAYS_ON": "1"})
     except OSError:
         return False
     return True
+
+
+# ------------------------------------------------------------------ carpetas tuyas
+
+_CARPETAS = {  # carpeta estándar del escritorio (xdg) -> cómo se la nombra
+    "PICTURES": "imagenes fotos pictures images photos imagen foto", "DOWNLOAD": "descargas downloads bajadas descarga download",
+    "DOCUMENTS": "documentos documents documento docs", "VIDEOS": "videos video peliculas movies", "MUSIC": "musica music canciones",
+    "DESKTOP": "escritorio desktop"}
+_CAPTURAS = {"capturas", "captura", "capturas de pantalla", "captura de pantalla", "screenshots", "screenshot"}
+_PERSONAL = {"personal", "home", "inicio", "casa", "usuario"}
+_FOTOS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".avif", ".bmp"}
+_TIPOS = {"imagen": _FOTOS, "foto": _FOTOS, "image": _FOTOS, "photo": _FOTOS, "picture": _FOTOS, "captura": _FOTOS, "screenshot": _FOTOS,
+          "video": {".mp4", ".mkv", ".webm", ".mov"}}
+_A_MEDIAS = {".part", ".crdownload", ".tmp"}
+
+
+def _xdg(cual):
+    """La ruta de PICTURES, DOWNLOAD... según ~/.config/user-dirs.dirs, o la de siempre en inglés."""
+    casa = os.path.expanduser("~")
+    try:
+        with open(os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(casa, ".config"), "user-dirs.dirs"), encoding="utf-8") as f:
+            for linea in f:
+                if linea.startswith(f"XDG_{cual}_DIR="):
+                    return linea.split("=", 1)[1].strip().strip('"').replace("$HOME", casa)
+    except OSError:
+        pass
+    return os.path.join(casa, {"DOWNLOAD": "Downloads"}.get(cual, cual.capitalize()))
+
+
+def dichos(nombre):
+    """Cómo se puede decir un nombre en voz alta, junto y sin tildes: "mac2233" también es "mac dos mil doscientos treinta y
+    tres", "mac veintidós treinta y tres" (de a dos, como dijo el usuario el 2026-12-18) y "mac dos dos tres tres"."""
+    import voz_numeros
+    base = norm(nombre)
+    out = {base.replace(" ", "")}
+    for forma in ("entero", "pares", "cifras"):
+        def decir(m):
+            d = m.group(0)
+            if forma == "entero" or len(d) == 1:
+                return " " + voz_numeros.cardinal(int(d)) + " "
+            if forma == "pares":
+                return " " + " ".join(voz_numeros.cardinal(int(d[i:i + 2])) for i in range(0, len(d), 2)) + " "
+            return " " + " ".join(voz_numeros.cardinal(int(c)) for c in d) + " "
+        try:
+            out.add(norm(re.sub(r"\d+", decir, base)).replace(" ", ""))
+        except Exception:
+            pass
+    return out
+
+
+def carpeta(q):
+    """La carpeta que responde a q: una estándar, las capturas, o una que esté a la vista en la personal o adentro de las
+    estándar. "" si ninguna se llama así: no adivina."""
+    q = re.sub(r"^(?:(?:el|la|las|los|mi|mis|de|the|my|carpeta|folder|directorio)\s+)+", "", norm(q))
+    casa = os.path.expanduser("~")
+    if q in _PERSONAL:
+        return casa
+    fotos = _xdg("PICTURES")
+    if q in _CAPTURAS:
+        return next((r for r in (os.path.join(fotos, n) for n in ("Screenshots", "Capturas", "Capturas de pantalla")) if os.path.isdir(r)), fotos)
+    for cual, nombres in _CARPETAS.items():
+        if q in nombres.split() and os.path.isdir(_xdg(cual)):
+            return _xdg(cual)
+    junto, parecidas = q.replace(" ", ""), []
+    for base in [casa, *(_xdg(c) for c in ("DOCUMENTS", "PICTURES", "VIDEOS", "DOWNLOAD", "DESKTOP"))] + [os.path.join(casa, n) for n in ("proyectos", "Projects")]:
+        try:
+            nombres = sorted(n for n in os.listdir(base) if not n.startswith(".") and os.path.isdir(os.path.join(base, n)))
+        except OSError:
+            continue
+        for n in nombres:
+            for este in dichos(n):
+                if junto and este == junto:
+                    return os.path.join(base, n)
+                if len(junto) >= 5:
+                    parecidas.append((difflib.SequenceMatcher(None, junto, este).ratio(), os.path.join(base, n)))
+    mejor = max(parecidas, default=(0, ""))
+    return mejor[1] if mejor[0] >= 0.85 else ""
+
+
+def ultimo(q):
+    """El archivo más nuevo de ese tipo: "foto", "captura", "descarga", "documento", "video". "" si no hay."""
+    q = norm(q)
+    base, tipos = carpeta(q), _TIPOS.get(q.split()[0] if q else "")
+    mejor = (0.0, "")
+    for raiz, dirs, archivos in os.walk(base) if base else ():
+        dirs[:] = [] if raiz[len(base):].count(os.sep) >= 2 else [d for d in dirs if not d.startswith(".")]
+        for n in archivos:
+            ext = os.path.splitext(n)[1].lower()
+            if n.startswith(".") or ext in _A_MEDIAS or tipos and ext not in tipos:
+                continue
+            ruta = os.path.join(raiz, n)
+            try:
+                mejor = max(mejor, (os.stat(ruta).st_mtime, ruta))
+            except OSError:
+                pass
+    return mejor[1]

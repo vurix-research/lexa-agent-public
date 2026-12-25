@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Pruebas de Whisper en la compu (voz_whisper_local) y de su lugar en voz_oir.con_respaldo. Sin placa ni servidor."""
+import os
+import sys
+import tempfile
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+sys.dont_write_bytecode = True
+os.environ.pop("VOZ_SIN_WHISPER_LOCAL", None)
+os.environ.pop("VOZ_OIR_PRINCIPAL", None)
+os.environ.pop("VOZ_SIN_PARAKEET", None)
+os.environ.pop("VOZ_OIR_MIC", None)
+os.environ["VOZ_WHISPER_DIR"] = tempfile.mkdtemp(prefix="voz-test-whisper-")
+import voz_whisper_local as w  # noqa: E402
+import voz_oir  # noqa: E402
+
+bien = total = 0
+
+
+def ok(nombre, cond):
+    global bien, total
+    total += 1
+    bien += bool(cond)
+    print(("✅ " if cond else "❌ ") + nombre)
+
+
+ok("sin instalar: no está disponible y leer devuelve None", not w.disponible() and w.leer("/no/existe.wav") is None)
+ok("una frase normal no es repetición", not w.se_repite("Lexa, poné Spotify y bajá el volumen al treinta.", 5))
+ok("la misma frase tres veces es repetición", w.se_repite("Lexa, pon Spotify y baja el volumen. " * 3, 30))
+ok("más de 6 palabras por segundo es repetición", w.se_repite("uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince dieciséis diecisiete dieciocho diecinueve", 1))
+ok("repetir dos veces una orden no es repetición", not w.se_repite("subí el volumen, subí el volumen", 3))
+p = w.pista()
+ok("la pista habla de español rioplatense", "rioplatense" in p)
+ok("un pedazo de la pista es silencio", w.es_la_pista("con nombres y términos en inglés", p))
+ok("una frase tuya no es la pista", not w.es_la_pista("abrí el calendario de mañana", p))
+
+wav = os.path.join(os.environ["VOZ_WHISPER_DIR"], "a.wav")
+with open(wav, "wb") as f:
+    f.write(b"RIFF" + bytes(40) + bytes(32000))
+real = w.leer
+pedidos = []
+
+
+def groq_falso(m):
+    pedidos.append(m)
+    return "desde groq"
+
+
+w.leer = lambda ruta, espera=4.0: "Abrí Bersel"
+t = voz_oir.con_respaldo(wav, "whisper-large-v3-turbo", groq_falso)
+ok("con Whisper en la compu no se le pide a Groq", t and not pedidos)
+w.leer = lambda ruta, espera=4.0: "Yeah."
+ok("un ruido suelto es que no se oyó nada", voz_oir.con_respaldo(wav, "whisper-large-v3-turbo", groq_falso) == "" and not pedidos)
+w.leer = lambda ruta, espera=4.0: None
+quedaba = voz_oir.respaldo
+voz_oir.respaldo = None
+ok("si la compu no contesta, sigue con Groq", voz_oir.con_respaldo(wav, "whisper-large-v3-turbo", groq_falso) == "desde groq" and pedidos)
+pedidos.clear()
+w.leer = lambda ruta, espera=4.0: "desde la compu"
+os.environ["VOZ_OIR_PRINCIPAL"] = "groq"
+ok("VOZ_OIR_PRINCIPAL=groq vuelve al orden de antes", voz_oir.con_respaldo(wav, "whisper-large-v3-turbo", groq_falso) == "desde groq")
+voz_oir.respaldo = quedaba
+w.leer = real
+
+print(f"\nwhisper local {bien}/{total} OK")
+sys.exit(0 if bien == total else 1)

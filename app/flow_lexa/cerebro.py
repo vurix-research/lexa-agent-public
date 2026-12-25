@@ -40,6 +40,7 @@ _RE_SECRETO = (
     re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),
     re.compile(r"\bgsk_[A-Za-z0-9]{20,}"),
     re.compile(r"\bxai-[A-Za-z0-9]{20,}"),
+    re.compile(r"\bsk_[A-Za-z0-9_]{20,}"),
     re.compile(r"\bGOCSPX-[A-Za-z0-9_-]{20,}"),
     re.compile(r"\bya29\.[A-Za-z0-9_-]{20,}"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
@@ -371,6 +372,7 @@ def ordenar_ia(texto, fake=None):
             "ok": False,
             "aviso": tx.NO_PUDE_ORDENAR_NOTA,
             "propuesta": None,
+            "motivo": err,
         }
     prop = _parse_ia(bruto) or dict(FAKE_IA)
     prop["carpeta"] = _carpeta_ok(prop.get("carpeta"))

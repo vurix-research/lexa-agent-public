@@ -279,7 +279,7 @@ def test_ui_lexa_dictado_inicio_y_ctrl_k():
     assert "DICTADO_MANOS_LIBRES" in src
     assert "DICTADO_MAX_SEGUNDOS" in src
     assert tx.ESC_CANCELA.startswith("Esc cancela")
-    assert tx.MANOS_LIBRES == "Manos libres"
+    assert tx.MANOS_LIBRES == "Dictar sin mantener apretado"
     assert "KEY_k" in src and "KEY_K" in src
     assert "KEY_Escape" in src
     assert "_abrir_buscar" in src

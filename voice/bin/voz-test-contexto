@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Pruebas de las órdenes según la ventana activa, los parecidos por una sola palabra y los OK dudosos. Sin IA, sin tocar nada."""
+import importlib.util
+import os
+import subprocess
+import sys
+import tempfile
+from importlib.machinery import SourceFileLoader
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+TMP = tempfile.mkdtemp(prefix="voz-test-contexto-")
+os.environ.update(XDG_RUNTIME_DIR=TMP, VOZ_YT_ACTIVA="0")
+os.environ.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+import voz_clave as v  # noqa: E402
+
+C = os.path.join(BIN, "..", "config", "comandos.txt.ejemplo")
+K = os.path.join(BIN, "..", "..", "dictation", "config", "correcciones.txt.ejemplo")
+NETFLIX, YOUTUBE = "google-chrome|Netflix - Google Chrome", "librewolf|Un video - YouTube — LibreWolf"
+PDF, NADA = "org.kde.okular|apunte.pdf — Okular", "Alacritty|zsh"
+ok = total = 0
+
+
+def prueba(nombre, esperado, obtenido):
+    global ok, total
+    total += 1
+    ok += esperado == obtenido
+    print(f"✅ {nombre}" if esperado == obtenido else f"❌ {nombre}\n     esperado:  {esperado!r}\n     obtenido:  {obtenido!r}")
+
+
+def cmd(frase, ventana=NADA):
+    os.environ["VOZ_CTX_VENTANA"] = ventana
+    return " ;; ".join(c for _, c in v.procesar(frase, C, K, usar_ia=False)[3])
+
+
+EPISODIO = 'voz-manos controles && setsid -f voz-ojos clic "siguiente+episodio"'
+for f in ("pasá al siguiente episodio", "Lexa, siguiente capítulo", "poné el próximo episodio", "otro capítulo", "siguiente", "next episode",
+          "¿podés pasar al siguiente capítulo?", "quiero ver el siguiente episodio"):
+    prueba(f"Netflix: {f}", EPISODIO, cmd(f, NETFLIX))
+prueba("Netflix: saltar intro", "voz-manos tecla saltar-intro", cmd("saltá la intro", NETFLIX))
+prueba("Netflix: subtítulos", 'voz-manos controles && setsid -f voz-ojos clic "audio+y+subtitulos"', cmd("poné los subtítulos", NETFLIX))
+prueba("YouTube: subtítulos", "voz-manos tecla subtitulos", cmd("Lexa, poné subtítulos", YOUTUBE))
+prueba("YouTube: siguiente episodio", "voz-media siguiente youtube", cmd("siguiente episodio", YOUTUBE))
+prueba("PDF: siguiente", "voz-manos tecla abajo", cmd("siguiente", PDF))
+prueba("PDF: pasá de página", "voz-manos tecla abajo", cmd("pasá de página", PDF))
+prueba("otra ventana: siguiente es la música", "voz-media siguiente", cmd("siguiente"))
+prueba("siguiente canción con Netflix delante", "voz-media siguiente spotify", cmd("siguiente canción", NETFLIX))
+prueba("sin video: el episodio no cambia el fondo", "", cmd("pasá al siguiente episodio"))
+for f in ("Baja, baja, déjame ver las series.", "bajá así puedo ver las series", "bajá un poco para ver más"):
+    prueba(f"baja la página: {f}", "voz-manos tecla abajo", cmd(f, NETFLIX))
+prueba("subí para ver el título", "voz-manos tecla arriba", cmd("subí, quiero ver el título", NETFLIX))
+prueba("bajá el volumen es el volumen", "voz-media bajar", cmd("bajá el volumen", NETFLIX))
+prueba("bajale es el volumen", "voz-media bajar", cmd("bajale", NETFLIX))
+for f in ("Hola, ¿qué tal? ¿Todo bien?", "poné todo el texto rojo, lo quiero rojo"):
+    prueba(f"no hace otra cosa: {f}", False, any(x in cmd(f) for x in ("seleccionar-todo", "voz-leer")))
+
+os.environ["VOZ_DIRECTAS_PRUEBA"] = "1"
+import voz_clave as vc  # noqa: E402
+for a, b in (("Eh, bueno, hace clic en lo que es Julia.", "Eh, bueno, hace clic en Julia."), ("¿qué es lo que es esto?", "¿qué es lo que es esto?"), ("abrí Gmail", "abrí Gmail")):
+    prueba(f"muletilla: {a}", b, vc.sin_lo_que_es(a))
+for f, w, esperado in (("abrí YouTube y buscá el último video de la cobra", NADA, 'setsid -f voz-youtube ultimo "la+cobra"'),
+                       ("Necesito que baje ese volumen de la música.", NADA, "voz-media bajar")):
+    prueba(f, esperado, cmd(f, w))
+prueba("YouTube con Netflix delante", False, "netflix" in (cmd("Buscá dentro de Youtube el último video de la cobra.", NETFLIX) or ""))
+for f, w, esperado in (
+        ("poné pausa", YOUTUBE, "voz-media pausa"), ("poné pausa", NETFLIX, "voz-media pausa"), ("seguí", NETFLIX, "voz-media play youtube"),
+        ("ponelo más rápido", YOUTUBE, "voz-manos tecla video-rapido"), ("velocidad normal", YOUTUBE, "voz-manos tecla video-normal"),
+        ("pantalla completa", NETFLIX, "voz-manos tecla pantalla-completa"), ("dale me gusta", YOUTUBE, 'setsid -f voz-ojos clic "me+gusta"'),
+        ("poné el segundo video", YOUTUBE, 'setsid -f voz-ojos clic "segundo+de+la+lista"'),
+        ("buscá Evangelion", NETFLIX, "voz-netflix https://www.netflix.com/search?q=evangelion"),
+        ("Lexa, ¿cuánta batería me queda?", NADA, "voz-sistema bateria"), ("apagá el wifi", NADA, "voz-sistema wifi off"),
+        ("prendé el bluetooth", NADA, "voz-sistema bluetooth on"), ("¿qué hora es en Tokio?", NADA, "voz-sistema hora Asia/Tokyo tokio"),
+        ("¿qué canción es esta?", NADA, "voz-sistema cancion"), ("minimizá esta ventana", NADA, "voz-sistema minimizar"),
+        ("grabá la pantalla", NADA, "voz-sistema grabar"), ("pará de grabar la pantalla", NADA, "voz-sistema grabar parar"),
+        ("cerrá todas las ventanas menos esta", NADA, "voz-ventana cerrar-otras"),
+        ("terminó el temporizador", NADA, "voz-sistema temporizador-fin"), ("poneme algo de jazz", NADA, 'setsid -f voz-youtube poner "musica+jazz"')):
+    prueba(f"{w.split('|')[1][:12]}: {f}", esperado, cmd(f, w))
+prueba("temporizador de cinco minutos", True, cmd("poné un temporizador de cinco minutos").startswith("setsid -f voz-luego poner 300 b64:"))
+prueba("temporizador de una hora y media", True, cmd("temporizador de una hora y media").startswith("setsid -f voz-luego poner 5400 b64:"))
+import voz_directas as vd  # noqa: E402
+for c, r in (("15 por ciento de 230", "34,5"), ("345 por 27", "9315"), ("dos más tres por cuatro", "14"), ("100 dividido por 8", "12,5"), ("1.500 menos 200", "1300"),
+             ("2,5 x 4", "10"), ("10 dividido 0", None), ("la capital de Francia", None), ("5", None), ("treinta y cinco más siete", "42")):
+    prueba(f"cuenta: {c}", r, vd.cuenta(vd.voz_contexto.sin_tildes(c)))
+for f in ("cuánto es el alquiler", "apagá la música", "qué hora es", "poné música en Spotify", "me gusta esta canción", "la batería del auto anda mal"):
+    prueba(f"no lo toma: {f}", None, vd.pedido_directo(f))
+
+log = os.path.join(TMP, "manos.log")
+subprocess.run([os.path.join(BIN, "voz-manos"), "controles"], env={**os.environ, "VOZ_MANOS_PRUEBA": "1", "VOZ_MANOS_LOG": log,
+               "VOZ_MANOS_VENTANA": '{"class":"google-chrome","title":"Netflix","at":[100,50],"size":[800,600]}'}, capture_output=True)
+prueba("controles: mueve el mouse en el centro de la ventana", 2, open(log).read().count("cursor.move({ x = 5"))
+
+c = SourceFileLoader("voz_semana", os.path.join(BIN, "voz-semana"))
+s = importlib.util.module_from_spec(importlib.util.spec_from_loader("voz_semana", c))
+c.exec_module(s)
+
+
+def o(hora, frase, res="OK-CHARLA", detalle="x"):
+    return {"fecha": f"2026-12-20 10:{hora}", "frase": frase, "res": res, "detalle": detalle}
+
+
+prueba("repetir enseguida = dudosa", 1, s.dudosas([o("00:00", "entrá a Netflix y buscá Evangelion"), o("00:20", "entrá a Netflix y buscá Evangelion")])[1])
+prueba("corregir = dudosa", 1, s.dudosas([o("00:00", "abrí la agenda"), o("00:05", "no, eso no")])[1])
+prueba("subir el volumen dos veces es normal", 0, s.dudosas([o("00:00", "subí el volumen"), o("00:05", "subí el volumen")])[1])
+prueba("en 6 segundos… y después se cumple", 0, s.dudosas([o("00:00", "en 6 segundos hacé la ventana flotante"), o("00:06", "hacé la ventana flotante")])[1])
+prueba("dos horas después no cuenta", 0, s.dudosas([o("00:00", "abrí mi Gmail"), o("50:00", "abrí mi Gmail")])[1])
+prueba("dos órdenes distintas no cuentan", 0, s.dudosas([o("00:00", "abrí YouTube"), o("00:20", "andá a la carpeta de descargas")])[1])
+print(f"\n{ok}/{total} OK")
+sys.exit(ok != total)

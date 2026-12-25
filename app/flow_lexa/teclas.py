@@ -2,7 +2,7 @@
 
 Hyprland: reescribe el archivo de binds y recarga. Otros (GNOME, KDE, Cinnamon, XFCE, MATE, Budgie, COSMIC,
 Sway…): vuelve a poner los atajos del escritorio con las teclas nuevas. Las teclas se guardan en Ajustes
-(tecla_lexa, tecla_dictar) y se pueden cambiar cuando quieras, desde Ajustes › Voz y atajos o la guía inicial.
+(tecla_lexa, tecla_dictar) y se pueden cambiar cuando quieras, desde Ajustes › Atajos o la guía inicial.
 """
 import os
 

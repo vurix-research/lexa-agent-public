@@ -1,14 +1,17 @@
-"""Números del dashboard. Misma fórmula que voz-estadisticas (40 ppm tipeo / 150 hablando)."""
+"""Números del dictado. Todo sale de estadisticas.jsonl: una línea por dictado, sin el texto.
+
+El tiempo ahorrado usa cuánto duró de verdad cada audio («segundos»); lo que no se midió se calcula al ritmo real de esa
+persona, sacado de sus dictados medidos (ritmo). Lo único que no
+sale de la persona es ESCRIBIR_PPM, la velocidad promedio al teclado, y la tarjeta lo dice."""
 import collections
 import datetime
 import json
 from pathlib import Path
 
-from flow_lexa import historial as hist
+from flow_lexa import historial as hist, periodos
 from flow_lexa.paths import estadisticas_path, hoy as fecha_hoy
 
 ESCRIBIR_PPM = 40
-HABLAR_PPM = 150
 
 
 def _de_historial(path_hist=None):
@@ -36,7 +39,7 @@ def leer_dictados(path=None, path_hist=None):
                     e = json.loads(linea)
                 except (ValueError, TypeError):
                     continue
-                if not isinstance(e, dict):
+                if not isinstance(e, dict) or e.get("prueba"):     # lo que dejó una prueba automática no es de nadie
                     continue
                 try:
                     e["palabras"] = int(e.get("palabras") or 0)
@@ -79,14 +82,62 @@ def calcular(dictados=None, hoy=None, path=None, path_hist=None):
                                if (e.get("dia") or "") >= semana),
         "palabras_total": total,
         "dictados_total": len(dictados),
-        "minutos_ahorrados": round(total / ESCRIBIR_PPM - total / HABLAR_PPM) if total else 0,
-        "wpm": HABLAR_PPM,
         "racha_dias": racha(por_dia, hoy),
         "apps": apps.most_common(5),
         "por_dia": [[d, por_dia[d]] for d in ultimos7],
     }
 
 
-def minutos_de(palabras):
-    """Minutos que ahorra dictar N palabras en vez de escribirlas."""
-    return round(palabras / ESCRIBIR_PPM - palabras / HABLAR_PPM) if palabras else 0
+def _segundos(e):
+    """Cuánto duró el audio, o None si no se midió."""
+    try:
+        s = float(e.get("segundos") or 0)
+    except (TypeError, ValueError):
+        return None
+    return s if s > 0 else None
+
+
+MIN_RITMO = 10     # con menos dictados medidos el ritmo todavía no dice nada
+
+
+def ritmo(dictados):
+    """Palabras por minuto que dicta esta persona, de los audios medidos. None si todavía hay pocos."""
+    medidos = [e for e in dictados if _segundos(e)]
+    if len(medidos) < MIN_RITMO:
+        return None
+    return sum(e["palabras"] for e in medidos) * 60.0 / sum(_segundos(e) for e in medidos)
+
+
+def del_periodo(periodo, momento=None, dictados=None, path=None, path_hist=None):
+    """Lo dictado hoy, esta semana o este mes, y las palabras del mismo tramo anterior."""
+    momento = momento or periodos.ahora()
+    dictados = leer_dictados(path, path_hist) if dictados is None else dictados
+    dictados = [e for e in dictados if e.get("fuente") != "edicion"]
+    filas, antes = periodos.separar(dictados, periodo, momento)
+    ppm = ritmo(dictados)
+    apps = collections.Counter()
+    for e in filas:
+        if e.get("app"):
+            apps[e["app"].lower()] += e["palabras"]
+    medidos = [e for e in filas if _segundos(e)]
+
+    def ahorro(e):
+        seg = _segundos(e) or (e["palabras"] * 60.0 / ppm if ppm else None)
+        return e["palabras"] * 60.0 / ESCRIBIR_PPM - seg if seg else 0.0
+    ahorrado = sum(map(ahorro, filas))
+    horas = [0] * 24
+    for e in filas:
+        horas[e["cuando"].hour] += 1
+    return {
+        "palabras": sum(e["palabras"] for e in filas),
+        "palabras_antes": sum(e["palabras"] for e in antes),
+        "dictados": len(filas),
+        "medidos": len(medidos),
+        "minutos_ahorrados": max(0.0, ahorrado / 60) if filas and (ppm or medidos) else None,
+        "ritmo": ppm,
+        "horas": horas,
+        "serie_ahorro": periodos.serie(filas, periodo, momento, lambda e: max(0.0, ahorro(e))),
+        "app": apps.most_common(1)[0] if apps else None,
+        "serie": periodos.serie(filas, periodo, momento, lambda e: e["palabras"]),
+        "serie_dictados": periodos.serie(filas, periodo, momento),
+    }

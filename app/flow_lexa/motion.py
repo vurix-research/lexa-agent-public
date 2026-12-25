@@ -23,9 +23,9 @@ AVISO_ALTO = 52
 AVISO_GAP = 8
 MAX_AVISOS = 4
 
-# Orden del menú (6 secciones). Las claves viejas se resuelven en nav.py.
+# Orden del menú (7 secciones). Las claves viejas se resuelven en nav.py.
 PAGINAS_ORDEN = (
-    "inicio", "lexa", "agenda", "grabaciones", "dictado", "ajustes",
+    "inicio", "lexa", "agenda", "grabaciones", "notas", "dictado", "ajustes",
 )
 
 

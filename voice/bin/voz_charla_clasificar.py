@@ -1,7 +1,8 @@
 """Qué es cada frase de la charla, sin lanzar procesos. Misma lógica que voz-modo-charla."""
-import os, re, sys, unicodedata
+import os, re, shlex, sys, unicodedata
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import voz_clave
+import voz_instantaneas
 from voz_clave import (normalizar, quitar_palabra_clave_todas, quitar_muletillas,
                        es_error_dictado, es_pedido_agenda, resolver_pendiente_agenda,
                        hay_pendiente_tarea, es_pedido_flow)
@@ -36,7 +37,7 @@ ORDENES = {"busca", "buscar", "buscame", "buscalo", "googlea", "googleame", "sea
            "borra", "borrar", "cancela", "cancelar", "move", "mover", "ordena", "ordenar",
            "deshace", "deshacer", "graba", "grabar", "grabame", "recordame", "recuerdame",
            "acordame"}
-ORDENES_2 = {"anda a", "anda al", "entra a", "ir a", "ir al", "go to", "dale play", "dale pausa", "look up"}
+ORDENES_2 = {"anda a", "anda al", "entra a", "entra en", "entra al", "entrar a", "entrar en", "ir a", "ir al", "go to", "dale play", "dale pausa", "look up"}
 _BUSCAR = re.compile(r"^(?:busca|buscar|buscame|buscalo|googlea|googleame|search for|search|look up)\s+(.+)$")
 _EN_GOOGLE = r"(?:en|on|in|por)\s+(?:el\s+|la\s+)?(?:google|internet|librewolf|firefox|chrome|chromium|brave|web|navegador|browser)"
 _SITIO = r"(?:youtube|spotify|github|twitter|x|netflix|proton mail|proton|mis mails|mi mail|el mail|mis correos|my mail|my email)"
@@ -50,6 +51,8 @@ def orden(texto):
     if not palabras or not (palabras[0] in ORDENES or " ".join(palabras[:2]) in ORDENES_2):
         return None
     frase = " ".join(palabras)
+    if frase in voz_clave.SOLO_CON_LEXA and frase != texto.strip():
+        return texto.strip()   # "dale play" → "play" solo no se dispara (SOLO_CON_LEXA): va la frase larga
     m = _BUSCAR.match(frase)
     if not m or "album" in frase:
         return frase
@@ -68,7 +71,7 @@ CORRECCIONES = os.environ.get("VOZ_CHARLA_CORRECCIONES") or os.path.expanduser("
 
 def claro(frase, minimo=0.5):
     """¿Orden clara del match local aunque no empiece con un verbo? La hora la contesta la charla."""
-    r = voz_clave.procesar(frase, COMANDOS, CORRECCIONES, usar_ia=False, sin_peligro=True)
+    r = voz_clave.procesar(frase, COMANDOS, CORRECCIONES, usar_ia=False, sin_peligro=True, consumir=False)
     return (r[2] == "MATCH" and r[3] and voz_clave.ultima_fuente == "local"
             and voz_clave.cobertura(r[4], r[3]) >= max(minimo, 0.51) and not any(c.startswith("voz-hora") for _, c in r[3]))
 
@@ -108,11 +111,15 @@ def mezcla(crudo):
 
 
 
-def clasificar(crudo):
-    """(tipo, datos): SALIR, VACIO, LLAMADA, ILEGIBLE, CHARLA, ORDEN (frase) o MEZCLA (ordenes, resto)."""
+def clasificar(crudo, aprendido=True):
+    """(tipo, datos): SALIR, VACIO, LLAMADA, ILEGIBLE, CHARLA, ORDEN (frase) o MEZCLA (ordenes, resto).
+    aprendido=False no mira lo que Lexa aprendió en la charla (voz_charla_aprender)."""
+    crudo = voz_clave.imperativo(crudo)
     if es_error_dictado(crudo) or "no text" in crudo.lower() \
             or any(c.isalpha() and "LATIN" not in unicodedata.name(c, "") for c in crudo):
         return "ILEGIBLE", None
+    if contesta_pregunta(crudo):      # "sí" / "no" a "¿Cierro LibreWolf?": es la orden pendiente, no charla
+        return "ORDEN", crudo
     texto, palabra = quitar_palabra_clave_todas(normalizar(crudo))
     texto = quitar_muletillas(texto)
     palabras = [w for w in texto.split() if w not in RUIDO]
@@ -122,10 +129,19 @@ def clasificar(crudo):
     if limpio in DESPEDIDAS or es_cierre(palabras) or (palabra and len(palabras) <= 4 and any(
             d in DESPEDIDAS for d in palabras + [" ".join(p) for p in zip(palabras, palabras[1:])])):
         return "SALIR", None
+    if voz_instantaneas._ultimo_scroll() and voz_instantaneas._REPETIR.match(limpio):   # "un poco más" tras bajar la página
+        return "ORDEN", limpio
+    if voz_instantaneas._tecla(limpio):   # "más abajo", "pantalla completa": una tecla, aunque no empiece con verbo
+        return "ORDEN", limpio
     if es_pedido_agenda(limpio) or es_pedido_flow(limpio) or resolver_pendiente_agenda(limpio) or hay_pendiente_tarea():
         return "ORDEN", orden(limpio) or limpio
     if claro(crudo, 0.99):
-        return "ORDEN", orden(limpio) or crudo
+        # Sin las comas, "abrí la biblioteca, abrí Audible y..." perdía la del medio.
+        varias = len(voz_clave.procesar(crudo, COMANDOS, CORRECCIONES, usar_ia=False, sin_peligro=True, consumir=False)[3]) > 1
+        o = orden(limpio)
+        if o in voz_clave.SOLO_CON_LEXA:   # "dale play" sin la muletilla queda "play", que solo no se dispara
+            o = None
+        return "ORDEN", crudo if varias else o or crudo
     m = mezcla(crudo)
     if m and m[1]:
         return "MEZCLA", m
@@ -135,17 +151,59 @@ def clasificar(crudo):
         return "ORDEN", orden(limpio)
     if claro(crudo):
         return "ORDEN", crudo
+    if aprendido:
+        # Lo que la IA ya resolvió antes con una orden que salió (Lexa/Aprendido.md): directo, sin pensar.
+        try:
+            import voz_charla_aprender
+            o = voz_charla_aprender.buscar(crudo)
+        except Exception:
+            o = None
+        if o:
+            return "ORDEN", o
     return "CHARLA", None
 
 
-def resolver(frase, ia=True):
-    """(estado, lo que dice, frases, comandos). Estado: MATCH, NOMATCH o BLOQUEADO. Sin IA de comandos en FAKE ni con ia=False."""
+# --- Cerrar una ventana desde la burbuja: Lexa pregunta "¿Cierro LibreWolf? Decí «sí»" y la respuesta llega por voz ---
+def pregunta_pendiente():
+    return voz_clave.hay_autorizacion_pendiente()
+
+
+def contesta_pregunta(frase):
+    """True si hay una pregunta esperando y la frase entera es "sí" o "no"."""
+    return pregunta_pendiente() and voz_clave.respuesta_si_no(frase, CORRECCIONES) is not None
+
+
+def descartar_pregunta():
+    voz_clave._leer_autorizacion()
+
+
+def _solo_cerrar_ventana(res):
+    """Lo único peligroso es cerrar ventanas: eso la burbuja lo pregunta. Apagar, borrar o matar, nunca."""
+    peligro = [c.strip() for _, c in res if voz_clave._RE_PELIGROSO.search(c)]
+    return bool(peligro) and all(re.fullmatch(r"voz-ventana cerrar(?:-todas)? \S+", c) for c in peligro)
+
+
+def resolver(frase, ia=True, preguntar=False):
+    """(estado, lo que dice, frases, comandos). Estado: MATCH, NOMATCH, BLOQUEADO o PREGUNTA. Sin IA de comandos en FAKE ni
+    con ia=False. preguntar=True es la orden de verdad: gasta la respuesta pendiente y, para cerrar una ventana, guarda
+    la pregunta (lo que dice es "¿Cierro X? Decí «sí»"). Sin preguntar solo mira: así se puede probar una frase antes."""
     usar_ia = ia and os.environ.get("VOZ_CHARLA_FAKE") != "1"
-    _a, _d, status, res, texto = voz_clave.procesar(frase, COMANDOS, CORRECCIONES, usar_ia=usar_ia, sin_peligro=True)
+    _a, _d, status, res, texto = voz_clave.procesar(frase, COMANDOS, CORRECCIONES, usar_ia=usar_ia, sin_peligro=True,
+                                                     consumir=preguntar)
+    autorizada = voz_clave.ultima_fuente == "autorizacion"
     if status != "MATCH" or not res or (voz_clave.ultima_fuente == "local" and voz_clave.cobertura(texto, res) <= 0.5):
         return "NOMATCH", "", "", []
     if any(voz_clave._RE_PELIGROSO.search(c) for _, c in res):
-        return "BLOQUEADO", "", "", []
+        if not _solo_cerrar_ventana(res):
+            return "BLOQUEADO", "", "", []
+        if not autorizada and not all(voz_clave._cerrar_sin_preguntar(c) for _, c in res if voz_clave._RE_PELIGROSO.search(c)):
+            if not preguntar:
+                return "PREGUNTA", "", " · ".join(f for f, _ in res), []
+            pregunta = voz_clave.pedir_autorizacion(res)
+            dicho = shlex.split(pregunta[0][1])[1] if pregunta else ""
+            return ("PREGUNTA", dicho, " · ".join(f for f, _ in res), []) if dicho.startswith(("¿", "Should")) else ("BLOQUEADO", "", "", [])
+    if autorizada and all(c.startswith("voz-hablar ") for _, c in res):     # "no": no hace nada, solo lo dice
+        return "MATCH", shlex.split(res[0][1])[1], "no lo hago", []
     if voz_clave.ultima_fuente in ("ia", "aprendida"):
         voz_clave.registrar_par(texto, res, COMANDOS)
     if voz_clave.ultima_fuente == "ia":
@@ -167,3 +225,16 @@ def plan(comandos):
         return voz_clave.planificar(comandos, ws, abierto)[0] or comandos
     except Exception:
         return comandos
+
+
+# Órdenes que llevan un nombre o una búsqueda: la transcripción de la compu los puede oír mal.
+_ORDEN_LIBRE = re.compile(r"voz-buscar|search|[?&]q=|voz-youtube|voz-musica|voz-dibujo|voz-spotify \"|voz-flow|voz-agenda|voz-manos|voz-ojos|voz-piloto|voz-escritorio|voz-editar|voz-accion|maps")
+
+
+def orden_segura(texto):
+    """Orden que el match local entiende entera y que no lleva un nombre o una búsqueda que la compu pueda oír mal."""
+    tipo, datos = clasificar(texto)
+    if tipo != "ORDEN" or not claro(datos, 0.99):
+        return False
+    estado, _, _, comandos = resolver(datos, ia=False)
+    return estado == "MATCH" and not any(map(_ORDEN_LIBRE.search, comandos))

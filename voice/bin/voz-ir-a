@@ -89,19 +89,36 @@ def seguir(foto, comandos):
         ir(destino)
 
 
+def _volver(hacer):
+    """Memoria de "volvé como estaba" (voz_volver). Si falla, la orden sigue igual."""
+    if os.environ.get("VOZ_IR_A_CLIENTES"):
+        return
+    try:
+        import voz_volver
+        hacer(voz_volver)
+    except Exception as e:
+        print(f"[volver] {type(e).__name__}: {e}", file=sys.stderr)
+
+
 def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "foto":
         with open(sys.argv[2], "w", encoding="utf-8") as f:
-            json.dump(clientes(), f)
+            v = clientes()
+            json.dump(v, f)
+        _volver(lambda m: m.foto(sys.argv[2] + ".volver", v))
         return 0
     if len(sys.argv) >= 4 and sys.argv[1] == "seguir":
         try:
+            t = time.monotonic()
             seguir(sys.argv[2], sys.argv[3])
+            time.sleep(max(0, 0.7 - (time.monotonic() - t)) if not os.environ.get("VOZ_IR_A_CLIENTES") else 0)
+            _volver(lambda m: m.anotar(sys.argv[2] + ".volver", sys.argv[3].splitlines(), clientes()))
         finally:
-            try:
-                os.unlink(sys.argv[2])
-            except OSError:
-                pass
+            for ruta in (sys.argv[2], sys.argv[2] + ".volver"):
+                try:
+                    os.unlink(ruta)
+                except OSError:
+                    pass
         return 0
     print(__doc__, file=sys.stderr)
     return 2

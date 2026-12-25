@@ -1,5 +1,5 @@
 """Socket UNIX de control: $XDG_RUNTIME_DIR/voz/barra.sock, una orden por línea, una respuesta por línea.
-Órdenes: estado (JSON) | menu <nombre> | cerrar | dnd on|off|toggle | recargar |
+Órdenes: estado (JSON) | menu <nombre> | cerrar | dnd on|off|toggle | oido on|off|toggle | recargar |
 historial [N|borrar [id]|leidos] | cerrar-aviso [id|todos] | accion <id> [valor] | escena <nombre> [seg] |
 musica play|pause|next|prev|seek <seg>|vol <0-100> | ojos ping|cerrar. Lógica pura + hilo servidor (sin GTK)."""
 import json
@@ -16,7 +16,7 @@ def ruta_socket(env=None):
     return os.path.join(base, "voz", "barra.sock")
 
 
-ORDENES = ("estado", "menu", "cerrar", "dnd", "recargar", "historial", "cerrar-aviso", "accion", "escena", "musica", "ojos")
+ORDENES = ("estado", "menu", "cerrar", "dnd", "oido", "recargar", "historial", "cerrar-aviso", "accion", "escena", "musica", "ojos")
 
 
 def procesar(linea, estado, acciones):
@@ -43,6 +43,13 @@ def procesar(linea, estado, acciones):
         if len(args) != 1 or args[0] not in ("on", "off", "toggle"):
             return "error: dnd on|off|toggle"
         acciones.dnd((not estado.copia().get("dnd")) if args[0] == "toggle" else args[0] == "on")
+        return "ok"
+    if o == "oido":         # el Oído de la barra ("Lexa, <orden>"); toggle = el atajo SUPER+SHIFT+L
+        if len(args) != 1 or args[0] not in ("on", "off", "toggle"):
+            return "error: oido on|off|toggle"
+        if not getattr(acciones, "oido", None):
+            return "error: el oído no está disponible"
+        acciones.oido(None if args[0] == "toggle" else args[0] == "on")
         return "ok"
     if o in ("historial", "cerrar-aviso"):
         g = getattr(acciones, "avisos", None)

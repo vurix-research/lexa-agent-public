@@ -38,9 +38,9 @@
    "cuenta_min": 30
   },
   {
-   "nombre": "no leído (aviso 5): punto claro tras el nombre de la app (1464,247)",
+   "nombre": "no leído (aviso 5): punto claro tras el nombre de la app (1459,247)",
    "xy": [
-    1464,
+    1459,
     247
    ],
    "rgb": [
@@ -81,9 +81,9 @@
     170
    ],
    "rgb": [
-    60,
-    60,
-    62
+    47,
+    47,
+    48
    ],
    "tol": 8
   }

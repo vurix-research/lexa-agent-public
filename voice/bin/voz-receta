@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+# Recetas de Lexa: repetir una tarea del piloto sin IA. Reglas y formato: voz_recetas.py.
+#   voz-receta guardar NOMBRE   guarda la última tarea que salió bien (web o escritorio) con ese nombre ("Lexa, guardá eso como X")
+#   voz-receta olvidar NOMBRE   la borra ("Lexa, olvidá la receta X")
+#   voz-receta hacer NOMBRE     la repite (lo mismo que decir "Lexa, X"): comprueba cada paso y, si uno falla, sigue con la IA
+#   voz-receta lista            las recetas guardadas
+# NOMBRE puede venir como b64:... (desde la voz). VOZ_RECETA_MUDO=1: solo texto, sin voz ni tarjetas (pruebas).
+import base64
+import os
+import subprocess
+import sys
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+import voz_path  # noqa: F401,E402
+import voz_recetas as recetas  # noqa: E402
+
+MUDO = os.environ.get("VOZ_RECETA_MUDO") == "1"
+
+
+def decir(texto):
+    """Lexa lo dice y lo muestra: máximo dos oraciones."""
+    print(texto, flush=True)
+    if MUDO:
+        return
+    try:
+        import voz_aviso
+        voz_aviso.aviso("Lexa", texto, segundos=8, id="lexa-receta")
+    except ImportError:
+        pass
+    subprocess.Popen([os.path.join(BIN, "voz-hablar"), texto], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def choca_con_comando(nombre):
+    """True si el nombre ya es una orden de Lexa ("pausa", "abrí Spotify"): la receta nunca se llamaría."""
+    try:
+        import voz_clave as v
+        status, res, texto = v.interpretar(nombre, os.environ.get("VOZ_COMANDOS") or os.path.expanduser("~/.config/voz/comandos.txt"))
+        return status == "MATCH" and v.cobertura(texto, res) > 0.5
+    except Exception:
+        return False
+
+
+def main(a):
+    cmd, nombre = (a[0] if a else ""), " ".join(a[1:]).strip()
+    if nombre.startswith("b64:"):
+        nombre = base64.urlsafe_b64decode(nombre[4:].encode("ascii")).decode("utf-8").strip()
+    if cmd == "guardar" and nombre:
+        por_que = recetas.nombre_valido(nombre)
+        if por_que:
+            decir(por_que)
+            return 1
+        if choca_con_comando(nombre):
+            decir(f"«{nombre}» ya es una orden mía. Elegí otro nombre.")
+            return 1
+        existia = recetas.buscar(nombre) is not None
+        receta, msg = recetas.desde_ultima(nombre)
+        if not receta:
+            decir(msg)
+            return 1
+        decir(f"Listo, guardé «{nombre}»" + (" y reemplacé la anterior." if existia else f". Decime «Lexa, {nombre}» y la repito."))
+        return 0
+    if cmd == "olvidar" and nombre:
+        decir(f"Listo, borré la receta «{nombre}»." if recetas.borrar(nombre) else f"No tengo ninguna receta «{nombre}».")
+        return 0
+    if cmd == "hacer" and nombre:
+        r = recetas.buscar(nombre)
+        if not r:
+            decir(f"No tengo ninguna receta «{nombre}».")
+            return 1
+        prog = "voz-piloto" if r.get("tipo") == "web" else "voz-escritorio"
+        os.execv(os.path.join(BIN, prog), [prog, "receta", nombre])
+    if cmd == "lista":
+        n = recetas.nombres()
+        print("\n".join(n) if n else "No hay recetas.")
+        return 0
+    print("uso: voz-receta guardar NOMBRE | olvidar NOMBRE | hacer NOMBRE | lista", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

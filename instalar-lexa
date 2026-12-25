@@ -19,6 +19,12 @@ YAY_BIN_COMMIT="a2812a593d4017a657bbedf98761db78072b5e4c"
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}/lexa"
 FUENTE="$DATA/fuente"
 LOG="$DATA/instalar.log"
+# LEXA_SOLO_DICTADO=1: con Lexa ya puesta, instala solo el dictado (sin bienvenida; cancelar devuelve 130).
+SOLO="${LEXA_SOLO_DICTADO:-}"
+RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]:-.}")" && pwd)"
+CANCELADO=0; TAREA=trabajo
+TITULO="$(L "Instalando Lexa" "Installing Lexa")"
+[ -n "$SOLO" ] && { CANCELADO=130; TAREA=trabajo_dictado; TITULO="$(L "Instalando el dictado" "Installing dictation")"; }
 mkdir -p "$DATA"
 # elementary OS no trae curl (sí wget): todas las bajadas de acá son "curl -fsSL URL -o ARCHIVO".
 if ! command -v curl >/dev/null 2>&1 && command -v wget >/dev/null 2>&1; then
@@ -94,7 +100,7 @@ pedir_clave() {  # pedir_clave "texto" → imprime la clave
 }
 
 # ---------------------------------------------------------------- 1. bienvenida
-preguntar "$(L "Esto instala Lexa en tu computadora, con el dictado por voz.
+[ -n "$SOLO" ] || preguntar "$(L "Esto instala Lexa en tu computadora, con el dictado por voz.
 
 Tarda entre 5 y 20 minutos y necesita internet.
 Podés seguir usando la computadora mientras tanto." "This installs Lexa on your computer, with voice dictation.
@@ -114,8 +120,8 @@ if ! sudo -n -k true 2>/dev/null; then
   for intento in 1 2 3; do
     t="$(L "Tu contraseña de la computadora" "Your computer password")"
     [ "$intento" -gt 1 ] && t="$(L "No era esa. Probá de nuevo" "That was not it. Try again")"
-    CLAVE=$(pedir_clave "$t") || exit 0
-    [ -z "$CLAVE" ] && exit 0
+    CLAVE=$(pedir_clave "$t") || exit $CANCELADO
+    [ -z "$CLAVE" ] && exit $CANCELADO
     if printf '%s\n' "$CLAVE" | sudo -S -p '' -v 2>/dev/null; then break; fi
     CLAVE=""
   done
@@ -134,6 +140,7 @@ trap 'rm -f "$CLAVE_F"' EXIT
 # ---------------------------------------------------------------- 3. trabajo (en una terminal invisible)
 # El ayudante corre cada paso en una pseudo-terminal, contesta "contraseña" con la clave y las preguntas del
 # asistente de hyprwhspr con lo que le sirve a Lexa; lo demás, con la opción por defecto.
+export LEXA_AYUDANTE_EN="$EN"
 AYUDANTE="$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/lexa-ayudante.XXXXXX.py")"
 trap 'rm -f "$CLAVE_F" "$AYUDANTE"' EXIT
 cat >"$AYUDANTE" <<'PY'
@@ -161,11 +168,52 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 signal.signal(signal.SIGPIPE, signal.SIG_IGN)
 
 
-def mostrar(l):
+# En la ventana van frases simples, no la salida de apt o pip (eso queda en el registro). La barra avanza de a poco
+# entre LEXA_BARRA="desde hasta": quieta varios minutos parece colgada.
+EN = os.environ.get("LEXA_AYUDANTE_EN") == "1"
+FASES = [   # la primera que coincide manda
+    (r"parakeet|\bmodel\b.*(download|fetch)|(download|fetch)\w* .*\bmodel\b|onnx.*%|hf hub|fetching \d+ files",
+     "Bajando el modelo que entiende tu voz…", "Downloading the model that understands your voice…"),
+    (r"^(collecting|downloading|building wheel|installing collected|successfully installed) ?",
+     "Bajando las piezas del dictado…", "Downloading the dictation parts…"),
+    (r"^(reading package|building dependency|unpacking|preparing to unpack|selecting|setting up|processing triggers|"
+     r"installing |upgrading |retrieving|\(\d+/\d+\))",
+     "Instalando programas que hacen falta…", "Installing the programs it needs…"),
+]
+FASES = [(re.compile(p, re.I), en if EN else es) for p, es, en in FASES]
+try:
+    DESDE, HASTA = (int(x) for x in os.environ.get("LEXA_BARRA", "").split())
+except ValueError:
+    DESDE = HASTA = 0
+inicio = time.time()
+fase = ""
+barra = DESDE
+
+
+def decir(l):
     try:
-        print("# " + l[:90], flush=True)
+        print(l, flush=True)
     except BrokenPipeError:   # la ventana de progreso se fue: el trabajo sigue igual
         pass
+
+
+def mostrar(l):
+    global fase
+    for patron, frase in FASES:
+        if patron.search(l):
+            if frase != fase:
+                fase = frase
+                decir("# " + frase)
+            return
+
+
+def avanzar():
+    global barra
+    if HASTA > DESDE:
+        ahora = int(DESDE + (HASTA - DESDE) * (1 - 2 ** (-(time.time() - inicio) / 150)))
+        if ahora > barra:
+            barra = ahora
+            decir(str(barra))
 
 
 pid, fd = pty.fork()
@@ -180,6 +228,7 @@ quieto = 0.0
 claves = 0
 while True:
     r, _, _ = select.select([fd], [], [], 0.5)
+    avanzar()
     if r:
         try:
             datos = os.read(fd, 4096)
@@ -310,6 +359,11 @@ verificar_firma() {  # verificar_firma TAR ASC CLAVE TMP: 0 si la firma es de la
     | awk -v h="$HUELLA_FIRMA" '$1=="[GNUPG:]" && $2=="VALIDSIG" && ($3==h || $NF==h) {ok=1} END {exit !ok}'
 }
 
+# ¿El tar es el del paquete del sistema? Solo esa ruta exacta y si es de root: cualquier otro necesita la firma.
+tar_del_paquete() {
+  [ "$FUENTE_TAR" = "file:///usr/share/lexa/lexa.tar.gz" ] && [ "$(stat -Lc %u /usr/share/lexa/lexa.tar.gz 2>/dev/null)" = 0 ]
+}
+
 # Rechaza el tar con rutas absolutas, ".." o enlaces que salen de la carpeta.
 tar_seguro() {  # tar_seguro TAR
   tar tzf "$1" | awk '/^\// || /(^|\/)\.\.(\/|$)/ {bad=1} END {exit bad}' || return 1
@@ -317,29 +371,10 @@ tar_seguro() {  # tar_seguro TAR
     t ~ /^\// || t ~ /(^|\/)\.\.(\/|$)/ {bad=1} END {exit bad}'
 }
 
-trabajo() {
-  set -o pipefail
-  echo "# $(L "Bajando Lexa…" "Downloading Lexa…")"; echo 5
-  tmp="$(mktemp -d)"
-  CLAVE_URL="${LEXA_CLAVE_FIRMA_URL:-https://vurix-research.github.io/lexa-agent-public/lexa-firma.asc}"
-  if ! { curl -fsSL "$FUENTE_TAR" -o "$tmp/lexa.tar.gz" && curl -fsSL "$FUENTE_TAR.asc" -o "$tmp/lexa.tar.gz.asc" \
-         && curl -fsSL "$CLAVE_URL" -o "$tmp/lexa-firma.asc"; } >>"$LOG" 2>&1; then
-    echo "# ERROR:descarga"; return 10
-  fi
-  if ! verificar_firma "$tmp/lexa.tar.gz" "$tmp/lexa.tar.gz.asc" "$tmp/lexa-firma.asc" "$tmp" >>"$LOG" 2>&1; then
-    echo "# ERROR:descarga"; return 10   # la firma no es de Lexa (o no hay gpg): no se instala
-  fi
-  tar_seguro "$tmp/lexa.tar.gz" >>"$LOG" 2>&1 || { echo "# ERROR:descarga"; return 10; }
-  mkdir -p "$tmp/x" && tar xzf "$tmp/lexa.tar.gz" -C "$tmp/x" --no-same-owner >>"$LOG" 2>&1 || { echo "# ERROR:descarga"; return 10; }
-  raiz="$(dirname "$(find "$tmp/x" -maxdepth 2 -name install.sh -print -quit)")"
-  [ -f "$raiz/install.sh" ] || { echo "# ERROR:descarga"; return 10; }
-  rm -rf "$FUENTE.nueva" && mv "$raiz" "$FUENTE.nueva" && rm -rf "$FUENTE.vieja"
-  [ -d "$FUENTE" ] && mv "$FUENTE" "$FUENTE.vieja"
-  mv "$FUENTE.nueva" "$FUENTE" && rm -rf "$FUENTE.vieja" "$tmp"
-  echo 15
-
+paso_dictado() {
   # Saltear hyprwhspr solo si quedó instalado del todo (con su servicio): una instalación cortada a mitad
   # deja el launcher sin servicio y hay que terminarla.
+  export LEXA_BARRA="15 59"
   if [ -z "${LEXA_SIN_DICTADO:-}" ] && { ! dictado_listo || [ ! -f "$HOME/.config/hyprwhspr/config.json" ]; }; then
     echo "# $(L "Instalando el dictado por voz (es lo que más tarda)…" "Installing voice dictation (this is the slow part)…")"
     hwpy=()
@@ -362,10 +397,48 @@ trabajo() {
     fi
   fi
   [ -z "${LEXA_SIN_DICTADO:-}" ] && uinput_dictado
+  return 0
+}
+
+# Solo el dictado, con Lexa ya instalada: lo llama el botón «Instalar» de la app (LEXA_SOLO_DICTADO=1).
+trabajo_dictado() {
+  set -o pipefail
+  paso_dictado || return $?
+  echo 60
+  echo "# $(L "Preparando el dictado para Lexa…" "Setting up dictation for Lexa…")"
+  "$RAIZ/dictation/install.sh" --skip-system </dev/null >>"$LOG" 2>&1 || { echo "# ERROR:dictado"; return 20; }
+  echo 100
+}
+
+trabajo() {
+  set -o pipefail
+  echo "# $(L "Bajando Lexa…" "Downloading Lexa…")"; echo 5
+  tmp="$(mktemp -d)"
+  CLAVE_URL="${LEXA_CLAVE_FIRMA_URL:-https://vurix-research.github.io/lexa-agent-public/lexa-firma.asc}"
+  if tar_del_paquete; then
+    # La abre lexa-iniciar: el tar ya vino dentro del .deb/.rpm/pacman y es de root. No hay nada que bajar ni firma aparte.
+    cp "${FUENTE_TAR#file://}" "$tmp/lexa.tar.gz" >>"$LOG" 2>&1 || { echo "# ERROR:lexa"; return 10; }
+  elif ! { curl -fsSL "$FUENTE_TAR" -o "$tmp/lexa.tar.gz" && curl -fsSL "$FUENTE_TAR.asc" -o "$tmp/lexa.tar.gz.asc" \
+         && curl -fsSL "$CLAVE_URL" -o "$tmp/lexa-firma.asc"; } >>"$LOG" 2>&1; then
+    echo "# ERROR:descarga"; return 10
+  elif ! verificar_firma "$tmp/lexa.tar.gz" "$tmp/lexa.tar.gz.asc" "$tmp/lexa-firma.asc" "$tmp" >>"$LOG" 2>&1; then
+    echo "# ERROR:firma"; return 10   # la firma no es de Lexa (o no hay gpg): no se instala
+  fi
+  tar_seguro "$tmp/lexa.tar.gz" >>"$LOG" 2>&1 || { echo "# ERROR:descarga"; return 10; }
+  mkdir -p "$tmp/x" && tar xzf "$tmp/lexa.tar.gz" -C "$tmp/x" --no-same-owner >>"$LOG" 2>&1 || { echo "# ERROR:descarga"; return 10; }
+  raiz="$(dirname "$(find "$tmp/x" -maxdepth 2 -name install.sh -print -quit)")"
+  [ -f "$raiz/install.sh" ] || { echo "# ERROR:descarga"; return 10; }
+  rm -rf "$FUENTE.nueva" && mv "$raiz" "$FUENTE.nueva" && rm -rf "$FUENTE.vieja"
+  [ -d "$FUENTE" ] && mv "$FUENTE" "$FUENTE.vieja"
+  mv "$FUENTE.nueva" "$FUENTE" && rm -rf "$FUENTE.vieja" "$tmp"
+  echo 15
+
+  paso_dictado || return $?
   echo 60
 
   echo "# $(L "Instalando Lexa…" "Installing Lexa…")"
   cd "$FUENTE" || return 30
+  export LEXA_BARRA="60 94"
   LEXA_NO_INTERACTIVO=1 python3 "$AYUDANTE" "$CLAVE_F" "$LOG" ./install.sh --si-atajos || { echo "# ERROR:lexa"; return 30; }
   # Si faltó GTK4/libadwaita la app no abre: mejor avisarlo acá que decir «¡Listo!» y que no pase nada.
   python3 -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); from gi.repository import Gtk, Adw' >>"$LOG" 2>&1 \
@@ -384,7 +457,7 @@ if [ "$UI" = zenity ]; then
   progreso() {
     local i=0 z t; t="$(L "Empezando…" "Starting…")"
     while [ $i -lt 5 ]; do
-      zenity --progress --title="$(L "Instalando Lexa" "Installing Lexa")" --width=480 --text="$t" --percentage=0 --auto-close --no-cancel 2>/dev/null
+      zenity --progress --title="$TITULO" --width=480 --text="$t" --percentage=0 --auto-close --no-cancel 2>/dev/null
       z=$?
       [ $z -lt 128 ] && break
       echo "[instalar-lexa] la ventana de progreso se cerró sola ($z); la abro de nuevo" >>"$LOG"
@@ -392,7 +465,7 @@ if [ "$UI" = zenity ]; then
     done
     cat >/dev/null
   }
-  trabajo 2>>"$LOG" | tee -a "$LOG" | tee "$ERR_F" | progreso
+  $TAREA 2>>"$LOG" | tee -a "$LOG" | tee "$ERR_F" | progreso
   rc=${PIPESTATUS[0]}
 elif [ "$UI" = kdialog ]; then
   # Kubuntu 26.04 / Plasma 6 trae qdbus6 (y qdbus solo en /usr/lib/qt6/bin); Fedora, qdbus-qt6 (y /usr/lib64/qt6/bin):
@@ -402,8 +475,8 @@ elif [ "$UI" = kdialog ]; then
     QDBUS=$(type -P "$q") && break
   done
   qdbus() { [ -n "$QDBUS" ] && "$QDBUS" "$@"; }
-  ref=$(kdialog --title "Lexa" --progressbar "$(L "Instalando Lexa…" "Installing Lexa…")" 100 2>/dev/null)
-  trabajo 2>>"$LOG" | tee -a "$LOG" | tee "$ERR_F" | while IFS= read -r l; do
+  ref=$(kdialog --title "Lexa" --progressbar "$TITULO…" 100 2>/dev/null)
+  $TAREA 2>>"$LOG" | tee -a "$LOG" | tee "$ERR_F" | while IFS= read -r l; do
     case "$l" in
       "# "*) qdbus ${ref} setLabelText "${l#\# }" >/dev/null 2>&1 ;;
       [0-9]*) qdbus ${ref} Set "" value "$l" >/dev/null 2>&1 ;;
@@ -412,7 +485,7 @@ elif [ "$UI" = kdialog ]; then
   rc=${PIPESTATUS[0]}
   qdbus ${ref} close >/dev/null 2>&1 || pkill -f "kdialog_progress_helper --progressbar" 2>/dev/null
 else
-  trabajo 2>>"$LOG" | tee -a "$LOG" | tee "$ERR_F" | grep --line-buffered '^# ' | sed -u 's/^# /  · /'
+  $TAREA 2>>"$LOG" | tee -a "$LOG" | tee "$ERR_F" | grep --line-buffered '^# ' | sed -u 's/^# /  · /'
   rc=${PIPESTATUS[0]}
 fi
 # La contraseña no se queda en disco mientras el diálogo final espera el clic (el trap queda por si se corta antes).
@@ -421,6 +494,8 @@ rm -f "$CLAVE_F" "$AYUDANTE"
 if [ "$rc" -ne 0 ]; then
   case "$(grep -o 'ERROR:[a-z]*' "$ERR_F" | tail -1)" in
     ERROR:descarga) m="$(L "No pude bajar Lexa. Revisá que haya internet y probá de nuevo." "Could not download Lexa. Check your internet connection and try again.")" ;;
+    ERROR:firma) m="$(L "La descarga no se pudo comprobar, así que no la instalé. Probá de nuevo más tarde; si vuelve a pasar, mandá este archivo a quien te pasó Lexa:" "The download could not be verified, so it was not installed. Try again later; if it happens again, open an issue on GitHub and attach this file:")
+$LOG" ;;
     ERROR:dictado) m="$(L "Lexa no pudo instalar el dictado por voz. Probá de nuevo; si vuelve a pasar, mandá este archivo a quien te pasó Lexa:" "Lexa could not install voice dictation. Try again; if it happens again, open an issue on GitHub and attach this file:")
 $LOG" ;;
     *) m="$(L "Algo salió mal instalando Lexa. Probá de nuevo; si vuelve a pasar, mandá este archivo a quien te pasó Lexa:" "Something went wrong installing Lexa. Try again; if it happens again, open an issue on GitHub and attach this file:")
@@ -446,6 +521,8 @@ Para pedirle algo a Lexa: apretá F12 y hablá (por ejemplo «qué hora es»). V
 
 To ask Lexa something: press F12 and speak (for example \"what time is it\"). Press F12 again when you finish.")$dictar
 $(L "La encontrás en el menú de aplicaciones como «Lexa Agent»." "You will find it in the applications menu as \"Lexa Agent\".")"
+[ -n "$SOLO" ] && fin="$(L "¡Listo! El dictado ya está instalado." "Done! Dictation is installed.")
+$dictar"
 # Si hyprwhspr sumó grupos nuevos (input, audio), recién andan después de volver a entrar.
 if [ -n "$(id -nG "$(id -un)" 2>/dev/null | tr ' ' '\n' | sort)" ] && \
    [ "$(id -nG "$(id -un)" | tr ' ' '\n' | sort | tr '\n' ' ')" != "$(id -nG | tr ' ' '\n' | sort | tr '\n' ' ')" ]; then
@@ -454,5 +531,5 @@ if [ -n "$(id -nG "$(id -un)" 2>/dev/null | tr ' ' '\n' | sort)" ] && \
 $(L "Importante: para que el dictado funcione, cerrá la sesión y volvé a entrar (o reiniciá la computadora)." "Important: for dictation to work, log out and log back in (or restart the computer).")"
 fi
 avisar info "$fin"
-[ -z "${LEXA_SIN_ABRIR:-}" ] && (setsid "$HOME/.local/bin/flow-lexa" >/dev/null 2>&1 &)
+[ -z "${LEXA_SIN_ABRIR:-}$SOLO" ] && (setsid "$HOME/.local/bin/flow-lexa" >/dev/null 2>&1 &)
 exit 0

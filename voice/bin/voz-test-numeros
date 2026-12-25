@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Números en palabras: lo que la voz tiene que decir en español."""
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from voz_numeros import en_palabras
+CASOS = """Miami se fundó en 1896.=>Miami se fundó en mil ochocientos noventa y seis.
+1896 como año de fundación=>mil ochocientos noventa y seis como año de fundación
+Cuesta 250 dólares.=>Cuesta doscientos cincuenta dólares.
+Cuesta $250.=>Cuesta doscientos cincuenta dólares.
+Sale US$ 1,250.50 en total=>Sale mil doscientos cincuenta dólares con cincuenta en total
+Vale 1 USD=>Vale un dólar
+Son $1.5 millones=>Son uno coma cinco millones de dólares
+Son 1.000.000 de personas=>Son un millón de personas
+Hay 21 años=>Hay veintiún años
+Vinieron 200 personas=>Vinieron doscientas personas
+Falta 1 hora=>Falta una hora
+Faltan 31 días=>Faltan treinta y un días
+Son las 15:26 y hay 31 grados=>Son las quince y veintiséis y hay treinta y un grados
+Son las 3:30 pm=>Son las tres y media de la tarde
+Es a las 10:00=>Es a las diez
+Es a las 9am=>Es a las nueve de la mañana
+Subió 3,5%=>Subió tres coma cinco por ciento
+El 28 de julio de 1896=>El veintiocho de julio de mil ochocientos noventa y seis
+El 17/12/2026=>El diecisiete de diciembre de dos mil veintiséis
+Te lo puse en el workspace 3.=>Te lo puse en el workspace tres.
+El M4 y GPT-5=>El M cuatro y GPT cinco
+De 5-10 minutos=>De cinco a diez minutos
+Hacen -5 grados=>Hacen menos cinco grados
+Llamá al 305-555-0100=>Llamá al tres cero cinco, cinco cinco cinco, cero uno cero cero
+Está a 12 km=>Está a doce kilómetros
+Va a 100 km/h=>Va a cien kilómetros por hora
+Es la 1ra vez=>Es la primera vez
+Quedó 3° en la tabla=>Quedó tercero en la tabla
+Son 1.250 y 1,250=>Son mil doscientos cincuenta y mil doscientos cincuenta
+Pesa 3.14=>Pesa tres coma catorce
+Hace 25°C=>Hace veinticinco grados
+Ganó 3 a 1, en 2026.=>Ganó tres a uno, en dos mil veintiséis.
+Sin números queda igual.=>Sin números queda igual.""".splitlines()
+bien = 0
+for c in CASOS:
+    a, b = c.split("=>")
+    r = en_palabras(a)
+    bien += r == b
+    if r != b:
+        print(f"❌ {a}\n     esperado {b}\n     obtenido {r}")
+print(f"numeros {bien}/{len(CASOS)} " + ("OK" if bien == len(CASOS) else "FALLA"))
+sys.exit(bien != len(CASOS))

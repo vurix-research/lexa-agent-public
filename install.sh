@@ -130,10 +130,10 @@ comprobar_deps() {
   else
     echo "   $(t "FALTA hyprwhspr ($(hw_cmd)) — hace falta para el dictado" "MISSING hyprwhspr ($(hw_cmd)) - needed for dictation")"
   fi
-  if id -nG 2>/dev/null | tr ' ' '\n' | grep -qx input; then
-    echo "   $(t "OK grupo input" "OK input group")"
+  if [ -w /dev/uinput ] || id -nG 2>/dev/null | tr ' ' '\n' | grep -qx input; then
+    echo "   $(t "OK permiso para simular teclas" "OK permission to simulate keys")"
   else
-    echo "   $(t "AVISO: no estás en el grupo input (lo usa ydotool). Corré: sudo usermod -aG input \$USER y reiniciá sesión" "WARNING: you are not in the input group (ydotool uses it). Run: sudo usermod -aG input \$USER and log out and back in")"
+    echo "   $(t "AVISO: falta el permiso para simular teclas (lo usa ydotool). En Lexa: Ajustes > Sistema > Escribir y pegar por vos > Arreglar" "WARNING: missing permission to simulate keys (ydotool uses it). In Lexa: Settings > System > Type and paste for you > Fix")"
   fi
 }
 

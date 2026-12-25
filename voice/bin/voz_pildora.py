@@ -81,15 +81,24 @@ def hablando(texto, palabra=None):
     return _seguro(voz_estado.publicar, modo="charla", estado="hablando", subtitulo=sub, pasos=None, paso=None)
 
 
-def charla(dijo, vos, estado="hablando", modelo=None, historial=None):
-    """escena=charla: lo último que dijo el usuario (vos) y la respuesta de Lexa (dijo). Botones Historial/Pausar."""
+def charla(dijo, vos, estado="hablando", modelo=None, historial=None, palabra=None):
+    """escena=charla: lo último que dijo el usuario (vos) y la respuesta de Lexa (dijo). Botones Historial/Pausar.
+    palabra: por cuál va la voz, para que el texto la acompañe."""
     datos = {"dijo": str(dijo or "").strip(), "vos": str(vos or "").strip(),
              "estado": modelo_corto(modelo or modelo_charla())}
+    if palabra is not None:
+        datos["palabra"] = int(palabra)
     historial = historial if historial is not None else historial_charla()
     if historial:
         datos["historial"] = [{"quien": q, "texto": str(t)} for q, t in historial][-4:]
     return _seguro(voz_estado.publicar, modo="charla", estado=estado, escena="charla", datos=datos,
-                   pasos=None, paso=None)
+                   pasos=None, paso=None, parcial=None)
+
+
+def oyendo(parcial):
+    """Lo que la persona va diciendo, mientras habla."""
+    return _seguro(voz_estado.publicar, modo="charla", estado="escuchando", parcial=str(parcial or ""), escena=None, datos=None,
+                   subtitulo=None, pasos=None, paso=None)
 
 
 def fin_charla():

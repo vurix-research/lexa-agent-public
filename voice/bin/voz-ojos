@@ -6,6 +6,8 @@
 # (hl.dsp.cursor.move) y ydotool hace el clic. Si el botón envía, paga o borra (lo dice el modelo o RE_RIESGO), antes
 # pregunta con voz-tarjeta confirmar (Tocar/No, por defecto No, 20 s sin contestar = No). Carteles: voz-tarjeta
 # aviso/respuesta; si no está, notify-send / zenity como antes.
+# Clic comprobado: antes de tocar se mira de nuevo (en la compu, sin IA) que el botón siga igual; si cambió, no toca. Si
+# moviste el mouse, tampoco. Después del clic compara la ventana: si nada cambió lo dice, y nunca repite el clic solo.
 # mirar: si la barra de Lexa corre (le contesta ok a `ojos ping` por barra.sock) todo sale en SU panel (escena 'mirar'):
 # se escribe $XDG_RUNTIME_DIR/voz/ojos-panel.json (600) y la barra lo dibuja; si no, cae a la tarjeta de abajo.
 # mirar (tarjeta Jarvis): apenas se saca la captura se abre UNA tarjeta (voz-tarjeta mirar) con la pregunta, la miniatura
@@ -15,16 +17,18 @@
 # un JSON de hasta 3 opciones: la tarjeta solo las busca en Google por nombre (nunca abre URLs del modelo).
 # La miniatura va en $XDG_RUNTIME_DIR/voz (600); la borra la tarjeta al cerrarse. voz-ojos demo: la tarjeta sin API.
 # Privacidad: solo cuando el usuario lo pide con voz, una captura por pedido, nunca en
-# segundo plano. La imagen no toca el disco (grim a stdout) y no se guarda. Con un gestor de contraseñas enfocado
+# segundo plano. El clic saca además capturas para comparar, que quedan en memoria y no se mandan a nadie. La imagen no toca el disco (grim a stdout) y no se guarda. Con un gestor de contraseñas enfocado
 # no saca la captura. Con Chrome a la vista en ese monitor tampoco: no se sabe si es el perfil de trabajo (ante la duda,
-# no capturar).
+# no capturar; VOZ_OJOS_CHROME=1 lo permite). Con LibreWolf a la vista tampoco, salvo
+# VOZ_OJOS_LIBREWOLF=1 en config.txt. El gestor de contraseñas a la vista bloquea siempre.
 # Gasto: voz_llm.permitir() antes; tokens/USD en uso.jsonl vía lexa_bot.gasto.
 # Salida: 0 = respondió / hizo el clic; 1 = error, no lo encontró o dijiste No; 2 = mal uso; 3 = tope de presupuesto.
 # Pruebas: VOZ_OJOS_FAKE=1 no llama a grim, hyprctl ni Anthropic (0 USD): VOZ_OJOS_FAKE_RESPUESTA es la respuesta,
 # VOZ_OJOS_FAKE_ERROR=red|timeout|captura simula una falla, VOZ_OJOS_FAKE_VENTANA=clase la ventana activa,
 # VOZ_OJOS_FAKE_VISIBLES=clase1,clase2 las ventanas a la vista en el monitor y
 # VOZ_OJOS_FAKE_PEDIDO=archivo guarda lo que se habría mandado (sin la imagen), VOZ_OJOS_FAKE_MONITOR=json el
-# monitor activo y VOZ_OJOS_FAKE_CONFIRMA=si|no la respuesta del cartel; mover, confirmar y clic se anotan como
+# monitor activo, VOZ_OJOS_FAKE_PANTALLAS=json {etapa: "A"|"B"|null} lo que se ve en cada etapa del clic (base, antes,
+# apoyado, confirmado, previa, despues), VOZ_OJOS_FAKE_MOUSE=x,y dónde quedó el mouse y VOZ_OJOS_FAKE_CONFIRMA=si|no la respuesta del cartel; mover, confirmar y clic se anotan como
 # [accion] en stderr. VOZ_OJOS_FAKE_STREAM=antes|despues simula que el streaming se corta antes/después del primer texto. Solo registra gasto si LEXA_BOT_DATA está.
 import base64
 import json
@@ -41,6 +45,8 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import voz_path  # noqa: F401
 import voz_llm
 import voz_formato
+import voz_riesgo
+import voz_botones
 
 CONFIG = os.environ.get("VOZ_CONFIG") or os.path.expanduser("~/.config/voz/config.txt")
 MODO_CLASE = os.environ.get("VOZ_MODO_CLASE") or os.path.expanduser("~/.cache/voz/modo-clase")
@@ -53,7 +59,8 @@ FAKE = os.environ.get("VOZ_OJOS_FAKE") == "1"
 # Ventanas que nunca se capturan (clase o título, en minúsculas).
 PRIVADAS = ("keepass", "bitwarden", "proton pass", "protonpass", "1password", "seahorse", "kwalletmanager")
 CHROME = ("google-chrome", "chromium")
-MSG_PRIVADA = "No miro la pantalla con el gestor de contraseñas abierto."
+NAV_PRIVADOS = ("librewolf",)  # el navegador de las cosas personales: Lexa solo maneja Chrome (2026-12-21)
+MSG_PRIVADA = "No miro la pantalla con el gestor de contraseñas o LibreWolf a la vista."
 MSG_SOLO_HYPRLAND = "Mirar la pantalla por ahora solo anda en Hyprland."
 MSG_CHROME = "Hay una ventana de Chrome a la vista y no sé si es el perfil de trabajo. Escondela y pedímelo de nuevo."
 PREGUNTA_BASE = "Que hay en la pantalla?"
@@ -72,6 +79,16 @@ DETALLES_RIESGO = {
 }
 DETALLE_DUDOSO = "Puede enviar, pagar o borrar algo."
 ESPERA_CARTEL = 25
+# Clic comprobado. Un píxel cambió si R+G+B difieren más de DIF_PIXEL; así no cuentan el cursor de texto ni el ruido.
+DIF_PIXEL = 84
+CAMBIO_BOTON = 0.003  # parte del botón que puede variar sin darlo por cambiado (tope 320 píxeles)
+CAMBIO_VENTANA = 150  # píxeles de la ventana que tienen que cambiar para decir que el clic hizo algo
+MOUSE_LEJOS = 6
+ASENTAR = 0.15  # que el botón termine de pintarse con el mouse encima
+ESPERAS_CAMBIO = (0.15, 0.3, 0.5)
+MSG_CAMBIO = "La pantalla cambió y no toqué nada. Pedímelo de nuevo."
+MSG_SIN_COMPROBAR = "No pude comprobar la pantalla, así que no toqué nada."
+MSG_MOUSE = "Moviste el mouse, así que no toqué nada."
 
 def _nombre_usuario():
     return os.environ.get("LEXA_USER_NAME") or os.environ.get("VOZ_USER_NAME") or "Usuario"
@@ -110,8 +127,8 @@ ESPERA_FIN = 45
 
 REGLAS_CLIC = """Te paso una captura de la pantalla de {quien} y el elemento que quiere tocar (boton, link, pestana, campo, icono).
 Busca el que mejor corresponde. Responde solo JSON:
-{"encontrado": true, "box_2d": [ymin, xmin, ymax, xmax], "etiqueta": "texto visible corto", "riesgo": "ninguno"}
-box_2d: la caja del elemento normalizada de 0 a 1000 sobre la captura.
+{"encontrado": true, "caja": [x1, y1, x2, y2], "etiqueta": "texto visible corto", "riesgo": "ninguno"}
+caja: el rectangulo del elemento en pixeles de la captura (x1,y1 arriba a la izquierda; x2,y2 abajo a la derecha), ajustado al elemento.
 riesgo: "enviar" si manda un mensaje, mail, formulario, comentario o publica algo; "pagar" si compra, paga, suscribe o confirma un pedido; "borrar" si elimina, borra, descarta, vacia o desinstala; si no, "ninguno". Ante la duda, elegi el riesgo.
 Si no esta, o hay varios iguales y no queda claro cual, "encontrado": false."""
 
@@ -150,6 +167,12 @@ def leer_config():
     except OSError:
         pass
     return cfg
+
+
+# Permiso del dueño para mirar y manejar LibreWolf (2026-12-24). El gestor de contraseñas sigue bloqueado siempre.
+if leer_config().get("VOZ_OJOS_LIBREWOLF") == "1":
+    NAV_PRIVADOS = ()
+    MSG_PRIVADA = "No miro la pantalla con el gestor de contraseñas a la vista."
 
 
 def b64txt(s):
@@ -263,15 +286,25 @@ def ventana_privada():
         v = hypr_json("activewindow")
         if v is None:
             return True  # no se pudo verificar: falla cerrada, nunca capturar
-    texto = f"{v.get('class') or ''} {v.get('title') or ''}".lower() if isinstance(v, dict) else ""
-    return any(p in texto for p in PRIVADAS)
+    clase = str(v.get("class") or "").lower() if isinstance(v, dict) else ""
+    texto = f"{clase} {v.get('title') or ''}".lower() if isinstance(v, dict) else ""
+    if any(p in texto for p in PRIVADAS) or any(n in clase for n in NAV_PRIVADOS):
+        return True
+    monitores = None if FAKE else hypr_json("monitors")
+    return _a_la_vista(monitores, PRIVADAS, titulo=True) or bool(NAV_PRIVADOS) and _a_la_vista(monitores, NAV_PRIVADOS)
 
 
 def visibles_chrome(monitores):
     """True si alguna ventana de Chrome está a la vista en el monitor activo (workspace activo o especial)."""
+    return _a_la_vista(monitores, CHROME)
+
+
+def _a_la_vista(monitores, nombres, titulo=False):
+    """True si alguna ventana cuya clase (o título, con titulo=True) contiene uno de `nombres` está a la vista en el
+    monitor activo."""
     if FAKE:
         clases = [c for c in os.environ.get("VOZ_OJOS_FAKE_VISIBLES", "").lower().split(",") if c]
-        return any(any(ch in c for ch in CHROME) for c in clases)
+        return any(any(ch in c for ch in nombres) for c in clases)
     m = next((m for m in monitores or [] if isinstance(m, dict) and m.get("focused")), None)
     clientes = hypr_json("clients")
     if m is None or not isinstance(clientes, list):
@@ -280,7 +313,8 @@ def visibles_chrome(monitores):
     for c in clientes:
         if not isinstance(c, dict) or c.get("hidden") or c.get("monitor") != m.get("id"):
             continue
-        if (c.get("workspace") or {}).get("id") in ws and any(ch in str(c.get("class") or "").lower() for ch in CHROME):
+        texto = f"{c.get('class') or ''} {(c.get('title') or '') if titulo else ''}".lower()
+        if (c.get("workspace") or {}).get("id") in ws and any(ch in texto for ch in nombres):
             return True
     return False
 
@@ -292,7 +326,9 @@ def capturar(monitores):
             raise Falla("No pude sacar la captura.")
         return b"\xff\xd8prueba"
     activo = next((m.get("name") for m in monitores or [] if isinstance(m, dict) and m.get("focused")), None)
-    argv = ["grim"] + (["-o", activo] if activo else []) + ["-t", "jpeg", "-q", CALIDAD_JPEG, "-"]
+    ancho = next((m.get("width") for m in monitores or [] if isinstance(m, dict) and m.get("focused")), 0) or 0
+    escala = ["-s", f"{1568 / ancho:.3f}"] if ancho > 1568 else []
+    argv = ["grim"] + (["-o", activo] if activo else []) + escala + ["-t", "jpeg", "-q", CALIDAD_JPEG, "-"]
     try:
         r = subprocess.run(argv, capture_output=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
@@ -328,6 +364,9 @@ def llamar_falso(pregunta, reglas, al_texto=None):
             if falla == "despues" and i == 0:
                 e = voz_llm.ErrorRed("No hay conexión.")
                 e.uso_parcial = {"input_tokens": 1500}
+                if os.environ.get("LEXA_BOT_DATA"):      # lo que hace voz_llm.consultar() con una respuesta cortada
+                    voz_llm._registrar(voz_llm.modelo_vision(), voz_llm._uso_de_respuesta(
+                        {"usage": {"input_tokens": 1500, "output_tokens": max(1, len(trozo) // 3)}}), 2)
                 raise e
     uso = {"input_tokens": 1500, "output_tokens": 40, "cache_write_tokens": 0, "cache_read_tokens": 0}
     if os.environ.get("LEXA_BOT_DATA"):
@@ -473,15 +512,7 @@ def preguntar_flujo(pregunta, imagen, flujo, reglas, al_cambio):
         return preguntar(pregunta, imagen, reglas, al_texto=al_texto), False
     except Falla as e:
         if flujo.crudo.strip():
-            parcial = getattr(e.__cause__, "uso_parcial", None) or {}
-            if not FAKE or os.environ.get("LEXA_BOT_DATA"):
-                try:
-                    uso = voz_llm._uso_de_respuesta({"usage": parcial})
-                    if not uso["output_tokens"]:
-                        uso["output_tokens"] = max(1, len(flujo.crudo) // 3)
-                    voz_llm._registrar(voz_llm.modelo_vision(), uso, 2)
-                except Exception:
-                    pass
+            # El gasto de la respuesta cortada lo anota voz_llm.consultar() (uso_parcial): acá no se registra otra vez.
             return flujo.crudo, True
         if isinstance(e.__cause__, voz_llm.FaltaKey):
             raise
@@ -866,6 +897,38 @@ def accion(argv):
         return 1
 
 
+def medida_jpeg(datos):
+    """(ancho, alto) de un JPEG, leyendo su cabecera SOF; None si no es un JPEG legible."""
+    i = 2
+    if not isinstance(datos, (bytes, bytearray)) or datos[:2] != b"\xff\xd8":
+        return None
+    while i + 9 < len(datos):
+        if datos[i] != 0xFF:
+            return None
+        marca = datos[i + 1]
+        if marca in (0xD8, 0x01) or 0xD0 <= marca <= 0xD7:
+            i += 2
+            continue
+        largo = int.from_bytes(datos[i + 2:i + 4], "big")
+        if marca in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            alto, ancho = int.from_bytes(datos[i + 5:i + 7], "big"), int.from_bytes(datos[i + 7:i + 9], "big")
+            return (ancho, alto) if ancho and alto else None
+        i += 2 + largo
+    return None
+
+
+def caja_px(caja, medida):
+    """[x1, y1, x2, y2] en píxeles de la captura → box_2d [ymin, xmin, ymax, xmax] de 0 a 1000. Claude ubica mucho
+    mejor en píxeles que en la escala 0-1000 (con esa, en Netflix el clic caía afuera de Chrome; 2026-12-21)."""
+    if not medida or not isinstance(caja, list) or len(caja) != 4 or not all(isinstance(v, (int, float)) for v in caja):
+        return None
+    x1, y1, x2, y2 = caja
+    ancho, alto = medida
+    if not (0 <= x1 < x2 <= ancho and 0 <= y1 < y2 <= alto):
+        return None
+    return [y1 * 1000 / alto, x1 * 1000 / ancho, y2 * 1000 / alto, x2 * 1000 / ancho]
+
+
 def punto(box, m):
     """Centro de box_2d (0-1000 sobre la captura) en coordenadas de Hyprland, o None si la caja no sirve."""
     if not isinstance(box, list) or len(box) != 4 or not all(isinstance(v, (int, float)) for v in box):
@@ -881,6 +944,112 @@ def punto(box, m):
         return round(float(m["x"]) + (xmin + xmax) / 2000 * ancho), round(float(m["y"]) + (ymin + ymax) / 2000 * alto)
     except (KeyError, TypeError, ValueError, ZeroDivisionError):
         return None
+
+
+def leer_ppm(datos):
+    """(ancho, alto, píxeles RGB) de un PPM P6 de 8 bits como el de grim, o None."""
+    m = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", datos or b"")
+    if not m:
+        return None
+    ancho, alto = int(m.group(1)), int(m.group(2))
+    pix = memoryview(datos)[m.end():]
+    return (ancho, alto, pix) if ancho and alto and len(pix) == ancho * alto * 3 else None
+
+
+def pantalla(m, etapa):
+    """Captura cruda del monitor m, solo para comparar: queda en memoria y no se manda a nadie. None si falla."""
+    if FAKE:
+        v = {**{"despues": "B"}, **json.loads(os.environ.get("VOZ_OJOS_FAKE_PANTALLAS") or "{}")}.get(etapa, "A")
+        return None if v is None else (200, 100, bytes([ord(v[0]) * 40 % 256]) * 60000)
+    try:
+        r = subprocess.run(["grim", "-o", str(m["name"]), "-t", "ppm", "-"], capture_output=True, timeout=5)
+    except (KeyError, OSError, subprocess.SubprocessError):
+        return None
+    return leer_ppm(r.stdout) if r.returncode == 0 else None
+
+
+def cambio(a, b, zona, tope):
+    """True si dentro de zona (x0, y0, x1, y1 en píxeles) cambiaron más de tope píxeles entre las capturas a y b."""
+    if a[:2] != b[:2]:
+        return True
+    ancho, _, pa = a
+    pb = b[2]
+    x0, y0, x1, y1 = zona
+    n = 0
+    for y in range(y0, y1):
+        i, j = (y * ancho + x0) * 3, (y * ancho + x1) * 3
+        fa, fb = bytes(pa[i:j]), bytes(pb[i:j])
+        if fa == fb:
+            continue
+        for k in range(0, len(fa), 3):
+            if abs(fa[k] - fb[k]) + abs(fa[k + 1] - fb[k + 1]) + abs(fa[k + 2] - fb[k + 2]) > DIF_PIXEL:
+                n += 1
+                if n > tope:
+                    return True
+    return False
+
+
+def zona_boton(box, foto):
+    """La caja del modelo (0-1000) en píxeles de la captura, con un margen chico."""
+    ancho, alto = foto[:2]
+    ymin, xmin, ymax, xmax = box
+    return (max(0, int(xmin * ancho / 1000) - 4), max(0, int(ymin * alto / 1000) - 4),
+            min(ancho, int(xmax * ancho / 1000) + 5), min(alto, int(ymax * alto / 1000) + 5))
+
+
+def boton_cambio(a, b, box):
+    z = zona_boton(box, a)
+    return cambio(a, b, z, min(320, int((z[2] - z[0]) * (z[3] - z[1]) * CAMBIO_BOTON)))
+
+
+def zona_ventana(m, foto):
+    """La ventana activa en píxeles de la captura (así el reloj o la barra no cuentan); sin ventana, todo el monitor."""
+    ancho, alto = foto[:2]
+    todo = (0, 0, ancho, alto)
+    v = None if FAKE else hypr_json("activewindow")
+    try:
+        logico = float(m["height"] if int(m.get("transform") or 0) % 2 else m["width"]) / float(m.get("scale") or 1)
+        f = ancho / logico
+        x, y = (v["at"][0] - m["x"]) * f, (v["at"][1] - m["y"]) * f
+        z = (max(0, int(x)), max(0, int(y)), min(ancho, int(x + v["size"][0] * f)), min(alto, int(y + v["size"][1] * f)))
+    except (KeyError, IndexError, TypeError, ValueError, ZeroDivisionError):
+        return todo
+    return z if z[0] < z[2] and z[1] < z[3] else todo
+
+
+def mouse_en(xy):
+    """True si el mouse sigue donde lo dejó Lexa. Si no se puede saber, False: no se toca."""
+    if FAKE:
+        x, y = (os.environ.get("VOZ_OJOS_FAKE_MOUSE") or f"{xy[0]},{xy[1]}").split(",")
+        p = {"x": int(x), "y": int(y)}
+    else:
+        p = hypr_json("cursorpos")
+    try:
+        return abs(p["x"] - xy[0]) <= MOUSE_LEJOS and abs(p["y"] - xy[1]) <= MOUSE_LEJOS
+    except (KeyError, TypeError):
+        return False
+
+
+def hizo_algo(previa, m, zona, foco, caja):
+    """Después del clic: True si cambió la ventana o el botón, False si todo sigue igual, None si no se pudo comprobar."""
+    for espera in ESPERAS_CAMBIO:
+        if not FAKE:
+            time.sleep(espera)
+        # Otra ventana en foco ya es un cambio; y si es un gestor de contraseñas, no se captura.
+        if ventana_foco()[0] != foco or ventana_privada():
+            return True
+        foto = pantalla(m, "despues")
+        if foto is None:
+            return None
+        if cambio(previa, foto, zona, CAMBIO_VENTANA) or boton_cambio(previa, foto, caja):
+            return True
+    return False
+
+
+def no_tocar(msg):
+    avisar(msg)
+    hablar(msg)
+    return 1
 
 
 def confirmar_zenity(etiqueta, riesgo):
@@ -929,17 +1098,52 @@ def confirmar(etiqueta, riesgo, xy):
     return confirmar_zenity(etiqueta, riesgo)
 
 
+_RELLENO_CLIC = re.compile(r"^(?:(?:en|a|sobre)\s+)?(?:lo que (?:es|dice)|donde dice|ahi donde dice|el que dice|la que dice|lo de|eso de|esto de)\s+", re.I)
+
+
+def clic_por_nombre(que):
+    """(datos, monitor, foto) si la ventana activa muestra como texto un único botón con ese nombre: sin captura para la IA y
+    sin costo. None = seguir por la captura. Una ventana privada en foco no se lee. Que haya un navegador al lado no frena:
+    acá no sale ninguna imagen de la compu (el bloqueo de Chrome y LibreWolf es para la captura que va a la IA)."""
+    if FAKE and "VOZ_BOTONES_FAKE" not in os.environ or sin_hyprland():
+        return None
+    v = json.loads(os.environ["VOZ_OJOS_FAKE_ACTIVA"]) if FAKE else hypr_json("activewindow")
+    if not isinstance(v, dict) or not v.get("pid"):
+        return None
+    if any(p in f"{v.get('class')} {v.get('title')}".lower() for p in PRIVADAS + NAV_PRIVADOS):
+        return None
+    m = monitor_activo(None if FAKE else hypr_json("monitors"))
+    if not isinstance(m, dict):
+        return None
+    foto = pantalla(m, "base")      # antes de leer: si algo se mueve mientras tanto, se nota al comparar
+    b = voz_botones.buscar(que, voz_botones.botones(v))
+    caja = b and voz_botones.caja_mil(b["caja"], m)
+    if not caja or foto is None:
+        return None
+    print(f"[clic] {b['rol']} «{b['nombre']}» por texto, sin IA", file=sys.stderr)
+    return {"encontrado": True, "etiqueta": b["nombre"], "riesgo": "ninguno", "box_2d": caja}, m, foto
+
+
 def clic(que):
     que = " ".join(que.split())
+    que = _RELLENO_CLIC.sub("", que) or que   # "hacé clic en lo que es Julia" -> "Julia"
     if not que:
         print("uso: voz-ojos clic QUE", file=sys.stderr)
         return 2
+    directo = clic_por_nombre(que)
+    if directo:
+        d, m, base = directo
+        return tocar(que, d, m, base, None)
     try:
         listo = preparar(None)  # sin cartel: podría tapar el botón justo cuando hago el clic
         if isinstance(listo, int):
             return listo
         imagen, monitores = listo
-        crudo = preguntar(f"Quiere tocar: {que}", imagen, REGLAS_CLIC, "application/json")
+        m = monitor_activo(monitores)
+        base = pantalla(m, "base") if isinstance(m, dict) else None
+        medida = medida_jpeg(imagen)
+        pregunta = f"Quiere tocar: {que}" + (f" (la captura mide {medida[0]}x{medida[1]} pixeles)" if medida else "")
+        crudo = preguntar(pregunta, imagen, REGLAS_CLIC, "application/json")
         imagen = listo = None
     except Falla as e:
         avisar(str(e))
@@ -953,8 +1157,13 @@ def clic(que):
         avisar("Anthropic no contestó bien.")
         hablar("No entendí la pantalla.")
         return 1
-    m = monitor_activo(monitores)
-    xy = punto(d.get("box_2d"), m) if d.get("encontrado") is True and isinstance(m, dict) else None
+    return tocar(que, d, m, base, medida)
+
+
+def tocar(que, d, m, base, medida):
+    """El clic en lo que se encontró (d: etiqueta, riesgo y caja), con todas las comprobaciones."""
+    caja = caja_px(d.get("caja"), medida) or d.get("box_2d")
+    xy = punto(caja, m) if d.get("encontrado") is True and isinstance(m, dict) else None
     if not xy:
         msg = f"No encuentro «{que}» en la pantalla."
         avisar(msg)
@@ -962,28 +1171,57 @@ def clic(que):
         return 1
     etiqueta = " ".join(str(d.get("etiqueta") or que).split())[:60] or que
     riesgo = str(d.get("riesgo") or "").lower()
-    if riesgo not in RIESGOS and (RE_RIESGO.search(f"{etiqueta} {que}") or not etiqueta_coincide(etiqueta, que)):
+    if riesgo not in RIESGOS and (RE_RIESGO.search(f"{etiqueta} {que}") or voz_riesgo.riesgoso(f"{etiqueta} {que}") or not (etiqueta_coincide(etiqueta, que) or _RE_ORDINAL.fullmatch(que))):
         riesgo = "dudoso"  # el modelo que lee la pantalla no decide solo: si la etiqueta no es lo pedido, se confirma
+    # Mientras el modelo pensaba la página pudo moverse: se comprueba que el botón siga ahí antes de acercar el mouse.
+    antes = pantalla(m, "antes")
+    if base is None or antes is None:
+        return no_tocar(MSG_SIN_COMPROBAR)
+    if boton_cambio(base, antes, caja):
+        return no_tocar(MSG_CAMBIO)
+    mover = ["hyprctl", "dispatch", f"hl.dsp.cursor.move({{ x = {xy[0]}, y = {xy[1]} }})"]
     # Primero el cursor se apoya en el botón, así se ve dónde va a tocar.
-    if accion(["hyprctl", "dispatch", f"hl.dsp.cursor.move({{ x = {xy[0]}, y = {xy[1]} }})"]) != 0:
+    if accion(mover) != 0:
         avisar("No pude mover el mouse.")
         return 1
+    if not FAKE:
+        time.sleep(ASENTAR)
     if riesgo in RIESGOS or riesgo == "dudoso":
+        apoyado = pantalla(m, "apoyado")  # con el mouse encima el botón puede pintarse distinto
         if not confirmar(etiqueta, riesgo, xy):
             avisar(f"No toqué «{etiqueta}».")
             hablar("Listo, no lo toco.")
             return 1
         if not FAKE:
             time.sleep(0.4)  # que el cartel termine de cerrarse
-        accion(["hyprctl", "dispatch", f"hl.dsp.cursor.move({{ x = {xy[0]}, y = {xy[1]} }})"])
+        accion(mover)
+        if not FAKE:
+            time.sleep(ASENTAR)
+        ahora = pantalla(m, "confirmado")
+        if apoyado is None or ahora is None:
+            return no_tocar(MSG_SIN_COMPROBAR)
+        if boton_cambio(apoyado, ahora, caja) and boton_cambio(base, ahora, caja):
+            return no_tocar(MSG_CAMBIO)
+    previa, foco = pantalla(m, "previa"), ventana_foco()[0]
+    zona = zona_ventana(m, previa) if previa else None
+    if not mouse_en(xy):  # lo último antes de tocar
+        return no_tocar(MSG_MOUSE)
     if accion(["ydotool", "click", "0xC0"]) != 0:
         msg = "No pude hacer el clic: ¿está prendido ydotoold?"
         avisar(msg)
         hablar("No pude hacer el clic.")
         return 1
+    if previa and hizo_algo(previa, m, zona, foco, caja) is False:
+        avisar(f"Toqué «{etiqueta}», pero no veo que haya cambiado nada.")
+        hablar(f"Toqué {etiqueta}, pero no veo ningún cambio.")
+        return 0
     avisar(f"Toqué «{etiqueta}».")
     hablar(f"Listo, toqué {etiqueta}.")
     return 0
+
+
+# "el segundo de la lista": la etiqueta es el título del video, nunca se va a parecer a lo pedido
+_RE_ORDINAL = re.compile(r"(?:primero|segundo|tercero|cuarto|quinto|ultimo) de la lista")
 
 
 def _palabras(texto):

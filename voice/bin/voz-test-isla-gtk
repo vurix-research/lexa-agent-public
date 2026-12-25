@@ -526,9 +526,9 @@ prueba("cinta: el aviso sigue mandando con la charla encendida", isla.escena_de(
 e1_ = {"estado": "oido"}
 v.estado_para_render(e1_, charla="on")
 prueba("cinta: estado_para_render no muta la entrada con charla", e1_ == {"estado": "oido"})
-prueba("cinta: clic en el botón de apagado de la tira entra; en el Nudo no", v.en_rects([v.geometria_apagar_cinta()], 682, 111)
-       and not v.en_rects([v.geometria_apagar_cinta()], 260, 111))
-prueba("cinta: el botón de apagado queda dentro de la tira (y 83..139)", (lambda r_: 83 <= r_[1] and r_[1] + r_[3] <= 139 and r_[0] >= 220 and r_[0] + r_[2] <= 710)(v.geometria_apagar_cinta()))
+prueba("cinta: clic en el botón de apagado de la tira entra; en el Nudo no", v.en_rects([v.geometria_apagar_cinta()], 572, 111)
+       and not v.en_rects([v.geometria_apagar_cinta()], 330, 111))
+prueba("cinta: el botón de apagado queda dentro de la tira (y 83..139)", (lambda r_: 83 <= r_[1] and r_[1] + r_[3] <= 139 and r_[0] >= 300 and r_[0] + r_[2] <= 600)(v.geometria_apagar_cinta()))
 prueba("cinta: el tiempo del oído se muestra en h:mm:ss", isla.tiempo_oido(3725) == "1:02:05")
 salida_ = os.path.join(RUN, "cinta.png")
 r = subprocess.run([sys.executable, RUTA, "--render-png", "cinta", salida_], capture_output=True, text=True, env=env)

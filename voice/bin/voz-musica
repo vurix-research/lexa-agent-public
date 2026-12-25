@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""voz-musica "TEXTO": pone música en la app de Spotify y la hace sonar, aunque la ventana esté escondida. No cambia de ventana.
+
+  voz-musica "musica triste"            una lista de Spotify según el ánimo o la actividad (0 USD)
+  voz-musica "drake"                    lo más escuchado del artista (Wikidata: 0 USD)
+  voz-musica "marvins room de drake"    ese tema: primero entre los 10 más escuchados del artista (0 USD); si no está, lo
+                                        busca la IA (~1 centavo) y se guarda, así la próxima vez es gratis
+  voz-musica "triste de drake"          la IA elige entre esos 10 (menos de 0,1 centavos)
+Si no lo encuentra, muestra la búsqueda en Spotify (voz-spotify). Solo sale a internet el nombre de lo que pediste.
+VOZ_MUSICA_PRUEBA=1: no toca Spotify, imprime la dirección. VOZ_MUSICA_IA=0: sin IA.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import unicodedata
+import urllib.request
+from urllib.parse import quote, quote_plus, unquote_plus, urlencode
+
+AQUI = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, AQUI)
+PRUEBA = os.environ.get("VOZ_MUSICA_PRUEBA") == "1"
+MEMORIA = os.path.expanduser(os.environ.get("VOZ_MUSICA_MEMORIA") or "~/.cache/voz/musica.json")
+UA = {"User-Agent": "LexaVoiceAssistant/1.0 (desktop voice assistant; python-urllib)"}
+# Listas oficiales de Spotify, comprobadas una por una el 2026-12-22.
+LISTAS = (
+    (r"triste\w*|llorar|bajon|melancoli\w+|depre\w*|desamor|sad|in my feels", "37i9dQZF1DX7qK8ma5wgG1"),
+    (r"estudiar|concentra\w+|trabajar|foco|focus|study", "37i9dQZF1DWZeKCadgRdKQ"),
+    (r"lo ?fi", "37i9dQZF1DWWQRwui0ExPn"),
+    (r"entrenar|gym|gimnasio|correr|energia|movid[oa]|workout|motiva\w*", "37i9dQZF1DX76Wlfdnj7AP"),
+    (r"alegre\w*|feli[zc]\w*|contento|happy|buena onda", "37i9dQZF1DXdPec7aLTmlC"),
+    (r"dormir|sleep", "37i9dQZF1DWZd79rJ6a7lp"),
+    (r"romantic\w+|amor|enamorad[oa]", "37i9dQZF1DX50QitC6Oqtn"),
+    (r"piano", "37i9dQZF1DX4sWSpwq3LiO"),
+    (r"tranqui\w*|relaja\w*|calma\w*|chill|suave", "37i9dQZF1DX4WYpdgoIcn6"),
+    (r"latin[oa]|regg?aeton|regueton", "37i9dQZF1DX10zKzsJ2jva"),
+    (r"de moda|hits?|exitos|del momento|popular\w*", "37i9dQZF1DXcBWIGoYBM5M"),
+)
+RELLENO = re.compile(r"\b(?:algo|un poco|una?|el|la|los|las|temas?|cancion(?:es)?|musica|mas|muy|bien|para|que sea|songs?|some|music|spotify|en)\b")
+
+
+def norm(t):
+    t = "".join(c for c in unicodedata.normalize("NFD", t.lower()) if not unicodedata.combining(c))
+    return " ".join(re.sub(r"[^a-z0-9 ]", " ", t.replace("'", "").replace("’", "")).split())
+
+
+def animo(q):
+    """(id de la lista, lo que sobra sin las palabras del ánimo) o None."""
+    for patron, lista in LISTAS:
+        if re.search(rf"\b(?:{patron})\b", q):
+            return lista, re.sub(rf"\b(?:{patron})\b", " ", q)
+    return None
+
+
+def partir(q):
+    """"marvins room de drake" -> ("marvins room", "drake"). El último "de" separa al artista."""
+    m = re.match(r"(?P<t>.+)\s(?:de|by|del)\s(?P<a>.+)$", q)
+    return (m.group("t").strip(), m.group("a").strip()) if m else (q, "")
+
+
+def _bajar(url, tope=6):
+    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=tope) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+def artista(nombre):
+    """El id de Spotify de un artista, por Wikidata, solo si el nombre es ese."""
+    api = "https://www.wikidata.org/w/api.php?"
+    try:
+        d = json.loads(_bajar(api + urlencode({"action": "query", "format": "json", "generator": "search", "gsrsearch": f"{nombre} haswbstatement:P1902",
+                                               "gsrlimit": 5, "prop": "entityterms", "wbetterms": "label|alias", "wbetlanguage": "en"})))
+        for p in sorted((d.get("query", {}).get("pages") or {}).values(), key=lambda x: x.get("index", 9)):
+            t = p.get("entityterms") or {}
+            if norm(nombre) not in [norm(x) for x in (t.get("label") or []) + (t.get("alias") or [])]:
+                continue
+            c = json.loads(_bajar(api + urlencode({"action": "wbgetclaims", "format": "json", "entity": p["title"], "property": "P1902"})))
+            i = c["claims"]["P1902"][0]["mainsnak"]["datavalue"]["value"]
+            return i if re.fullmatch(r"\w{22}", i) else None
+    except (OSError, ValueError, KeyError, IndexError):
+        pass
+    return None
+
+
+def mas_escuchados(i):
+    try:
+        h = _bajar(f"https://open.spotify.com/embed/artist/{i}")
+    except OSError:
+        return []
+    return [(u, json.loads(f'"{t}"')) for u, t in re.findall(r'"uri":"(spotify:track:\w{22})"[^}]*?"title":"((?:[^"\\]|\\.)+)"', h)]
+
+
+def coincide(pedido, titulo):
+    """Todas las palabras de peso de lo pedido están en el título."""
+    p, t = set(norm(pedido).split()) - {"de", "la", "el", "the", "a", "y"}, set(norm(titulo).split())
+    return bool(p) and p <= t
+
+
+def _ia(sistema, texto, **k):
+    if os.environ.get("VOZ_MUSICA_IA") == "0":
+        return ""
+    try:
+        import voz_llm
+        if not voz_llm.permitir("musica"):
+            return ""
+        r = voz_llm.consultar_texto(sistema, texto, modelo=voz_llm.modelo_rapido(), **k) or {}
+        return " ".join([r.get("texto") or "", *(f.get("url", "") for f in r.get("fuentes") or [])])
+    except Exception:
+        return ""
+
+
+def elegir(ganas, temas):
+    r = _ia("Elegís UN tema de la lista que vaya con lo pedido. Contestá solo el número.",
+            f"Pedido: {ganas}\n" + "\n".join(f"{n}. {t}" for n, (_, t) in enumerate(temas, 1)), max_tokens=20, sin_pensar=True, timeout=8)
+    m = re.search(r"\d+", r)
+    return temas[int(m.group()) - 1][0] if m and 0 < int(m.group()) <= len(temas) else None
+
+
+def buscar_tema(q):
+    """Los temas que encontró la búsqueda web de la IA, hasta 4. Se comprueba el título en Spotify: un id inventado no pasa."""
+    hay = []
+    r = _ia("Encontrá en open.spotify.com la dirección del tema pedido, versión original. Contestá solo la dirección https://open.spotify.com/track/... "
+            "que viste en los resultados, o NO. Nunca inventes una.", q + " spotify track", max_tokens=300, sin_pensar=True, timeout=20, web_search=True, max_uses=1)
+    titulo_pedido = partir(q)[0]
+    for i in dict.fromkeys(re.findall(r"open\.spotify\.com/(?:intl-[\w-]+/)?track/(\w{22})", r)):
+        try:
+            t = json.loads(_bajar("https://open.spotify.com/oembed?url=" + quote(f"https://open.spotify.com/track/{i}", safe="")))["title"]
+        except (OSError, ValueError, KeyError):
+            continue
+        if coincide(titulo_pedido, t):
+            hay.append(f"spotify:track:{i}")
+        if len(hay) == 4:
+            break
+    return hay
+
+
+def resolver(q):
+    """Direcciones de Spotify para probar en orden (puede ser vacío)."""
+    q = norm(q)
+    a = animo(q)
+    resto = " ".join(RELLENO.sub(" ", a[1]).split()) if a else ""
+    quien = re.sub(r"^(?:de|del|by)\s+", "", resto)
+    if a and quien in ("", "de", "del", "by"):
+        return [f"spotify:playlist:{a[0]}"]
+    if a and re.search(r"\b(?:de|del|by)\s", resto + " ") and resto != quien:     # "triste de drake"
+        i = artista(quien)
+        temas = i and mas_escuchados(i)
+        if temas:
+            return [u for u in (elegir(q, temas), f"spotify:artist:{i}") if u]
+        titulo = _ia("Decí UN tema real y conocido que vaya con lo pedido. Contestá solo: titulo de artista.", q, max_tokens=40, sin_pensar=True, timeout=8)
+        hay = titulo and buscar_tema(norm(titulo.splitlines()[0]))
+        return hay or [f"spotify:playlist:{a[0]}"]
+    limpio = re.sub(r"^(?:(?:algo|un poco|musica|temas?|canciones|la musica)\s+de\s+|(?:el\s+tema|la\s+cancion|una\s+cancion|un\s+tema)\s+(?:de\s+)?|musica\s+)", "", q)
+    i = artista(limpio)
+    if i:
+        return [f"spotify:artist:{i}"]
+    titulo, quien = partir(limpio)
+    i = quien and artista(quien)
+    if i:
+        for u, t in mas_escuchados(i):
+            if coincide(titulo, t):
+                return [u]
+    return buscar_tema(limpio)
+
+
+def _pc(*a):
+    try:
+        return subprocess.run(["playerctl", "-p", "spotify", *a], capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _espera(ok, tope):
+    fin = time.monotonic() + tope
+    while not ok():
+        if time.monotonic() > fin:
+            return False
+        time.sleep(0.15)
+    return True
+
+
+def tocar(uri):
+    if not _pc("status"):       # cerrado: voz-spotify lo abre
+        subprocess.run([os.path.join(AQUI, "voz-spotify")], timeout=60)
+        if not _espera(lambda: _pc("status"), 12):
+            return False
+    antes = _pc("metadata", "mpris:trackid")
+    _pc("open", uri)
+    if not _espera(lambda: _pc("status") == "Playing" and (_pc("metadata", "mpris:trackid") != antes or uri.rsplit(":", 1)[-1] in antes), 2.5):
+        return False
+    return True
+
+
+def main():
+    q = " ".join(unquote_plus(" ".join(sys.argv[1:])).split())[:100]
+    if not q:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    try:
+        with open(MEMORIA, encoding="utf-8") as f:
+            memoria = json.load(f)
+    except (OSError, ValueError):
+        memoria = {}
+    clave = norm(q)
+    sabida = memoria.get(clave)
+    if sabida and re.fullmatch(r"spotify:(?:track|artist|playlist):\w{22}", sabida) and (PRUEBA or tocar(sabida)):
+        if PRUEBA:
+            print(sabida)
+        return 0
+    for uri in resolver(q):
+        if PRUEBA or tocar(uri):      # hay versiones que Spotify no deja reproducir: se recuerda la que sonó
+            memoria[clave] = uri
+            os.makedirs(os.path.dirname(MEMORIA), exist_ok=True)
+            with open(MEMORIA + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(dict(list(memoria.items())[-500:]), f, ensure_ascii=False, indent=0)
+            os.replace(MEMORIA + ".tmp", MEMORIA)
+            if PRUEBA:
+                print(uri)
+            return 0
+    if PRUEBA:
+        print("busqueda")
+        return 0
+    subprocess.Popen([os.path.join(AQUI, "voz-spotify"), "https://open.spotify.com/search/" + quote_plus(q)], start_new_session=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

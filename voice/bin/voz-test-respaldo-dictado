@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Respaldo del dictado con un Groq de mentira: sin red y sin micrófono."""
+import os
+import sys
+import tempfile
+import types
+
+AQUI = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [os.path.join(AQUI, "../../dictation/config/pill"), os.path.expanduser("~/.local/share/voz-lexa/pastilla")]
+import respaldo_dictado as rd  # noqa: E402
+
+rd._log = lambda m: None
+rd.CUPO = os.path.join(tempfile.mkdtemp(), "voz", "cupo.json")
+rd.SERVICIOS = os.path.join(tempfile.mkdtemp(), "servicios.jsonl")      # nunca el gasto de verdad
+rd.DURACION = rd.SERVICIOS + ".dur"
+T, G = "whisper-large-v3-turbo", "whisper-large-v3"
+URL = "https://api.groq.com/openai/v1/audio/transcriptions"
+bien = total = 0
+
+
+class R:
+    def __init__(self, cod, texto="", h=None):
+        self.status_code, self.text, self.headers = cod, texto, h or {}
+
+    def json(self):
+        return {"text": self.text}
+
+
+class ConnectionError_(Exception):
+    pass
+
+
+def olvidar_cupo():
+    if os.path.exists(rd.CUPO):
+        os.unlink(rd.CUPO)
+
+
+def probar(nombre, plan, esperado, pedidos, local="local", url=URL, modelo=T, limpiar=True):
+    global bien, total
+    if limpiar:
+        olvidar_cupo()
+    vistos = []
+
+    def post(u, files=None, data=None, **kw):
+        vistos.append(data["model"])
+        r = plan[data["model"]]
+        if isinstance(r, Exception):
+            raise r
+        return r
+    real = types.SimpleNamespace(post=post, exceptions=types.SimpleNamespace(ConnectionError=ConnectionError_, Timeout=TimeoutError))
+    try:
+        r = rd.Cliente(real, lambda wav: local).post(url, files={"file": ("a.wav", b"x", "audio/wav")}, data={"model": modelo}, timeout=1)
+        sale = r.json()["text"] if r.status_code == 200 else r.status_code
+    except Exception as e:
+        sale = type(e).__name__
+    total += 1
+    ok = (sale, vistos) == (esperado, pedidos)
+    bien += ok
+    print(("🟢 " if ok else "❌ ") + nombre + ("" if ok else f"\n     esperado {esperado, pedidos}\n     obtenido {sale, vistos}"))
+
+
+SIN = R(429, "Please try again in 14m24s.")
+probar("anda: no cambia nada", {T: R(200, "hola"), G: SIN}, "hola", [T])
+probar("sin cupo: usa el otro modelo", {T: SIN, G: R(200, "hola")}, "hola", [T, G])
+probar("y la próxima va directo al otro", {T: SIN, G: R(200, "hola")}, "hola", [G], limpiar=False)
+probar("empieza por el modelo grande si es el elegido", {G: SIN, T: R(200, "hola")}, "hola", [G, T], modelo=G)
+probar("los dos sin cupo: en la compu", {T: SIN, G: SIN}, "local", [T, G])
+probar("y la próxima ni pregunta", {T: SIN, G: SIN}, "local", [], limpiar=False)
+probar("sin internet: en la compu, sin insistir", {T: ConnectionError_(), G: R(200, "no")}, "local", [T])
+probar("Groq colgado: en la compu", {T: TimeoutError(), G: R(200, "no")}, "local", [T])
+probar("Groq caído (503)", {T: R(503), G: R(200, "hola")}, "hola", [T, G])
+probar("clave mala: se ve el error", {T: R(401), G: R(200, "no")}, 401, [T])
+probar("ni la compu pudo: queda el error de Groq", {T: SIN, G: SIN}, 429, [T, G], local="")
+probar("otro proveedor: no se mete", {T: SIN, G: R(200, "no")}, 429, [T], url="https://otro.com/v1")
+for texto, seg in (("try again in 14m24s.", 864), ("try again in 1h2m3.5s", 3723.5), ("try again in 7.5s", 7.5), ("try again in 250ms", 60), ("", 60)):
+    total += 1
+    ok = rd.segundos_de_espera(R(429, texto)) == seg
+    bien += ok
+    print(("🟢 " if ok else "❌ ") + f"espera {texto!r} = {seg}")
+import io, shutil, subprocess, wave  # noqa: E401,E402
+b = io.BytesIO()
+with wave.open(b, "wb") as w:
+    w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000), w.writeframes(bytes(2 * 16000 * 3))
+audios = [("wav", b.getvalue(), 3.0), ("roto", b"nada que ver", None)]
+if shutil.which("ffmpeg"):
+    for hz, kbps in ((16000, "32k"), (44100, "128k")):
+        mp3 = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", "-", "-ar", str(hz), "-b:a", kbps, "-f", "mp3", "-"],
+                             input=b.getvalue(), capture_output=True, check=True).stdout
+        audios.append((f"mp3 {hz}", mp3, 3.0))
+for nombre, audio, seg in audios:
+    total += 1
+    d = rd.duracion(audio)
+    ok = d is None if seg is None else d is not None and abs(d - seg) < 0.15
+    bien += ok
+    print(("🟢 " if ok else "❌ ") + f"duración {nombre} = {d}")
+print(f"respaldo {bien}/{total} " + ("OK" if bien == total else "FALLA"))
+sys.exit(bien != total)

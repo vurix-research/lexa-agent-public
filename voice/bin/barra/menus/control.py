@@ -46,7 +46,7 @@ def medidas_sistema(s):
     return out
 
 
-CARD_R = Si(18)
+CARD_R = W.CARD_R   # mismo radio que el resto de las tarjetas de la barra (antes 18)
 CARD_PAD = Si(12)
 
 
@@ -54,8 +54,7 @@ def _toggle(cr, x, y, w, h, icono, titulo, sub, on, deshab, hover, foco, compact
     """Interruptor estilo Centro de Control de macOS: círculo (blanco si está encendido), título y estado."""
     if fondo:
         W.tarjeta(cr, x, y, w, h, CARD_R)
-    if hover and not deshab:
-        W.rect_redondo(cr, x, y, w, h, CARD_R if fondo else Si(12), C.HOVER)
+    W.hover_suave(cr, x, y, w, h, CARD_R if fondo else Si(12), hover and not deshab)
     d = Si(30) if compacto else Si(34)
     xi = x + (Si(10) if compacto else Si(8))
     cy = y + h / 2

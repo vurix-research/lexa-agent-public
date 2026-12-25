@@ -115,7 +115,7 @@ def test_microfono_reinicia_pipewire_y_wireplumber():
     assert r.cmds == [["systemctl", "--user", "restart", "pipewire", "pipewire-pulse", "wireplumber"]]
     r = Run(rcs={"restart": 1})
     ok, msg = arreglar.arreglar_microfono(run=r)
-    assert not ok and "systemctl --user restart" in msg
+    assert not ok and msg and "systemctl" not in msg   # sin comandos para la persona
 
 
 def test_ydotool_activa_servicio_y_avisa_grupo():
@@ -126,9 +126,9 @@ def test_ydotool_activa_servicio_y_avisa_grupo():
     assert r.corrio("systemctl --user enable --now ydotool")
     _sin_sudo(r)
     r = Run()
-    ok, msg = arreglar.arreglar_ydotool(run=r, which=lambda n: "/bin/ydotool", grupos_fn=lambda: {"wheel"})
+    ok, msg = arreglar.arreglar_ydotool(run=r, which=lambda n: "/bin/ydotool", grupos_fn=lambda: {"wheel"}, uinput_fn=lambda: False)
     assert not ok
-    assert "sudo usermod -aG input $USER" in msg  # solo texto, no se ejecuta
+    assert msg and "sudo" not in msg     # el comando lo ofrece instalar.py
     _sin_sudo(r)
 
 
@@ -145,7 +145,7 @@ def test_ydotool_sin_binario_o_sin_servicio():
 def test_piper_solo_mensaje():
     from flow_lexa import arreglar
     ok, msg = arreglar.arreglar_piper(which=lambda n: None)
-    assert not ok and "install.sh" in msg
+    assert not ok and msg
     ok, _ = arreglar.arreglar_piper(which=lambda n: "/bin/piper")
     assert ok
     assert arreglar.es_automatico("piper") is False

@@ -55,7 +55,7 @@ class IOFalso:
 
     def __init__(self, ok=True):
         self.cmds, self.lanzados, self.urls, self.dnds, self.ok = [], [], [], [], ok
-        self.meses, self.correos = [], 0
+        self.meses = []
 
     def run(self, cmd, timeout=4):
         self.cmds.append(list(cmd))
@@ -78,10 +78,6 @@ class IOFalso:
     def cargar_mes(self, a, m):
         self.meses.append((a, m))
         return {"eventos": [{"titulo": "Evento nuevo", "inicio": f"{a}-{m:02d}-03T10:00:00", "fin": "", "lugar": "", "link": ""}]}
-
-    def cargar_correo(self):
-        self.correos += 1
-        return {"texto": "Actualizado", "mails": [{"de": "X", "asunto": "Y", "hora": "10:00", "importante": False}], "vacio": False}
 
 
 def con(nombre, datos=None, ahora=None):
@@ -173,9 +169,50 @@ prueba("correo: con caché de 10 min NO lanza nada (barra.log sin líneas nuevas
 reloj[0] += 400
 D.cargar_correo(cc)
 prueba("correo: con caché de 16 min vuelve a consultar", lanza() == n0 + 2)
+ab = D.Cache("correo", correo.TTL_ABRIR)
+ab.guardar({"texto": "", "mails": [{"de": "Viejo", "asunto": "B"}], "vacio": False})
+n1 = lanza()
+prueba("correo: al abrir con datos recientes no consulta", not correo.vencido() and correo.cargar_al_abrir()["mails"][0]["de"] == "Viejo" and lanza() == n1)
+def _envejecer():
+    d_ = json.load(open(ab.ruta))
+    json.dump(dict(d_, ts=d_["ts"] - 200), open(ab.ruta, "w"))
+_envejecer()
+prueba("correo: al abrir con datos de más de 2 min se actualiza solo, una vez", correo.vencido() and correo.cargar_al_abrir()["mails"][0]["de"] == "A" and lanza() == n1 + 1 and not correo.vencido())
+_envejecer()
+_ok_script, D.script = D.script, lambda n: None
+_r = correo.cargar_al_abrir()
+prueba("correo: si no puede actualizar quedan los mails que había, y lo dice", _r["mails"][0]["de"] == "A" and "No pude actualizar" in _r["_aviso"])
+D.script = _ok_script
+_n = lanza()
+_envejecer()
+_prosa = os.path.join(TMP, "prosa"); os.makedirs(_prosa, exist_ok=True)
+def _fuente(cuerpo):
+    p_ = os.path.join(_prosa, "voz-mails-dia")
+    open(p_, "w").write("#!/bin/sh\n" + cuerpo)
+    os.chmod(p_, 0o755)
+    D.script = lambda n: p_
+getattr(D, "_FALLOS", {}).clear()
+_fuente("exit 1\n")
+_f1, _f2 = correo.cargar_al_abrir(), correo.cargar_al_abrir()
+prueba("correo: si falla, volver a abrirlo enseguida no consulta de nuevo y sigue avisando", lanza() == _n + 1 and all(x_["mails"] and "No pude actualizar" in x_["_aviso"] for x_ in (_f1, _f2)) and not correo.vencido())
+getattr(D, "_FALLOS", {}).clear()
+_fuente("echo '{\"texto\": \"Tenés tres mails.\", \"mails\": [], \"vacio\": false}'\n")
+_f3, _f4 = correo.cargar_al_abrir(), correo.cargar_al_abrir()
+prueba("correo: una respuesta en prosa no borra los mails guardados", _f3["mails"] and _f4["mails"])
+getattr(D, "_FALLOS", {}).clear()
+_envejecer()
+_fuente("sleep 0.4; echo '{\"texto\": \"\", \"mails\": [{\"de\": \"C\", \"asunto\": \"D\"}], \"vacio\": false}'\n")
+_n = lanza()
+import threading as _th
+_hs = [_th.Thread(target=correo.cargar_al_abrir) for _ in range(3)]
+[h_.start() for h_ in _hs]; [h_.join() for h_ in _hs]
+prueba("correo: abrirlo mientras ya se está leyendo no lanza otra consulta", lanza() == _n + 1)
+getattr(D, "_FALLOS", {}).clear()
+D.script = _ok_script
+n1 = lanza() - 1
 D.hay_correo = lambda: False
 prueba("correo: sin fuente (sin extensión local) no lanza nada y el menú dice «Sin correo conectado»",
-       D.cargar_correo(cc) is None and lanza() == n0 + 2 and correo.cargar()["texto"] == "Sin correo conectado")
+       D.cargar_correo(cc) is None and lanza() == n1 + 1 and correo.cargar()["texto"] == "Sin correo conectado")
 D.hay_correo = D_hay
 D.script = D_script
 
@@ -353,6 +390,13 @@ for i, cmd in (("bloquear", ["hyprlock"]), ("suspender", ["systemctl", "suspend"
     prueba(f"apagar: {i} ejecuta {' '.join(cmd)} de una y cierra el menú", io.lanzados[-1] == cmd and r_["cerrar"])
 r_ = apagar.reducir({"confirma": "apagar"}, {"id": "bloquear", "tipo": "fila"}, io)
 prueba("apagar: tocar otra acción mientras hay confirma la limpia", r_["confirma"] is None)
+# ---- apagar: mantener apretado (mouse, 2026-12-20)
+io = IOFalso()
+d = apagar.reducir({"confirma": "apagar"}, {"id": "apagar", "tipo": "fila", "solo_aviso": True}, io)
+prueba("apagar: toque corto con el mouse solo muestra la pista, aun con confirma (no ejecuta)", d["confirma"] == "apagar" and not io.lanzados and "cerrar" not in d)
+d = apagar.reducir(apagar.fixture(), {"id": "reiniciar", "tipo": "fila", "mantenido": True}, io)
+prueba("apagar: mantener apretado ejecuta de una (systemctl reboot) y cierra", io.lanzados == [["systemctl", "reboot"]] and d["cerrar"])
+prueba("apagar: MANTENER = reiniciar y apagar; dura ~1 s", apagar.MANTENER == ("reiniciar", "apagar") and 0.8 <= apagar.MANT_DUR <= 1.5)
 # ---- calendario, hoy, correo, buscar
 io = IOFalso()
 d = calendario.reducir(MM.fixture("calendario"), {"id": "sig", "tipo": "nav"}, io)
@@ -367,8 +411,7 @@ calendario.reducir(d, {"id": "ev12-0", "tipo": "entrar"}, io)
 prueba("calendario: Entrar abre el link de Zoom con io.abrir", io.urls == ["https://zoom.us/j/123456789"])
 hoy.reducir(MM.fixture("hoy"), {"id": "ev2", "tipo": "entrar"}, io)
 prueba("hoy: Entrar a la tutoría abre el link de Meet", io.urls[-1] == "https://meet.google.com/abc-defg-hij")
-d = correo.reducir(MM.fixture("correo"), {"id": "actualizar", "tipo": "btn"}, io)
-prueba("correo: Actualizar (a pedido) consulta una vez y reemplaza los datos", io.correos == 1 and d["texto"] == "Actualizado" and len(d["mails"]) == 1)
+prueba("correo: sin botón Actualizar; mientras se actualiza solo, lo dice", all("actualizar" not in [z["id"] for z in con("correo", dict(MM.fixture("correo"), **e)).zonas_local] for e in ({}, {"_actualizando": True})))
 correo.reducir(MM.fixture("correo"), {"id": "gmail", "tipo": "btn"}, io)
 prueba("correo: Abrir Gmail abre la bandeja (nunca envía)", io.urls[-1].startswith("https://mail.google.com/"))
 io = IOFalso()
@@ -494,6 +537,10 @@ prueba("voz-clima --json: frase + ciudad y NO habla", rc == 0 and json.loads(out
 dichas = []
 cl.hablar = dichas.append
 rc, out = main_con(cl, [])
+from barra.menus import hoy as _hoy, correo as _cor
+prueba("clima: la frase del servicio se entiende y llena la tarjeta", _hoy.clima_de_frase("En Miami hay 78°F (sensación 84°F). sin lluvia ahora. hoy entre 75 y 81°F. mañana 48–76°F, lluvia ~56%.")
+       == {"temp": 78, "min": 75, "max": 81, "cond": "Sin lluvia", "aviso": "Mañana 48° a 76°, 56 % de lluvia."} and _hoy.clima_de_frase("Clima no disponible") == {})
+prueba("correo: solo los últimos 3, en el orden de la fuente", _cor._ultimos({"mails": [{"de": str(k_)} for k_ in range(6)]}) == [{"de": "0"}, {"de": "1"}, {"de": "2"}])
 prueba("voz-clima sin --json: imprime y habla como antes", rc == 0 and out == "Hoy 27 grados\n" and dichas == ["Hoy 27 grados"])
 cl._clima_mod = lambda: (_ for _ in ()).throw(RuntimeError("sin servicio"))
 rc, out = main_con(cl, ["--json"])
@@ -532,7 +579,7 @@ cxa.abrir("apagar", dibujo.centro_x(it_ap), it_ap["w"], (mapa.pw, mapa.ph))
 ox = cxa.forma()[2] - mapa.pw / 2
 px_conf = pixeles.pixel(img, int(ox + fx[0] + fx[2] - 20), int(M.YB + fx[1] + fx[3] / 2))
 px_norm = pixeles.pixel(img, int(ox + mapa.zona("bloquear")["rect"][0] + mapa.zona("bloquear")["rect"][2] - 20), int(M.YB + mapa.zona("bloquear")["rect"][1] + mapa.zona("bloquear")["rect"][3] / 2))
-prueba("apagar en confirma: la fila 'Apagar' se resalta (≠ fila normal, que es tarjeta #19191B)", px_conf[:3] != px_norm[:3] and px_norm[:3] == (25, 25, 27))
+prueba("apagar en confirma: la fila 'Apagar' se resalta (≠ fila normal, negra sin tarjeta desde 2026-12-20)", px_conf[:3] != px_norm[:3] and px_norm[:3] == (8, 8, 10))
 fr = mapa.zona("reiniciar")["rect"]
 ex = int(ox + fr[0])
 fallos = pixeles.verificar(ns.png, [{"nombre": "anillo de foco claro (blanco .55) en el borde izquierdo de Reiniciar", "caja": [ex - 3, int(M.YB + fr[1] + fr[3] / 2) - 4, ex + 3, int(M.YB + fr[1] + fr[3] / 2) + 4], "brillo_min": 130, "cuenta_min": 6}])

@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import uuid
 from array import array
 from importlib.machinery import SourceFileLoader
@@ -36,9 +37,12 @@ try:
 except ImportError:      # copia instalada sin el módulo: la charla sigue, solo sin panel
     voz_pildora = None
 import voz_llm
+import voz_oido
 import voz_oir
 import voz_charla_clasificar as clase
+import voz_charla_contexto as ctx
 import voz_herramientas
+import voz_instantaneas
 
 _spec = importlib.util.spec_from_loader("voz_charla", SourceFileLoader("voz_charla", os.path.join(BIN, "voz-charla")))
 vc = importlib.util.module_from_spec(_spec)
@@ -58,8 +62,25 @@ MARCA = os.path.join(RUN, "charla.marca")
 PRUEBA = os.environ.get("VOZ_CHARLA_FAKE") == "1"
 PROPIOS = {"pw-play", "paplay"}   # la voz de Lexa no es música
 ADELANTOS_POR_MINUTO = 8
-MODELOS = ("whisper-large-v3", "whisper-large-v3-turbo")  # el grande entiende mejor las frases cortas y tarda casi lo mismo
-SIN_INTERRUMPIR_SEG = 1.0         # al arrancar a sonar solo mide cuánto de su voz vuelve por el micrófono
+# Turbo primero (medido 2026-12-24 con la voz del usuario: 16 palabras mal de cada 100 y nombres 19/21); el grande queda de
+# segunda lectura y de respaldo cuando a turbo no le queda cupo.
+MODELOS = ("whisper-large-v3-turbo", "whisper-large-v3")
+ARRANQUE_SEG = 1.0                # al arrancar a sonar el cancelador de eco se acomoda: pide un poco más para cortarla
+MAX_ORACIONES = 2                 # lo que dice de corrido; "modo charla" saca el tope
+MAX_PALABRAS, MAX_PALABRAS_DETALLE = ctx.MAX_PALABRAS, ctx.MAX_PALABRAS_DETALLE     # los textos que van a la IA viven en voz_charla_contexto
+RESERVA_DOBLE = 70                # pedidos de Groq que tienen que quedar para leer cada frase con los dos modelos
+RESERVA_ADELANTO = 50             # ...y para mandar audio adelantado, que a veces se tira
+# Cuánto silencio cierra el turno según lo que se oyó hasta ahí (CHARLA_CORTE_MS si todavía no se sabe).
+PAUSA_ORDEN = 0.36                # orden entera y sin nada para agregar
+PAUSA_FRASE = 0.45                # frase terminada
+REANUDA = 1.6                     # si seguís hablando antes de esto, era la misma frase: se junta con lo anterior
+PAUSA_COLGADA = 1.3               # "vos podés poner esta…": espera que siga
+PARCIAL_CADA = 1.6                # cada cuánto se actualiza en pantalla lo que vas diciendo (solo con CHARLA_TEXTO_VIVO=1)
+PALABRAS_POR_SEG = 3.3            # ritmo de la voz, para que el texto la acompañe
+_VENTANA = re.compile(r"\b(?:terminal|ventana|window|workspace|kitty|pestaña|tab)\b", re.I)    # habla de ventanas y no se entendió entera: otra lectura
+ESPERA_TRAS_ORDEN = 6             # segundos que sigue escuchando después de cumplir una orden
+_LISTO = re.compile(r"\W*(?:listo|hecho|ya est[aá]|done)\b[^.!?]{0,25}[.!?\s]*$", re.I)
+_MODO_CHARLA = re.compile(r"(?:(?:abri|pone|activa|entra (?:a|en)|quiero) )?(?:el )?modo charla|(?:quiero )?(?:charlar|charlemos|hablemos)(?: un rato)?")
 COLA_ECO_SEG = 0.4                # lo que queda rebotando cuando termina de hablar
 
 
@@ -67,14 +88,60 @@ def palabras(t):
     return clase.normalizar(t or "").split()
 
 
+def primeras(texto, n):
+    """Las primeras n oraciones."""
+    return " ".join(re.split(r"(?<=[.!?…])\s+", texto.strip())[:n])
+
+
+tope_palabras, limite = ctx.tope_palabras, ctx.limite
+
+
+def recortar_palabras(frase, n):
+    """La frase hasta la última coma dentro de las primeras n palabras (o esas n), con punto final."""
+    if n <= 0:
+        return ""
+    t = " ".join(frase.split()[:n])
+    corte = max(t.rfind(","), t.rfind(";"), t.rfind(":"))
+    return (t[:corte] if corte > len(t) // 3 else t).rstrip(" ,;:") + ". "
+
+
 def es_eco(oido_txt, dicho):
-    """¿Lo oído es lo que Lexa acaba de decir? Las frases cortas nunca: "abrí YouTube" siempre es una orden."""
+    """¿Lo oído es lo que Lexa acaba de decir? Las frases cortas nunca: "abrí YouTube" siempre es una orden.
+    El eco repite sus palabras casi todas: con 3 de 4 ("¿Podés ver la pantalla?" tras "No pude ver la pantalla")
+    descartaba la pregunta del usuario. Hasta 5 palabras, todas; después, una de cada seis puede faltar."""
     oidas, dichas = palabras(oido_txt), set(palabras(dicho))
-    return len(oidas) >= 4 and sum(w in dichas for w in oidas) / len(oidas) >= 0.75
+    return len(oidas) >= 4 and sum(w not in dichas for w in oidas) <= len(oidas) // 6
 
 
 class Cancelado(Exception):
     """Otro turno, Copilot o la salida le cortaron la palabra a este."""
+
+
+def perfil_netflix():
+    """El nombre del perfil de Netflix de la persona (NETFLIX_PERFIL en config.txt), o ''."""
+    try:
+        with open(os.environ.get("VOZ_CONFIG") or os.path.expanduser("~/.config/voz/config.txt"), encoding="utf-8") as f:
+            return next((l.partition("=")[2].strip() for l in f if l.partition("=")[0].strip() == "NETFLIX_PERFIL"), "")
+    except OSError:
+        return ""
+
+
+def nombra_perfil(texto, perfil):
+    """¿La frase nombra ese perfil? Sin mirar tildes ni mayúsculas."""
+    def plano(t):
+        return "".join(c for c in unicodedata.normalize("NFD", t.lower()) if not unicodedata.combining(c))
+    return bool(perfil) and re.search(rf"\b{re.escape(plano(perfil))}\b", plano(texto)) is not None
+
+
+def al_frente():
+    """La ventana que tiene delante: sin esto "bajá" en Netflix terminaba en subir el volumen (2026-12-21)."""
+    if PRUEBA:
+        return ""
+    try:
+        v = json.loads(subprocess.run(["hyprctl", "activewindow", "-j"], capture_output=True, text=True, timeout=1).stdout)
+    except Exception:
+        return ""
+    return ctx.frente(v.get("title"), v.get("class"))
 
 
 def log(msg):
@@ -88,6 +155,21 @@ def log(msg):
 def nivel(c):
     a = array("h", c[: len(c) // 2 * 2])
     return math.sqrt(sum(x * x for x in a) / len(a)) if a else 0.0
+
+
+def comprobar_workspace(comando, espera=1.0):
+    """Si el comando llevaba a un workspace, ¿quedó ahí? hyprctl dice "ok" aunque no haya pasado nada."""
+    m = re.findall(r"focus\(\{ workspace = (\d+) \}\)", comando)
+    if not m:
+        return True
+    import voz_ventanas
+    fin = time.monotonic() + espera
+    while True:
+        if (voz_ventanas.hypr("activeworkspace") or {}).get("id") == int(m[-1]):
+            return True
+        if time.monotonic() > fin:
+            return False
+        time.sleep(0.04)
 
 
 class Musica:
@@ -138,6 +220,47 @@ class Musica:
         self.puesto = {}
 
 
+class Eco:
+    """Cuánto de la voz de Lexa vuelve por el micrófono, aprendido de las respuestas que nadie interrumpió.
+    Antes se medía en el primer segundo de cada una: si le hablabas ahí, tu voz quedaba como "eco" y ya no te oía."""
+
+    INICIAL = 150.0
+
+    def __init__(self, ruta):
+        self.ruta, self.actual = ruta, []
+        try:
+            with open(ruta, encoding="utf-8") as f:
+                self.ultimos = [float(x) for x in json.load(f)][-5:]
+        except (OSError, ValueError, TypeError):
+            self.ultimos = []
+
+    def nivel(self):
+        """La mediana de las últimas cinco: una respuesta rara no lo mueve. Si todavía no sabe, uno normal con cancelador."""
+        return sorted(self.ultimos)[len(self.ultimos) // 2] if self.ultimos else self.INICIAL
+
+    def termino(self, limpia):
+        """limpia: terminó sin que la interrumpieran."""
+        niveles, self.actual = sorted(self.actual), []
+        if limpia and len(niveles) >= 25:
+            self.anotar(niveles[int(len(niveles) * 0.9)])
+
+    def era_eco(self, niveles):
+        """Se cortó sola por su propia voz: lo aprendido quedó corto."""
+        if niveles:
+            n = sorted(niveles)[int(len(niveles) * 0.9)]
+            for _ in range(3):
+                self.anotar(n)
+
+    def anotar(self, n):
+        self.ultimos = (self.ultimos + [round(n, 1)])[-5:]
+        try:
+            with open(self.ruta + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(self.ultimos, f)
+            os.replace(self.ruta + ".tmp", self.ruta)
+        except OSError:
+            pass
+
+
 def letras_raras(t):
     """Letras que el español no usa: Whisper inventó otro idioma ("Drogum í ökkjur reis")."""
     return any(c.isalpha() and c.lower() not in "abcdefghijklmnñopqrstuvwxyzáéíóúü" for c in t)
@@ -156,6 +279,17 @@ def panel(dijo, vos=""):
         pass
 
 
+def tiempos_voz():
+    """Lo que voz-hablar dejó en la marca del primer sonido: cuánto tardó xAI y cuánto el resto (limpiar la frase, sacar
+    el silencio del principio, el reproductor). "" si la voz fue la local o no sonó."""
+    try:
+        with open(MARCA, encoding="utf-8") as f:
+            xai, resto = f.read().split()
+        return f" xai={float(xai):.2f}s voz_resto={float(resto):.2f}s"
+    except (OSError, ValueError):
+        return ""
+
+
 def voz_oir_hablando():
     """¿Está sonando un voz-hablar? (no el servicio, que vive siempre)."""
     try:
@@ -167,7 +301,7 @@ def voz_oir_hablando():
 
 
 class Groq:
-    """Transcribe con una conexión que queda abierta. Si falla, hyprwhspr transcribe de repuesto."""
+    """Transcribe con una conexión que queda abierta. Sin cupo usa el otro modelo o la compu (voz_oir.con_respaldo)."""
 
     def __init__(self, modelo=None):
         self.con = None
@@ -176,7 +310,7 @@ class Groq:
         self.contexto = ""
 
     def calentar(self):
-        if PRUEBA or os.environ.get("VOZ_OIR_TRANSCRIBIR"):
+        if PRUEBA or os.environ.get("VOZ_OIR_TRANSCRIBIR") or voz_oir.motor() != "groq":
             return
         try:
             with open(voz_oir.CONFIG, encoding="utf-8") as f:
@@ -191,10 +325,12 @@ class Groq:
         except (OSError, ValueError, KeyError):
             self.con = None
 
-    def _pedir(self, wav):
+    def _pedir(self, wav, modelo):
+        if not voz_oir.cabe_groq(wav, modelo):      # antes de cada pedido paga: si no cabe en el tope, queda la compu
+            raise voz_oir.SinServicio(f"{modelo}: se acabó el presupuesto del mes")
         # El contexto de la charla le da a un audio corto lo que un dictado largo ya trae solo. Groq acepta 896 caracteres.
-        prompt = ((self.cfg.get("whisper_prompt_es") or "") + " " + self.contexto).strip()[-880:]
-        campos = {"model": self.modelo or (self.cfg.get("rest_body") or {}).get("model") or "whisper-large-v3-turbo",
+        prompt = voz_oir.pista(self.cfg.get("whisper_prompt_es"), self.contexto)     # con el vocabulario de la persona
+        campos = {"model": modelo,
                   "response_format": "text", "language": self.cfg.get("language") or "es",
                   "prompt": prompt}
         lim = uuid.uuid4().hex
@@ -206,44 +342,73 @@ class Groq:
             "Authorization": f"Bearer {self.key}", "Content-Type": f"multipart/form-data; boundary={lim}", "User-Agent": "lexa-agent"})
         r = self.con.getresponse()
         datos = r.read().decode("utf-8", "replace").strip()
-        if r.status >= 400:
-            raise OSError(f"groq {r.status}")
+        voz_oir.revisar(modelo, r.status, r.headers, datos, voz_oir.duracion(wav))
         return datos
+
+    def _insistir(self, wav, modelo):
+        """La conexión abierta puede haberse vencido: un segundo intento con una nueva."""
+        for intento in (1, 2):
+            try:
+                if self.con is None or self.con.sock is None:
+                    self.calentar()
+                    if self.con is None and self.cfg and getattr(self, "key", None):
+                        raise voz_oir.urllib.error.URLError("sin conexión")
+                return self._pedir(wav, modelo)
+            except voz_oir.SinServicio as e:
+                log(f"[vivo] {modelo}: {e}")
+                raise
+            except (OSError, http.client.HTTPException, AttributeError, ValueError) as e:
+                log(f"[vivo] groq intento {intento}: {e}")
+                self.con = None
+                if intento == 2 or isinstance(e, TimeoutError):
+                    raise
 
     def transcribir(self, wav):
         fijo = os.environ.get("VOZ_OIR_TRANSCRIBIR")
         if fijo:
             return subprocess.run([*shlex.split(fijo), wav], capture_output=True, text=True).stdout.strip()
-        for intento in (1, 2):
+        if self.modelo != MODELOS[0]:       # el segundo modelo es opcional: el respaldo lo usa solo el principal
             try:
-                if self.con is None or self.con.sock is None:
-                    self.calentar()
-                texto = self._pedir(wav)
-                break
-            except (OSError, http.client.HTTPException, AttributeError, ValueError) as e:
-                log(f"[vivo] groq intento {intento}: {e}")
-                self.con = None
+                texto = self._insistir(wav, self.modelo)
+            except Exception:
+                return ""
         else:
-            if self.modelo != MODELOS[0]:
-                return ""   # el segundo modelo es opcional: el repuesto lo usa solo el principal
-            r = subprocess.run(["hyprwhspr", "transcribe", wav], capture_output=True, text=True)
-            texto = "\n".join(l for l in (r.stdout + r.stderr).splitlines() if "Configuration loaded" not in l).strip()
+            t0 = time.monotonic()
+            texto = voz_oir.con_respaldo(wav, self.modelo, lambda m: self._insistir(wav, m))
+            if texto is None:
+                texto = voz_oir.con_hyprwhspr(wav)
+                if texto.startswith("Error:"):      # no es algo que hayas dicho
+                    log(f"[vivo] {texto}")
+                    texto = ""
+            if not any(map(voz_oir.con_cupo, MODELOS)):
+                log(f"[vivo] en la compu: {time.monotonic() - t0:.1f}s")
         try:
             import voz_dictado
             texto = voz_dictado.sin_alucinaciones(texto)
         except Exception:
             pass
-        return " ".join(texto.split())
+        return voz_oir.con_vocabulario(voz_oido.arreglar(" ".join(texto.split())))
 
 
 class FlujoVivo(vc.Flujo):
     """El flujo de voz-charla, cortable y sin arrancar a hablar en modo clase."""
-    CORTE_LARGO = 22
+    CORTE_LARGO = 70      # una frase larguísima sin comas arranca en un conector; antes cortaba a los 22 por la mitad
 
     def __init__(self, charla, turno):
         self.charla, self.turno = charla, turno
         self.dicho = ""
         self.t_primer_texto = None
+        self.t_frase = None          # cuándo le pasó la primera frase a la voz
+        self.t_orden = None          # cuándo empezó a hacer una orden
+        self.oraciones = 0
+        self.palabras = 0
+        self.lleno = False
+        self.pedido = ""
+        self.mudo = False            # ya cumplió la orden: lo que siga escribiendo va solo al panel
+        self.omitido = ""
+        self.retener = False         # pidió una acción: no dice nada hasta saber si la orden salió
+        self.anuncio = ""            # lo que escribió antes de hacerla ("Dale, la muevo"): no se dice ni se guarda
+        self.tras_orden = False      # ya la hizo: ahora sí cuenta el resultado
         super().__init__()
 
     def __call__(self, pedazo):
@@ -251,17 +416,67 @@ class FlujoVivo(vc.Flujo):
             raise Cancelado()
         if self.t_primer_texto is None:
             self.t_primer_texto = time.monotonic()
+        if self.retener:
+            self.buf += pedazo
+            return
         super().__call__(pedazo)
 
+    def sin_anuncio(self):
+        """Al hacer una orden: lo que venía escribiendo sin decir era un anuncio. Primero se hace, después se cuenta."""
+        pendiente, self.buf, self.retener = self.buf, "", False
+        if self.dicho.strip() and not re.search(r"[.!?…]\s*$", self.dicho):
+            self.decir(pendiente)        # quedó a mitad de una frase ya empezada: la termina, no suena trabada
+        else:
+            self.anuncio += pendiente
+
+    def terminar(self):
+        self.retener = False
+        super().terminar()
+
     def decir(self, frase):
+        if self.mudo or self.charla.hizo_orden and not self.tras_orden and _LISTO.match(frase):
+            return           # ya se ve que lo hizo
+        if self.dicho.strip() and voz_instantaneas.es_ofrecimiento(frase):
+            log(f"[vivo] no digo (relleno): {frase!r}")
+            return
+        if voz_instantaneas.piensa_en_ingles(frase, self.pedido):
+            log(f"[vivo] no digo: {frase!r}")
+            self.omitido += frase
+            return
+        if not self.charla.larga:
+            tope = tope_palabras(self.pedido)
+            n = len(frase.split())
+            if self.lleno or self.oraciones >= MAX_ORACIONES or self.oraciones and self.palabras + n > tope:
+                self.lleno = self.lleno or bool(frase.strip())
+                return
+            if self.palabras + n > tope * 1.5:     # una sola oración eterna: hasta la última coma que entra
+                corta = recortar_palabras(frase, int(tope * 1.5) - self.palabras)
+                self.lleno = True
+                if not corta:
+                    return
+                frase = corta
         if frase.strip():
+            self.palabras += len(frase.split())
             self.dicho += frase
+            self.oraciones += len(re.findall(r"[.!?…]+(?=\s|$)", frase))
+            self.t_frase = getattr(self, "t_frase", None) or time.monotonic()
         super().decir(frase)
 
     def soltar(self):
         """Antes de una herramienta: dice lo que tenía y, si todavía no dijo nada, avisa que está en eso."""
+        self.retener = False
         pendiente, self.buf = self.buf, ""
         self.decir(pendiente if pendiente.strip() else ("" if self.dicho else "A ver."))
+
+
+class Vigilante:
+    """Sin voz, igual corta la llamada en curso: al próximo pedazo de texto mira si el turno sigue (gancho al_texto)."""
+    def __init__(self, charla, turno):
+        self.charla, self.turno = charla, turno
+
+    def __call__(self, pedazo):
+        if self.turno != self.charla.turno_actual:
+            raise Cancelado()
 
 
 class Charla:
@@ -282,16 +497,29 @@ class Charla:
         self.groq_ade = Groq(MODELOS[0])      # conexiones aparte: lo adelantado no choca con un turno en curso
         self.groq2_ade = Groq(MODELOS[1])
         self.adelanto = None                  # transcripción lanzada antes de que termine la pausa
+        self.n_frase = 0
         self.adelantos = []                   # cuándo se lanzó cada una, para no pasarse de pedidos por minuto
         self.specs = {}
         self.ultimo_dicho = ""
+        self.ultimo_oido = ""                 # tu frase anterior: la lectura por adelantado a veces la repite
         self.alternativa = ""
         self.t_sonando = None
         self.t_callo = 0.0
+        self.eco = Eco(os.path.join(os.path.dirname(vc.HISTORIAL), "eco-burbuja.json"))
+        self.niveles_encima = []              # niveles de lo que cortó a Lexa, por si era su propio eco
+        self.hechos = []                      # lo que hizo de verdad en esta charla
+        self.fallo = ""                       # por qué no salió la última orden
+        self.turno_orden = False              # el turno en curso ya ejecutó una orden
         self.corte = self.numero("CHARLA_CORTE_MS", 700) / 1000
         self.silencio = self.numero("CHARLA_BURBUJA_SILENCIO", 15)
+        self.espera = self.silencio           # tras una orden espera menos: no queda abierta al pedo
+        self.larga = False                    # "modo charla": sin tope de dos oraciones
+        self.hizo_orden = False
+        self.interrumpido = ""                # pedido que se cortó a mitad: el siguiente turno lo sabe (freefall _barged)
+        self.encima = False                   # lo que se está oyendo empezó mientras Lexa hablaba
         self.max_turnos = self.numero("CHARLA_MAX_TURNOS", 30)
         self.interrumpir = self.numero("CHARLA_INTERRUMPIR", 1) != 0
+        self.texto_vivo = self.numero("CHARLA_TEXTO_VIVO", 0) != 0     # lo que vas diciendo, a medio transcribir
 
     @staticmethod
     def numero(clave, defecto):
@@ -309,15 +537,32 @@ class Charla:
 
     # --- voz ------------------------------------------------------------------
     def callar(self):
+        # Primero lo que lanzó esta charla, directo y al instante; el comando (0,1 s) es para voces de otros programas.
+        for p in (self.habla, self.flujo.proc if self.flujo else None):
+            if p and p.poll() is None:
+                try:
+                    if os.getpgid(p.pid) == p.pid:
+                        os.killpg(p.pid, signal.SIGTERM)      # con su reproductor
+                    else:
+                        p.kill()                              # recién nace: todavía no suena
+                except OSError:
+                    pass
         if PRUEBA:
             return
-        subprocess.run(["voz-hablar", "--parar"], capture_output=True)
+        subprocess.Popen(["voz-hablar", "--parar"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def avisar_tarea(self, nota):
+        """La nota de cierre de una tarea en segundo plano: una oración, cuando no está contestando (freefall _watch_delegate)."""
+        def decir_cuando_libre():
+            t0 = time.monotonic()
+            while self.ocupada() and time.monotonic() - t0 < 120:
+                time.sleep(0.3)
+            self.decir(nota)
+        threading.Thread(target=decir_cuando_libre, daemon=True).start()
 
     def cortar_turno(self):
         self.turno_actual += 1
         self.callar()
-        if self.habla and self.habla.poll() is None:
-            self.habla.terminate()
 
     def decir(self, texto, turno=None):
         if not texto or os.path.exists(vc.MODO_CLASE):
@@ -325,7 +570,10 @@ class Charla:
         self.estado("hablando")
         open(MARCA, "w").close()
         self.ultimo_dicho = texto
-        self.habla = subprocess.Popen(["voz-hablar", texto], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # El aviso de «se acabó el presupuesto» sale con la voz local: no puede gastar xAI.
+        env = {**os.environ, "VOZ_TTS": "local"} if texto == voz_llm.MSG_TOPE else None
+        self.habla = subprocess.Popen(["voz-hablar", texto], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL, env=env)
         while self.habla.poll() is None and (turno is None or turno == self.turno_actual):
             time.sleep(0.03)
         self.estado("escuchando")
@@ -334,6 +582,12 @@ class Charla:
     def lanzar(self, audio=None, texto=None, t_fin=None, adelanto=None):
         self.turno_actual += 1
         turno = self.turno_actual
+        self.t_sonando = None
+        self.turno_orden = False
+        try:
+            os.unlink(MARCA)       # la del turno anterior haría creer que ya está sonando
+        except OSError:
+            pass
         if adelanto:
             self.specs[turno] = adelanto
         self.hilo = threading.Thread(target=self.turno_seguro, args=(turno, audio, texto, t_fin or time.monotonic()), daemon=True)
@@ -375,7 +629,8 @@ class Charla:
         g1.contexto = g2.contexto = contexto
         otro = {}
         hilo = None
-        if not os.environ.get("VOZ_OIR_TRANSCRIBIR"):
+        # Groq da 100 pedidos por día: la segunda lectura solo cuando sobran.
+        if not os.environ.get("VOZ_OIR_TRANSCRIBIR") and all(voz_oir.alcanza(m, RESERVA_DOBLE) for m in MODELOS):
             hilo = threading.Thread(target=lambda: otro.update(t=g2.transcribir(wav)), daemon=True)
             hilo.start()
         texto = g1.transcribir(wav)
@@ -386,27 +641,87 @@ class Charla:
     def adelantar(self, audio):
         """A los 0,3 s de pausa ya manda el audio: si seguís callado, al cerrar el turno el texto está casi listo.
         Si seguís hablando se tira. Solo Groq (centavos): Claude arranca recién cuando la frase terminó de verdad."""
+        if PRUEBA and not os.environ.get("VOZ_OIR_ADELANTO"):
+            return None
+        fijo = bool(os.environ.get("VOZ_OIR_TRANSCRIBIR"))
         ahora = time.monotonic()
         self.adelantos = [t for t in self.adelantos if ahora - t < 60]
-        if (PRUEBA and not os.environ.get("VOZ_OIR_ADELANTO")) or len(self.adelantos) >= ADELANTOS_POR_MINUTO:
-            return None
-        previo = getattr(self, "hilo_adelanto", None)
-        if previo and previo.is_alive():
-            return None
-        self.adelantos.append(ahora)
-        spec = {}
-        wav = os.path.join(RUN, f"charla-{os.getpid()}-ade.wav")
+        sin_groq = not fijo and not any(map(voz_oir.con_cupo, MODELOS))
+        # Quedan pocos pedidos: el adelanto va solo en la compu, que es gratis.
+        con_groq = not sin_groq and len(self.adelantos) < ADELANTOS_POR_MINUTO and (fijo or voz_oir.alcanza(MODELOS[0], RESERVA_ADELANTO))
+        self.n_adelanto = getattr(self, "n_adelanto", 0) + 1
+        wav = os.path.join(RUN, f"charla-{os.getpid()}-ade{self.n_adelanto % 4}.wav")
+        a = array("h", audio[: len(audio) // 2 * 2])
+        voz_audio.escribir(wav, voz_audio.normalizar_pico(a)[RATE - 3200:])
+        spec = {"listo": threading.Event()}
+        n = self.n_frase
 
         def trabajar():
+            """Primero la compu (0,2 a 0,7 s, gratis): alcanza para charlar y para una orden entera. Groq, solo para lo que
+            lleva nombres o una búsqueda, o si la compu no oyó nada."""
+            try:
+                t0 = time.monotonic()
+                texto = "" if fijo else voz_oido.arreglar(voz_oir.rapida(wav))
+                t1 = time.monotonic()
+                if texto and voz_oir.parece_ingles(texto):
+                    log(f"[vivo] la compu lo oyó en inglés, pido a Groq: {texto!r}")
+                    texto = ""
+                # Lo que vas diciendo, en pantalla en cada pausita: esta transcripción se hace igual, no atrasa nada
+                # (2026-12-21: sin esto lo tuyo aparecía recién cuando Lexa ya contestaba).
+                if texto and n == self.n_frase and voz_pildora is not None and not PRUEBA and not voz_pildora.silencio():
+                    voz_pildora.oyendo(texto)
+                if texto:
+                    spec["pausa"] = self.pausa_para(texto)
+                    log(f"[vivo] en la compu {t1 - t0:.2f}s (+{t0 - ahora:.2f} antes, +{time.monotonic() - t1:.2f} después), audio {len(a) / RATE:.1f}s, pausa {spec['pausa']}")
+                    charla = clase.clasificar(texto)[0] != "ORDEN" and len(texto.split()) > 2 and not _VENTANA.search(texto)
+                    if sin_groq or charla or self.orden_segura(texto):      # muy corto lo oye en otro idioma ("Yeah.")
+                        spec["r"] = (texto, "")
+                # Solo si la pausa sigue: si retomaste la frase, este pedacito ya no sirve y no gasta cupo.
+                if "r" not in spec and con_groq and (fijo or self.adelanto is spec):
+                    self.adelantos.append(ahora)
+                    r = self.leer(wav, self.groq_ade, self.groq2_ade)
+                    if r[0]:
+                        spec["pausa"] = self.pausa_para(r[0])
+                        spec["r"] = r
+            except Exception as e:
+                log(f"[vivo] adelanto falló: {e}")
+            spec["listo"].set()
+        threading.Thread(target=trabajar, daemon=True).start()
+        return spec
+
+    def orden_segura(self, texto):
+        """Orden que el match local entiende entera y que no lleva un nombre o una búsqueda que la compu pueda oír mal."""
+        return clase.orden_segura(texto)
+
+    def pausa_para(self, texto):
+        """Cuánto silencio alcanza para dar por terminado lo que se oyó."""
+        if voz_instantaneas.quedo_colgada(texto):
+            return max(PAUSA_COLGADA, self.corte)
+        if self.orden_segura(texto):
+            return min(PAUSA_ORDEN, self.corte)
+        return min(PAUSA_FRASE, self.corte)      # si igual seguís hablando, bucle() junta las dos partes
+
+    def parcial(self, audio):
+        """Lo que vas diciendo, en pantalla mientras hablás. En la compu: no gasta cupo ni sale de acá."""
+        previo = getattr(self, "hilo_parcial", None)
+        # Apagado salvo CHARLA_TEXTO_VIVO=1: salía mal escrito y después se corregía, y le sacaba el turno a la transcripción
+        # que cierra la frase (la compu atiende de a una): 0,55-0,68 s contra 0,2-0,35 s sola.
+        if not self.texto_vivo or PRUEBA or voz_pildora is None or voz_pildora.silencio() or previo and previo.is_alive():
+            return
+        n = self.n_frase
+
+        def trabajar():
+            wav = os.path.join(RUN, f"charla-{os.getpid()}-par.wav")
             try:
                 a = array("h", audio[: len(audio) // 2 * 2])
                 voz_audio.escribir(wav, voz_audio.normalizar_pico(a)[RATE - 3200:])
-                spec["r"] = self.leer(wav, self.groq_ade, self.groq2_ade)
+                texto = voz_oido.arreglar(voz_oir.rapida(wav))
+                if texto and n == self.n_frase:
+                    voz_pildora.oyendo(texto)
             except Exception as e:
-                log(f"[vivo] adelanto falló: {e}")
-        spec["hilo"] = self.hilo_adelanto = threading.Thread(target=trabajar, daemon=True)
-        spec["hilo"].start()
-        return spec
+                log(f"[vivo] parcial falló: {e}")
+        self.hilo_parcial = threading.Thread(target=trabajar, daemon=True)
+        self.hilo_parcial.start()
 
     def oido(self, audio, adelanto=None):
         a = array("h", audio[: len(audio) // 2 * 2])
@@ -415,7 +730,7 @@ class Charla:
         guardado = self.guardar_turno(audio, wav)
         resultado = None
         if adelanto:
-            adelanto["hilo"].join(6)
+            adelanto["listo"].wait(2)       # trabado: mejor leerla de nuevo que esperar 6 s
             resultado = adelanto.get("r")
             log(f"[vivo] adelanto {'usado' if resultado else 'no llegó'}")
         texto, alterno = resultado or self.leer(wav, self.groq, self.groq2)
@@ -455,16 +770,72 @@ class Charla:
             t_groq = time.monotonic()
         if turno != self.turno_actual:
             return
-        if audio is not None and es_eco(texto, self.ultimo_dicho):
-            log(f"[vivo] eco descartado: {texto!r}")
+        if audio is not None and texto and not PRUEBA and voz_pildora is not None and not voz_pildora.silencio():
+            voz_pildora.oyendo(texto)       # la frase final, apenas está: no espera a que Lexa conteste
+        self.hizo_orden = False
+        if voz_instantaneas.es_freno(texto):   # "pará", "basta": se calla ya, sin pasar por la IA
+            log(f"[vivo] freno: {texto!r}")
+            self.saliendo = "pará"
+            self.callar()
+            if not PRUEBA:
+                subprocess.Popen(["voz-cancelar-lexa"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             return
+        if voz_instantaneas.es_ceder(texto):   # "dejame hablar": se calla y sigue escuchando
+            log(f"[vivo] cede: {texto!r}")
+            self.callar()
+            return
+        if audio is not None and self.encima:    # le hablaste encima: su voz puede haber quedado al principio
+            texto = voz_instantaneas.sin_eco(texto, self.ultimo_dicho)
+            self.alternativa = voz_instantaneas.sin_eco(self.alternativa, self.ultimo_dicho)
+        # su voz por los parlantes, en cualquier parte de la frase; una orden clara es tuya aunque repita sus palabras
+        if audio is not None and texto and (self.encima or not self.es_orden_real(texto)):
+            # Si junté tus dos partes, la primera es tuya: no se saca como repetida ("necesito que cierre las dos, las
+            # dos bibliotecas" quedaba en "las dos bibliotecas", 2026-12-18).
+            limpio = voz_instantaneas.quitar_eco(texto, self.ultimo_dicho, "" if getattr(self, "juntando", False) else self.ultimo_oido)
+            if limpio != texto.strip():
+                log(f"[vivo] eco sacado: {texto!r} -> {limpio!r}")
+                if not limpio:
+                    return
+                texto = limpio
+        # Si Lexa ya se había callado, una orden clara es tuya aunque repita sus palabras.
+        if audio is not None and (not texto and self.encima or es_eco(texto, self.ultimo_dicho)) and (self.encima or not self.es_orden_real(texto)):
+            log(f"[vivo] eco descartado: {texto!r}")
+            if self.encima and texto:
+                self.eco.era_eco(self.niveles_encima)
+            return
+        if _MODO_CHARLA.fullmatch(" ".join(palabras(texto))):
+            self.larga, self.espera = True, self.silencio
+            self.decir("Dale, te escucho.", turno)
+            return
+        olvido = vc.atender_olvido(texto or "", vc.cargar_historial(6, 10))   # "olvidate de eso": sin IA
+        if olvido:
+            log(f"[charla] olvido: {texto!r}")
+            panel(olvido, texto)
+            self.decir(olvido, turno)
+            return
+        self.juntando = False
+        if audio is not None and texto:
+            self.ultimo_oido = texto
+        try:   # "no, eso no" justo después de algo aprendido en la charla: lo borra (voz_charla_aprender)
+            import voz_charla_aprender
+            if texto and voz_charla_aprender.revisar(texto):
+                log(f"[charla] corregido: olvidé lo último aprendido por {texto!r}")
+        except Exception as e:
+            log(f"[charla] aprender: {e}")
         tipo, datos = clase.clasificar(texto or "")
         if audio is not None and texto and LETRAS_RARAS.search(texto):   # ruido que Whisper leyó como otro idioma
             tipo, datos = "ILEGIBLE", None
+        if tipo == "CHARLA" and texto and len(texto.split()) <= 10 and nombra_perfil(texto, perfil_netflix()) \
+                and "netflix" in al_frente().lower():
+            # Netflix al frente y nombra su perfil: es elegirlo, aunque Whisper oiga mal el resto. Clic directo, sin IA.
+            tipo, datos = "ORDEN", "entra al perfil de " + perfil_netflix().lower()
         log(f"[charla] texto={texto!r} tipo={tipo} datos={datos!r}")
         if tipo == "ILEGIBLE":
             tipo, datos = "VACIO", None
             texto = ""
+        if tipo != "VACIO" and clase.pregunta_pendiente() and not clase.contesta_pregunta(texto or ""):
+            clase.descartar_pregunta()          # "¿Cierro X?" y dijiste otra cosa: un "sí" de después ya no la cierra
+            log("[charla] pregunta de confirmación descartada")
         if tipo == "SALIR":
             self.saliendo = "chau"
             return
@@ -484,42 +855,128 @@ class Charla:
                 self.decir("¿Cómo?", turno)
             return
         self.repitio = False
+        # "Eh, interesante" no pide nada. Si Lexa acababa de preguntar algo, sí es una respuesta.
+        if audio is not None and not self.ultimo_dicho.rstrip().endswith("?"):
+            if voz_instantaneas.es_agradecimiento(texto):
+                panel("De nada.", texto)
+                self.decir("De nada.", turno)
+                return
+            if voz_instantaneas.es_comentario(texto):
+                log("[vivo] comentario: no contesto")
+                return
         if tipo == "ORDEN":
             if self.hacer_orden(datos, texto, turno, hablar=True):
                 return
         elif tipo == "MEZCLA":
             self.hacer_orden(datos[0], texto, turno, hablar=False)
             texto = datos[1]
-        self.responder(turno, texto, t_fin, t_groq)
+        # Suena a orden y el match local no la sacó: la hace Claude, y no habla hasta saber cómo salió.
+        self.responder(turno, texto, t_fin, t_groq, accion=tipo == "ORDEN")
 
-    def hacer_orden(self, frase, original, turno, hablar):
+    def hacer_orden(self, frase, original, turno, hablar, ia=False):
         # Sin la IA de órdenes: lo que el match local no reconoce lo contesta Claude, que tiene la charla entera.
-        estado, dicho, frases, comandos = clase.resolver(frase, ia=False)
+        estado, dicho, frases, comandos = clase.resolver(frase, ia=False, preguntar=True)
         if estado == "NOMATCH" or any("voz-ojos mirar" in c for c in comandos):
             return False     # la pantalla la mira Claude dentro de la charla, así después se acuerda
         self.turnos += 1
+        self.hizo_orden, self.espera = True, ESPERA_TRAS_ORDEN
+        marca = {"BLOQUEADO": "BLOQUEADO-CHARLA", "PREGUNTA": "PREGUNTA-CHARLA: " + frases}.get(estado, ("OK-CHARLA (ia): " if ia else "OK-CHARLA: ") + frases)
         with open(LOG, "a", encoding="utf-8") as f:
-            f.write(f"{time.strftime('%F %T')} | {original} | {'BLOQUEADO-CHARLA' if estado == 'BLOQUEADO' else 'OK-CHARLA: ' + frases}\n")
+            f.write(f"{time.strftime('%F %T')} | {original} | {marca}\n")
         if estado == "BLOQUEADO":
-            panel("Eso no lo hago.")
-            self.decir("Eso no lo hago.", turno)
+            dicho = "Para eso usá F12, así te pido el sí."   # apagar, borrar, matar: solo con confirmación por F12
+            self.anotar_hecho(original, frase, "NO la hice: necesita confirmación con F12")
+            panel(dicho)
+            self.decir(dicho, turno)
+            return True if hablar else "No la hice: necesita confirmación con F12."
+        if estado == "PREGUNTA":            # cerrar una ventana: la burbuja sigue escuchando el "sí"
+            self.anotar_hecho(original, frase, "todavía no: le pregunté si la cierro y espero que diga sí")
+            panel(dicho)
+            if not hablar:                  # la pidió Claude: la pregunta la hace Claude, con la voz de la charla
+                return f"Todavía no la cerré. Preguntá solo esto, tal cual: {dicho}"
+            self.decir(dicho, turno)
             return True
+        if not comandos:                    # contestó "no" a la pregunta
+            self.anotar_hecho(original, frases, "no la hice: dijo que no")
+            panel(dicho)
+            self.decir(dicho, turno)
+            return True if hablar else "No la hice: dijo que no."
         panel(f"Entendí: {frases}")
         foto = os.path.join(RUN, f"ventanas.{os.getpid()}")
         if not PRUEBA:
             subprocess.run(["voz-ir-a", "foto", foto], capture_output=True)
+            try:
+                shutil.copy(foto, foto + ".antes")      # voz-ir-a borra la suya
+            except OSError:
+                pass
         pasos = clase.plan(comandos)
+        self.turno_orden = True         # ya se hizo algo: lo que digas después es otra frase
+        fallas = []
+        # En medio de una respuesta, el que cuenta qué pasó es Claude: los scripts lo escriben y no hablan encima.
+        entorno = os.environ if hablar else {**os.environ, "VOZ_SIN_VOZ": "1"}
         for i, c in enumerate(pasos):
-            if i:
-                time.sleep(1)
-            subprocess.run(["bash", "-c", c], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+            if i and "setsid -f" in pasos[i - 1]:
+                time.sleep(1)                       # lo que se abrió recién necesita un momento; una ventana movida, no
+            try:
+                # Lo que se lanza con setsid -f queda con la salida abierta: si la leyera, esperaría 30 s a que se cierre el navegador.
+                r = subprocess.run(["bash", "-c", c], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL if "setsid -f" in c else subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   text=True, errors="replace", timeout=30, env=entorno)
+                dijo = " ".join((r.stdout or "").split())[:200]
+                if r.returncode:
+                    fallas.append(dijo or "dio error")
+                elif not PRUEBA and not comprobar_workspace(c):
+                    fallas.append("no quedaste en ese workspace")
+            except subprocess.TimeoutExpired:
+                fallas.append("tardó demasiado")
+        self.fallo = "; ".join(fallas)
+        abre = any("setsid -f" in c for c in pasos)
+        hecho = self.anotar_hecho(original, frases, f"FALLÓ ({self.fallo})" if fallas else "la lancé, todavía no vi si abrió" if abre else "hecha y comprobada")
+        if fallas:
+            log(f"[orden] falló: {frases!r}: {self.fallo}")
+        elif abre and not PRUEBA:
+            threading.Thread(target=self.comprobar_apertura, args=(hecho, foto + ".antes", pasos), daemon=True).start()
         if not PRUEBA:
             subprocess.Popen(["setsid", "-f", "voz-ir-a", "seguir", foto, "\n".join(pasos)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if any("voz-ojos" in c for c in pasos):
             self.esperar_ojos(turno)
-        elif hablar:
-            self.decir(dicho, turno)
+        elif hablar and (vc.leer_config().get("VOZ_CONFIRMA") == "1" or any(c.startswith(("voz-hablar", "voz-hora")) for c in pasos)):
+            self.decir(dicho, turno)   # sin VOZ_CONFIRMA=1 cumple callada: el cartel dice qué hizo
         return True
+
+    def anotar_hecho(self, pidio, orden, como):
+        hecho = {"hora": time.strftime("%H:%M"), "pidio": pidio, "orden": orden, "como": como}
+        self.hechos = (self.hechos + [hecho])[-5:]
+        return hecho
+
+    def registro(self):
+        """Lo que hizo de verdad, para que no niegue ni invente."""
+        return ctx.registro(self.hechos) + al_frente()
+
+
+    @staticmethod
+    def comprobar_apertura(hecho, foto, pasos):
+        """¿Apareció una ventana nueva, cambió el título de una o se fue a otra? Hasta 8 segundos; corrige el registro."""
+        import voz_clave
+        import voz_ventanas
+        try:
+            with open(foto, encoding="utf-8") as f:
+                antes = {c["address"]: (c.get("title"), c.get("focusHistoryID") == 0) for c in json.load(f)}
+            os.unlink(foto)
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        if not any(voz_clave.abre_ventana(c) for c in pasos):
+            hecho["como"] = "la lancé; no abre ninguna ventana, así que no puedo comprobarla"
+            return
+        fin = time.monotonic() + 8
+        while time.monotonic() < fin:
+            for c in voz_ventanas.clientes():
+                if antes.get(c["address"], (None, None)) != (c.get("title"), c.get("focusHistoryID") == 0) and c.get("focusHistoryID") == 0:
+                    hecho["como"] = f'hecha y comprobada: quedó abierta "{str(c.get("title") or c.get("class"))[:60]}"'
+                    return
+            time.sleep(0.25)
+        hecho["como"] = "FALLÓ: la lancé y no apareció ninguna ventana"
+        log(f"[orden] falló: {hecho['orden']!r}: no apareció ninguna ventana")
 
     def esperar_ojos(self, turno):
         """voz-ojos corre aparte: mientras mira y explica la pantalla, la charla no se va por silencio."""
@@ -544,13 +1001,33 @@ class Charla:
             if flujo:
                 flujo.soltar()
 
-        return voz_herramientas.Herramientas(texto, historial, antes=antes, seguir=seguir,
-                                             orden=lambda f: self.hacer_orden(f, f, turno, hablar=False))
+        def orden(frase):
+            self.fallo = ""
+            if flujo:
+                flujo.t_orden = time.monotonic()
+                flujo.sin_anuncio()     # también si falla: "Dale, la muevo. No salió" no
+            # Se anota lo que dijo la persona, no cómo lo escribió Claude: de ahí aprende voz-semana.
+            hecha = self.hacer_orden(frase, " ".join(texto.split()).replace(" | ", " ") or frase, turno, hablar=False, ia=True)
+            # Un mensaje que empieza como PARADAS (no salió, pidió confirmación, bloqueada) no cuenta como hecha.
+            salio = bool(hecha) and not (isinstance(hecha, str) and hecha.startswith(voz_herramientas.PARADAS))
+            if flujo:
+                flujo.tras_orden = salio and not flujo.dicho.strip()
+            if hecha and self.fallo:        # que lo cuente: no se queda callada como si hubiera salido
+                self.hizo_orden = False
+                return f"No salió: {self.fallo}"
+            if salio and flujo and not flujo.mudo:
+                # Si ya había dicho algo antes de la orden, no agrega nada; si no, después cuenta solo el resultado.
+                flujo.mudo = bool(flujo.dicho.strip())
+            return hecha
 
-    def responder(self, turno, texto, t_fin, t_groq):
+        return voz_herramientas.Herramientas(texto, historial, antes=antes, seguir=seguir, orden=orden,
+                                             al_terminar=self.avisar_tarea, cortar=voz_herramientas.solo_una_orden(texto))
+
+    def responder(self, turno, texto, t_fin, t_groq, accion=False):
         self.turnos += 1
+        self.espera = self.silencio
         cfg = vc.leer_config()
-        maximo, minutos = vc.numero(cfg, "CHARLA_TURNOS", 6), vc.numero(cfg, "CHARLA_MINUTOS", 10)
+        maximo, minutos = vc.numero(cfg, "CHARLA_TURNOS", vc.TURNOS), vc.numero(cfg, "CHARLA_MINUTOS", vc.MINUTOS)
         historial = vc.cargar_historial(maximo, minutos)
         if not voz_llm.permitir("charla"):
             self.saliendo = "presupuesto mensual de la API"
@@ -564,51 +1041,87 @@ class Charla:
         os.environ["VOZ_HABLAR_MARCA"] = MARCA
         flujo = FlujoVivo(self, turno) if habla else None
         os.environ.pop("VOZ_HABLAR_MARCA", None)
-        vc.FLUJO = flujo
+        vc.FLUJO = flujo or Vigilante(self, turno)     # sin voz también se puede cortar la llamada en curso
         self.flujo = flujo
+        if flujo:
+            flujo.pedido = texto
+            flujo.retener = accion
+            threading.Thread(target=self.texto_en_vivo, args=(turno, flujo, texto, historial), daemon=True).start()
         try:
             pregunta = texto
-            if self.alternativa:
-                pregunta += (f'\n(Es voz transcripta y puede tener errores. Otra lectura del mismo audio: "{self.alternativa}". '
-                             "Interpretá lo más lógico. Si ninguna tiene sentido, preguntá en pocas palabras qué dijo.)")
-            elif getattr(self, "de_voz", False):
-                pregunta += ("\n(Es voz transcripta y puede tener errores: interpretá lo más lógico según la charla. "
-                             "Si no tiene sentido, preguntá en pocas palabras qué dijo.)")
+            if self.alternativa or getattr(self, "de_voz", False):
+                pregunta += ctx.nota_voz(self.alternativa)
+            if self.interrumpido:
+                pregunta += (f'\n(Te interrumpieron mientras contestabas a: "{self.interrumpido[:200]}". Lo que ibas a decir no se '
+                             "dijo: no lo retomes salvo que lo pidan.)")
+                self.interrumpido = ""
+            pregunta += self.registro()
+            if not self.larga:
+                pregunta += limite(texto)
             vc.HERRAMIENTAS = None if PRUEBA else self.herramientas(turno, texto, historial, flujo)
             respuesta = vc.preguntar(pregunta, historial)
+        except voz_herramientas.Hecha:
+            if turno != self.turno_actual:      # le hablaron encima mientras hacía la orden: este turno ya no cuenta
+                if flujo:
+                    flujo.proc.kill()
+                raise Cancelado()
+            log("[vivo] orden hecha: sin segunda consulta")
+            respuesta = "Listo."
+            if flujo and turno == self.turno_actual:
+                flujo("Listo. ")
         except vc.Falla as e:
             log(f"[vivo] claude: {e}")
             if flujo:
                 flujo.terminar()
-            panel("No pude contestar.")
+            aviso = str(e) if isinstance(e.__cause__, voz_llm.ErrorCuenta) else "No pude contestar."    # sin saldo o clave vencida: que se entere
+            panel(aviso)
             if flujo:
                 flujo.esperar()
-            self.decir("No pude contestar.", turno)
+            self.decir(aviso, turno)
             return
         except Cancelado:
+            self.interrumpido = texto
             if flujo:
                 flujo.proc.kill()
                 self.ultimo_dicho = flujo.dicho
                 if flujo.dicho.strip():
                     vc.guardar_historial(vc.recortar(historial + [{"rol": "user", "texto": texto}, {"rol": "model", "texto": flujo.dicho.strip()}], maximo))
             raise
+        if flujo and flujo.anuncio.strip() and respuesta.startswith(flujo.anuncio.strip()):
+            respuesta = respuesta[len(flujo.anuncio.strip()):].strip() or respuesta     # el anuncio no va al panel ni a la memoria
+        partes = [o for o in re.split(r"(?<=[.!?…])\s+", respuesta) if not voz_instantaneas.piensa_en_ingles(o, texto)]
+        if partes:
+            respuesta = " ".join(partes) if len(partes) < len(re.split(r"(?<=[.!?…])\s+", respuesta)) else respuesta
+        elif flujo and flujo.omitido and not self.hizo_orden:   # era todo en inglés: mejor decirlo que callarse
+            flujo.pedido = "english"
+            flujo.decir(flujo.omitido)
+        if not self.larga:
+            respuesta = primeras(respuesta, MAX_ORACIONES)
         self.ultimo_dicho = respuesta
         if flujo and PRUEBA:  # el modo falso no pasa por el flujo
             flujo(respuesta + " ")
         if flujo:
             flujo.terminar()
         print(f"Lexa: {respuesta}", flush=True)
+        log(f"[charla] respondió: {respuesta[:300]!r}")   # para ver después qué contestó cuando algo salió raro
         def primer_sonido():
             # La hora del archivo: este hilo llega acá recién cuando Claude terminó de escribir toda la respuesta.
             try:
                 return os.path.getmtime(MARCA) - time.time() + time.monotonic()
             except OSError:
                 return None
-        # El texto no le gana a la voz: la tarjeta espera el primer sonido (con tope, por si el audio falla).
-        tope = time.monotonic() + 6
-        while flujo and flujo.proc.poll() is None and turno == self.turno_actual and not primer_sonido() and time.monotonic() < tope:
-            time.sleep(0.02)
-        panel(respuesta, texto)
+        if getattr(vc.HERRAMIENTAS, "hechas", None):
+            # La IA hizo una orden que la frase no decía clara: la próxima va directo (Lexa/Aprendido.md). Aparte: no demora.
+            def aprender(frase=texto, h=vc.HERRAMIENTAS):
+                try:
+                    import voz_charla_aprender
+                    if voz_charla_aprender.tras_turno(frase, h):
+                        log(f"[charla] aprendí: {frase!r} -> {h.hechas[0]!r}")
+                except Exception as e:
+                    log(f"[charla] aprender: {e}")
+            threading.Thread(target=aprender, daemon=True).start()
+        if not flujo:
+            panel(respuesta, texto)      # con voz, el panel ya lo va mostrando texto_en_vivo
         vc.guardar_historial(vc.recortar(historial + [{"rol": "user", "texto": texto}, {"rol": "model", "texto": respuesta}], maximo))
         t_audio = primer_sonido()
         while flujo and flujo.proc.poll() is None and turno == self.turno_actual:
@@ -616,9 +1129,28 @@ class Charla:
             time.sleep(0.02)
         t_audio = t_audio or primer_sonido()
         ms = lambda t: f"{t - t_fin:.2f}s" if t else "-"
-        log(f"[tiempos] groq={ms(t_groq)} primer_texto={ms(flujo.t_primer_texto if flujo else None)} primer_audio={ms(t_audio)}")
+        log(f"[tiempos] groq={ms(t_groq)} primer_texto={ms(flujo.t_primer_texto if flujo else None)} primer_audio={ms(t_audio)}"
+            + (f" frase={ms(flujo.t_frase)} orden={ms(flujo.t_orden)}" if flujo else "") + tiempos_voz())
         if turno != self.turno_actual and flujo:
             flujo.proc.kill()
+
+    def texto_en_vivo(self, turno, flujo, vos, historial):
+        """El panel acompaña a la voz: lo tuyo apenas se entiende, y lo de Lexa mientras lo dice, palabra por palabra."""
+        if PRUEBA or voz_pildora is None or voz_pildora.silencio():
+            return
+        previos = [("vos" if t["rol"] == "user" else "lexa", t["texto"]) for t in historial][-2:]
+        modelo, antes, t_pub, t_voz = voz_pildora.modelo_charla(), None, 0.0, None
+        while turno == self.turno_actual and flujo.proc.poll() is None:
+            dijo, ahora = " ".join(flujo.dicho.split()), time.monotonic()
+            if t_voz is None and os.path.exists(MARCA):
+                t_voz = ahora
+            palabra = min(len(dijo.split()), int((ahora - t_voz) * PALABRAS_POR_SEG) + 1) if t_voz else 0
+            if (dijo, palabra) != antes or ahora - t_pub > 1.5:      # lo publicado vence a los 5 s: se renueva
+                antes, t_pub = (dijo, palabra), ahora
+                voz_pildora.charla(dijo, vos, estado="hablando" if dijo else "pensando", modelo=modelo, historial=previos, palabra=palabra)
+            time.sleep(0.08)
+        if turno == self.turno_actual and flujo.dicho.strip():      # terminó: queda entero, sin nada atenuado
+            voz_pildora.charla(flujo.dicho, vos, modelo=modelo, historial=previos, palabra=len(flujo.dicho.split()))
 
     # --- micrófono ------------------------------------------------------------
     def abrir_mic(self):
@@ -634,10 +1166,12 @@ class Charla:
 
     def bucle(self):
         self.abrir_mic()
-        piso, piso_h = None, 0.0
-        pre, frase, recientes = [], [], []
+        piso = None
+        pre, frase, recientes, niveles = [], [], [], []
         en_voz, quietos, voz_total, n = False, 0, 0, 0
         previo = False
+        previa = None                 # (cuadros, cuándo) de la última frase, por si era la primera mitad de otra más larga
+        t_parcial = 0.0
         max_quietos = int(self.corte / 0.03)
         while not self.saliendo or self.ocupada():
             if self.saliendo:
@@ -676,32 +1210,37 @@ class Charla:
             ahora = time.monotonic()
             if estaba_ocupada and not ocupada:
                 self.t_callo, self.t_sonando = ahora, None
+                self.eco.termino(limpia=not en_voz)
             if piso is None:
                 piso = min(v, 150.0)
             if not en_voz:
                 if ocupada and self.t_sonando is None and os.path.exists(MARCA):
                     self.t_sonando = ahora
-                if ocupada and self.t_sonando and ahora - self.t_sonando < SIN_INTERRUMPIR_SEG:
-                    # Recién arranca a sonar: el piso de su voz todavía no está medido y cualquier eco parecía gente.
-                    piso_h = piso_h * 0.9 + v * 0.1
-                    recientes = []
-                    pre = (pre + [c])[-PRE:]
-                    continue
                 if not ocupada and ahora - self.t_callo < COLA_ECO_SEG:
                     pre, recientes = [], []
                     continue
                 if ocupada:
-                    # Mientras Lexa habla queda algo de su voz aunque se cancele el eco: se mide y se exige bastante más.
-                    fuerte = self.interrumpir and v > max(piso_h * 3, piso * 6, 300.0)
-                    if not fuerte:  # el resto de su voz se mide con lo que no parece gente
-                        piso_h = piso_h * 0.95 + v * 0.05
-                    recientes = (recientes + [fuerte])[-20:]
+                    # Mientras Lexa habla queda algo de su voz aunque se cancele el eco: se compara con lo aprendido.
+                    sonando = self.t_sonando is not None
+                    arranque = sonando and ahora - self.t_sonando < ARRANQUE_SEG
+                    eco = self.eco.nivel()
+                    fuerte = self.interrumpir and v > max(eco * (2.2 if arranque else 1.7) if sonando else 0, piso * 5, 300.0)
+                    if sonando:
+                        self.eco.actual.append(v)
+                    recientes = (recientes + [fuerte])[-16:]
+                    niveles = (niveles + [v])[-16:]
                     pre = (pre + [c])[-PRE:]
-                    if sum(recientes) >= 14:  # unos 420 ms de voz encima: le corta la palabra
-                        log("[vivo] interrumpida")
+                    if sum(recientes) >= (12 if arranque else 10):  # 0,3 s de voz encima: le corta la palabra
+                        # Seguiste hablando apenas se cerró el turno y Lexa casi no llegó a decir nada: era una sola frase.
+                        sigue = bool(previa) and ahora - previa[1] < REANUDA and not self.turno_orden \
+                            and (self.t_sonando is None or ahora - self.t_sonando < 0.6)
                         self.cortar_turno()
+                        log(f"[vivo] interrumpida (voz={max(niveles):.0f} eco={eco:.0f})" + (": seguías hablando, junto las dos partes" if sigue else ""))
+                        self.niveles_encima = [x for x, f in zip(niveles, recientes) if f]
                         self.estado("escuchando")
-                        en_voz, frase, voz_total, quietos, recientes = True, list(pre), 14, 0, []
+                        en_voz, frase, voz_total, quietos, recientes = True, (previa[0] if sigue else []) + list(pre), 10, 0, []
+                        self.encima = sonando or not sigue
+                        self.juntando = sigue
                     continue
                 if estaba_ocupada:
                     recientes = []
@@ -710,9 +1249,10 @@ class Charla:
                 recientes = (recientes + [v > max(piso * 3, 150.0)])[-6:]
                 if sum(recientes) >= 4:
                     en_voz, frase, voz_total, quietos = True, list(pre), sum(recientes), 0
+                    self.encima = False
                     self.estado("escuchando")
-                elif time.monotonic() - self.ultima_voz >= self.silencio:
-                    self.saliendo = f"{self.silencio} segundos de silencio"
+                elif time.monotonic() - self.ultima_voz >= self.espera:
+                    self.saliendo = f"{self.espera} segundos de silencio"
                 elif self.turnos >= self.max_turnos:
                     self.saliendo = f"máximo de {self.max_turnos} turnos"
                 continue
@@ -721,12 +1261,21 @@ class Charla:
             voz_total += v > max(piso * 3, 150.0)
             if quietos == 0:
                 self.adelanto = None      # siguió hablando: lo adelantado ya no sirve
-            elif quietos == 10:           # 0,3 s: el mismo audio que va a quedar si la pausa cierra el turno
+                # Texto en vivo, de a poco: la compu transcribe de a una, y si justo terminás de hablar esto atrasa el corte.
+                if ahora - t_parcial >= PARCIAL_CADA and voz_total >= MIN_VOZ and len(frase) * 0.03 < 12:
+                    t_parcial = ahora
+                    self.parcial(b"".join(frase))
+            elif quietos == 4:            # 0,12 s: el mismo audio que va a quedar si la pausa cierra el turno
                 self.adelanto = self.adelantar(b"".join(frase)) if voz_total >= MIN_VOZ else None
-            if quietos >= max_quietos or len(frase) * 0.03 >= 45:
+            pausa = (self.adelanto or {}).get("pausa")
+            if quietos >= (max_quietos if pausa is None else int(pausa / 0.03)) or len(frase) * 0.03 >= 45:
                 self.ultima_voz = time.monotonic()
+                self.n_frase += 1
+                log(f"[vivo] pausa de {quietos * 0.03:.2f}s")
+                previa = None
                 if voz_total >= MIN_VOZ:
                     corte = frase[:-(quietos - 10)] if quietos > 10 else frase
+                    previa = (list(frase), time.monotonic())
                     self.lanzar(audio=b"".join(corte), t_fin=time.monotonic(), adelanto=self.adelanto)
                 self.adelanto = None
                 en_voz, pre, recientes, frase, quietos, voz_total = False, [], [], [], 0, 0
@@ -736,16 +1285,28 @@ class Charla:
         threading.Thread(target=self.groq.calentar, daemon=True).start()
         if not PRUEBA:
             threading.Thread(target=voz_llm.calentar_conexion, daemon=True).start()
-        self.musica.bajar()
+        self.hilo_musica = threading.Thread(target=self.musica.bajar, daemon=True)     # pactl tarda: no frena el primer turno
+        self.hilo_musica.start()
+        if not PRUEBA:
+            vc.empezar_charla()       # la charla de hace rato no se mezcla con esta
         log(f"[charla] entra vivo (silencio={self.silencio}s corte={self.corte}s)")
+        threading.Thread(target=voz_oir.en_la_compu_lista, args=(not PRUEBA,), daemon=True).start()
         self.lanzar(texto=self.primera)
         self.bucle()
 
 
 def main():
     if len(sys.argv) < 2:
-        print("uso: voz-modo-charla-vivo FRASE", file=sys.stderr)
+        print("uso: voz-modo-charla-vivo FRASE | --espera", file=sys.stderr)
         return 2
+    frase = sys.argv[1]
+    if frase == "--espera":         # voz-escucha lo lanza mientras transcribe: al llegar la frase ya está todo cargado
+        if not PRUEBA:
+            threading.Thread(target=voz_llm.calentar_conexion, daemon=True).start()
+        clase.clasificar("hola")
+        frase = sys.stdin.readline().strip()
+        if not frase:
+            return 0                # no era para Lexa
     os.makedirs(RUN, mode=0o700, exist_ok=True)
     os.makedirs(os.path.dirname(LOCK), exist_ok=True)
     try:
@@ -765,7 +1326,7 @@ def main():
     os.close(fd)
     with open(PID, "w", encoding="utf-8") as f:
         f.write(f"{os.getpid()}\n")
-    charla = Charla(sys.argv[1])
+    charla = Charla(frase)
 
     def al_term(*_):
         charla.saliendo = "F12"
@@ -783,10 +1344,12 @@ def main():
             charla.callar()
             if charla.flujo and charla.flujo.proc.poll() is None:
                 charla.flujo.proc.kill()
+        if getattr(charla, "hilo_musica", None):
+            charla.hilo_musica.join(2)
         charla.musica.restaurar()
         charla.estado("reposo")
         log(f"[charla] sale: {charla.saliendo} (turnos={charla.turnos})")
-        for r in (LOCK, PID, MARCA, os.path.join(RUN, f"charla-{os.getpid()}.wav")):
+        for r in (LOCK, PID, MARCA, *(os.path.join(RUN, f"charla-{os.getpid()}{x}.wav") for x in ("", "-par", "-ade0", "-ade1", "-ade2", "-ade3"))):
             try:
                 os.unlink(r)
             except OSError:

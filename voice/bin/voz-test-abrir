@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Pruebas de "abrime YouTube" sin abrir nada: workspace libre, ventana nueva y maximizada, "en el workspace 2".
+Caso real (2026-12-17 21:56): "abrí YouTube en el workspace 2" no se entendía, y "abrir youtube" abría una pestaña
+chiquita en la ventana de LibreWolf del workspace donde estaba (y la burbuja esperaba 30 s: "tardó demasiado")."""
+import os
+import sys
+from importlib.machinery import SourceFileLoader
+import importlib.util
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+os.environ["HYPRLAND_INSTANCE_SIGNATURE"] = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or "prueba"
+import voz_clave as v  # noqa: E402
+
+cargador = SourceFileLoader("voz_abrir", os.path.join(BIN, "voz-abrir"))
+abrir = importlib.util.module_from_spec(importlib.util.spec_from_loader("voz_abrir", cargador))
+cargador.exec_module(abrir)
+
+fallas = total = 0
+
+
+def prueba(nombre, esperado, obtenido):
+    global fallas, total
+    total += 1
+    if esperado != obtenido:
+        fallas += 1
+        print(f"FALLA: {nombre}\n   esperado: {esperado!r}\n   obtenido: {obtenido!r}")
+
+
+YT = "setsid -f librewolf https://www.youtube.com"
+WS2 = "hyprctl dispatch 'hl.dsp.focus({ workspace = 2 })'"
+NUEVA_YT = "setsid -f voz-abrir -- librewolf --new-window https://www.youtube.com"
+
+# Workspace libre
+ws = lambda *ocupados: [{"id": n, "windows": 2} for n in ocupados]
+prueba("si donde estás no hay nada, ahí", 3, abrir.elegir_ws(ws(1, 2), 3))
+prueba("si no, el primer vacío", 3, abrir.elegir_ws(ws(1, 2, 4), 1))
+prueba("todos llenos: donde estás", 4, abrir.elegir_ws(ws(*range(1, 11)), 4))
+
+# YouTube ya abierto (caso real 2026-12-18): "buscá la cobra en YouTube" abría otra ventana en otro workspace.
+yt_abierto = [{"address": "0xa", "class": "librewolf", "title": "YouTube — LibreWolf"},
+              {"address": "0xb", "class": "Alacritty", "title": "youtube en la terminal"}]
+LW = ["librewolf", "https://www.youtube.com/results?search_query=la+cobra"]
+prueba("YouTube abierto: reusa su ventana", "0xa", (abrir.ventana_del_sitio(yt_abierto, LW) or {}).get("address"))
+prueba("viendo un video también", "0xa", (abrir.ventana_del_sitio(
+    [{"address": "0xa", "class": "librewolf", "title": "La Cobra - último video - YouTube — LibreWolf"}], LW) or {}).get("address"))
+prueba("sin YouTube abierto: ventana nueva", None, abrir.ventana_del_sitio(yt_abierto[1:], LW))
+prueba("otro sitio no reusa YouTube", None, abrir.ventana_del_sitio(yt_abierto, ["librewolf", "https://es.wikipedia.org/wiki/X"]))
+prueba("chrome de trabajo no reusa", None, abrir.ventana_del_sitio(
+    [{"address": "0xc", "class": "google-chrome", "title": "YouTube - Google Chrome"}],
+    ["google-chrome-stable", "--profile-directory=Default", "https://www.youtube.com"]))
+prueba("chrome personal reusa YouTube", "0xc", (abrir.ventana_del_sitio(
+    [{"address": "0xc", "class": "google-chrome", "title": "YouTube - Google Chrome"}],
+    ["google-chrome-stable", "--profile-directory=Profile 2", "https://www.youtube.com"]) or {}).get("address"))
+prueba("sitio de la url", "wikipedia", abrir.sitio("https://es.wikipedia.org/wiki/X"))
+prueba("inicio sí", True, abrir.es_inicio("https://www.youtube.com"))
+prueba("búsqueda no es inicio", False, abrir.es_inicio(LW[1]))
+
+# YouTube como lo pide una persona (frases reales del 2026-12-18)
+os.environ["VOZ_YT_ACTIVA"] = "0"
+yt = {
+    "abri un video de mukbang en youtube": 'setsid -f voz-youtube poner "mukbang"',
+    "open a mukbang video on youtube": 'setsid -f voz-youtube poner "mukbang"',
+    "busca dentro de youtube el ultimo video de la cobra": 'setsid -f voz-youtube ultimo "la+cobra"',
+    "entra a youtube y busca el ultimo video de la cobra": 'setsid -f voz-youtube ultimo "la+cobra"',
+    "entra al canal de fuzgo en youtube en la ventana que ya esta abierta y sin abrir pestanas nuevas": 'setsid -f voz-youtube canal "fuzgo"',
+    "pone el ultimo video de la cobra en youtube": 'setsid -f voz-youtube ultimo "la+cobra"',
+    "busca la cobra en youtube": None,   # limpio: como siempre (comandos.txt), voz-abrir reusa la ventana
+    "busca la cobra en youtube en la misma pestana": 'setsid -f voz-youtube buscar "la+cobra"',
+    "buscame la diferencia entre spotify y youtube": None,
+    "abri youtube y volumen cincuenta": None,
+    "busca receta de empanadas en youtube y lexa": None,
+    "abri youtube": None, "busca el precio del dolar": None, "subi el volumen": None,
+}
+for frase, esperado in yt.items():
+    prueba(f"youtube: {frase}", esperado, v.youtube_directo(frase))
+os.environ["VOZ_YT_ACTIVA"] = "1"
+prueba("en YouTube, 'buscá la cobra' busca ahí", 'setsid -f voz-youtube buscar "la+cobra"', v.youtube_directo("busca la cobra"))
+prueba("en YouTube, 'abrí Spotify' sigue siendo Spotify", None, v.youtube_directo("abri spotify"))
+os.environ.pop("VOZ_YT_ACTIVA")
+
+# Una página sola: ventana nueva, workspace libre, maximizada
+prueba("abrí YouTube: ventana nueva con voz-abrir", [NUEVA_YT], v.planificar([YT], [])[0])
+prueba("una búsqueda también", ["setsid -f voz-abrir -- librewolf --new-window 'https://www.youtube.com/results?search_query=x'"],
+       v.planificar(['setsid -f librewolf "https://www.youtube.com/results?search_query=x"'], [])[0])
+prueba("chrome conserva el perfil", ["setsid -f voz-abrir -- google-chrome-stable '--profile-directory=Profile 2' --new-window https://www.netflix.com"],
+       v.planificar(['setsid -f google-chrome-stable --profile-directory="Profile 2" https://www.netflix.com'], [])[0])
+prueba("lo que no abre página no cambia", ["voz-media subir"], v.planificar(["voz-media subir"], [])[0])
+prueba("una app que no es página, igual que antes", ["setsid -f kitty"], v.planificar(["setsid -f kitty"], [])[0])
+prueba("pidió workspace: va a ese", [WS2, "setsid -f voz-abrir --ws 2 -- librewolf --new-window https://www.youtube.com"],
+       v.planificar([WS2, YT], [])[0])
+prueba("abrí y llevalo al 2: no mueve la ventana vieja", ["setsid -f voz-abrir --ws 2 -- librewolf --new-window https://www.youtube.com"],
+       v.planificar([YT, "voz-ventana mover - 2"], [])[0])
+os.environ.pop("HYPRLAND_INSTANCE_SIGNATURE")
+prueba("fuera de Hyprland, igual que antes", [YT], v.planificar([YT], [])[0])
+os.environ["HYPRLAND_INSTANCE_SIGNATURE"] = "prueba"
+
+# "en el workspace N"
+casos = {
+    "abrí YouTube en el workspace 2": "andá al workspace 2 y abrí YouTube",
+    "Abrime YouTube en el workspace número dos.": "andá al workspace 2 y Abrime YouTube",
+    "abrí YouTube y llevalo al workspace 2": "abrí YouTube y llevalo al workspace 2",   # lo resuelve planificar
+    "abrí Chrome y después al workspace 3": "abrí Chrome y después al workspace 3",     # abrir acá y después ir
+    "poné música en el escritorio 3": "andá al workspace 3 y poné música",
+    "mové esta ventana al workspace 3": "mové esta ventana al workspace 3",
+    "abrí la terminal y mové la ventana al workspace 3": "abrí la terminal y mové la ventana al workspace 3",
+    "abrí YouTube": "abrí YouTube",
+    "abrí YouTube en el workspace 40": "abrí YouTube en el workspace 40",
+}
+for frase, esperado in casos.items():
+    prueba(f"frase: {frase}", esperado, v.abrir_en_workspace(frase))
+
+print(f"abrir {total - fallas}/{total} " + ("OK" if not fallas else "con fallas"))
+sys.exit(1 if fallas else 0)

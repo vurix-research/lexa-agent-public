@@ -34,7 +34,8 @@ def camino(cr, pw, ph, cx, x0=M.X0, y0=M.Y0, x1=M.X1, yb=M.YB, r=M.R):
     cr.close_path()
 
 
-LUZ_SUPERIOR = .10      # alfa extra del borde en el canto de arriba (suma al hairline blanco al 10 %)
+LUZ_SUPERIOR = 0.0  # 2026-12-20: sin brillo gris arriba (antes .10)
+_LUZ_ANTES = .10     # alfa extra del borde en el canto de arriba (suma al hairline blanco al 10 %)
 
 
 def pintar_vidrio(cr, pw, ph, cx, prueba=False):
@@ -51,7 +52,7 @@ def pintar_vidrio(cr, pw, ph, cx, prueba=False):
         cr.save()
         cr.clip()
         cr.rectangle(0, M.YB, M.SUPERFICIE_W, M.SUPERFICIE_H)
-        cr.set_source_rgba(*colores.PANEL_OPACO)
+        cr.set_source_rgba(*(colores.VIDRIO_PRUEBA if prueba else colores.PANEL_OPACO))   # mismo negro que la barra
         cr.fill()
         cr.restore()
         camino(cr, pw, ph, cx)
@@ -138,9 +139,11 @@ def _mascara(pw, ph, cx, e):
 
 
 # v4: <path fill=rgba(0,0,0,.16) filter=feDropShadow(dy 1, σ 1.5, .28) + feDropShadow(dy 14, σ 20, .38)>, × K
-SOMBRA_BASE = .16
-SOMBRA_ALFA, SOMBRA_RADIO, SOMBRA_DY = SOMBRA_BASE * .38, M.Si(20), M.Si(14)      # .061, 28, 20
-CONTACTO_ALFA = SOMBRA_BASE * .28                                                  # .045 (dy 1, σ 2)
+# 2026-12-20: más marcada (antes base .16 → .061): con el panel negro puro, la sombra es lo que lo separa de las ventanas
+# claras de abajo, como los menús de macOS. Sigue con tope .40.
+SOMBRA_BASE = .42
+SOMBRA_ALFA, SOMBRA_RADIO, SOMBRA_DY = SOMBRA_BASE * .38, M.Si(20), M.Si(14)      # .16, 28, 20
+CONTACTO_ALFA = SOMBRA_BASE * .28                                                  # .12 (dy 1, σ 2)
 
 
 def _recomponer_puro(suave, fino, w, h, off, alfa):
@@ -172,7 +175,7 @@ def _recomponer(suave, fino, w, h, off, alfa):
 
 def sombra_superficie(pw, ph, cx, alfa=SOMBRA_ALFA, radio=SOMBRA_RADIO, dy=SOMBRA_DY):
     """ImageSurface A8 (tamaño de la superficie) con la sombra de la forma, como el v4: desenfoque ancho (σ 28, dy 20,
-    alfa .061) + contacto (σ ~2, dy 1, alfa .045). Cacheada por (pw, ph, cx) redondeados. Alfa siempre < .40."""
+    alfa .16) + contacto (σ ~2, dy 1, alfa .12). Cacheada por (pw, ph, cx) redondeados. Alfa siempre < .40."""
     if ph < .5:                                   # camino(): ph<.5 es solo la barra, no depende de pw ni cx
         pw, ph, cx = M.PW0, 0.0, M.CX
     clave = (round(pw), round(ph), round(cx), alfa, radio, dy)

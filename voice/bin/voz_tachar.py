@@ -8,6 +8,7 @@ _PATRONES = [re.compile(p) for p in (
     r"\bsk-[A-Za-z0-9_-]{20,}",           # Anthropic, OpenAI, OpenRouter
     r"\bgsk_[A-Za-z0-9]{20,}",            # Groq
     r"\bxai-[A-Za-z0-9]{20,}",            # xAI
+    r"\bsk_[A-Za-z0-9_]{20,}",            # ElevenLabs, Stripe
     r"\bAIza[A-Za-z0-9_-]{30,}",          # Google, Gemini
     r"\bGOCSPX-[A-Za-z0-9_-]{20,}",       # secreto de cliente de Google
     r"\bya29\.[A-Za-z0-9_-]{20,}",        # token de acceso de Google

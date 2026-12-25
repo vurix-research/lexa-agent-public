@@ -5,6 +5,7 @@ import re
 
 # elementos: ("path", d) | ("circle", cx, cy, r, relleno) | ("rect", x, y, w, h, rx) | ("ellipse", cx, cy, rx, ry, rot)
 ICON = {
+    "control": [("rect", 2.5, 4, 15, 5, 2.5), ("circle", 13, 6.5, 1.3), ("rect", 2.5, 11, 15, 5, 2.5), ("circle", 7, 13.5, 1.3)],
     "buscar": [("circle", 8.5, 8.5, 5.5), ("path", "M13 13l4 4")],
     "ram": [("rect", 2, 5, 16, 9, 2), ("path", "M5.5 14v3M9 14v3M11 14v3M14.5 14v3M6 8.5h2M12 8.5h2")],
     "wifi": [("path", "M2.5 8a11 11 0 0 1 15 0M5 11a7.4 7.4 0 0 1 10 0M7.6 14a3.5 3.5 0 0 1 4.8 0"),
@@ -21,6 +22,9 @@ ICON = {
     "apagar": [("path", "M10 2.5v7M6 5.2a6.5 6.5 0 1 0 8 0")],
     "chev": [("path", "M8 5l5 5-5 5")],
     "chevL": [("path", "M12 5l-5 5 5 5")],
+    "mundo": [("circle", 10, 10, 7), ("path", "M3 10h14M10 3c2.6 2 3.6 4.4 3.6 7s-1 5-3.6 7c-2.6-2-3.6-4.4-3.6-7s1-5 3.6-7")],
+    "atomo": [("circle", 10, 10, 1.4), ("path", "M10 6.6c4.4 0 7.5 1.5 7.5 3.4s-3.1 3.4-7.5 3.4S2.5 11.9 2.5 10 5.6 6.6 10 6.6M6.6 10c0-4.4 1.5-7.5 3.4-7.5s3.4 3.1 3.4 7.5-1.5 7.5-3.4 7.5S6.6 14.4 6.6 10")],
+    "reloj": [("circle", 10, 10, 7), ("path", "M10 6v4.2l2.8 1.8")],
     "check": [("path", "M5 10.5l3.2 3.2L15 7")],
     "x": [("path", "M6 6l8 8M14 6l-8 8")],
     "mas": [("path", "M10 4.5v11M4.5 10h11")],
@@ -177,6 +181,17 @@ def _rect(cr, x, y, w, h, rx):
     cr.arc(x + rx, y + h - rx, rx, math.pi / 2, math.pi)
     cr.arc(x + rx, y + rx, rx, math.pi, 1.5 * math.pi)
     cr.close_path()
+
+
+def dibujar_volumen(cr, x, y, tam, color, pct, trazo=TRAZO):
+    """Parlante con las dos ondas que se van llenando con el volumen (2026-12-20): la onda vacía queda tenue (.22)
+    y se enciende de a poco, en vez de saltar entre tres iconos."""
+    f1 = min(1.0, max(0.0, pct / 33.0))
+    f2 = min(1.0, max(0.0, (pct - 33.0) / 34.0))
+    ICON["_vol"] = [("path", "M3 8h3l4-3.5v11L6 12H3z"),
+                    ("path", "M13 7.5a3.5 3.5 0 0 1 0 5", .22 + .78 * f1),
+                    ("path", "M15.5 5a7 7 0 0 1 0 10", .22 + .78 * f2)]
+    return dibujar(cr, "_vol", x, y, tam, color, trazo)
 
 
 def dibujar(cr, nombre, x, y, tam, color, trazo=TRAZO):

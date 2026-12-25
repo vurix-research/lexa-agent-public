@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""voz-mail: manda mails de verdad desde tu Gmail, con un permiso que SOLO deja enviar (no lee ni borra nada).
+
+  voz-mail conectar    abre Google para dar el permiso, una sola vez (usa el mismo cliente que el calendario de Lexa)
+  voz-mail estado      dice si está conectado (sale 0 si sí)
+  voz-mail desconectar borra el permiso de esta compu
+  voz-mail contacto NOMBRE MAIL   suma a alguien a contactos.txt
+voz-accion mail lo usa con enviar(): solo a contactos de contactos.txt. Sin conectar, sigue abriendo un borrador.
+El permiso va en un archivo propio: el del calendario no se toca.
+"""
+import base64
+import datetime
+import os
+import re
+import sys
+from email.message import EmailMessage
+
+AQUI = os.path.dirname(os.path.realpath(__file__))
+for _app in (os.environ.get("LEXA_APP_DIR") or "", os.path.join(AQUI, "..", "..", "app"), os.path.expanduser("~/.local/share/flow-lexa-app")):
+    if _app and os.path.isdir(os.path.join(_app, "flow_lexa")):
+        sys.path.insert(0, _app)
+        break
+PERMISO = "https://www.googleapis.com/auth/gmail.send"
+CONTACTOS = os.path.expanduser("~/.config/voz/contactos.txt")
+
+
+class Dudoso(Exception):
+    """Se cortó después de mandar: no se sabe si salió. No hay que reintentar."""
+
+
+def _gcal():
+    """El login de Google de la app, apuntado a otro permiso y a otro archivo (solo en este proceso)."""
+    from flow_lexa import gcal
+    gcal.SCOPE = PERMISO
+    gcal.tokens_path = lambda: gcal.dir_gcal() / "mail.json"
+    gcal._cuenta_desde_api = lambda *_a: ""
+    gcal._marcar_permiso_ok = lambda: None
+    gcal.estado = lambda *_a: {}
+    return gcal
+
+
+def conectado():
+    try:
+        return bool((_gcal().leer_tokens() or {}).get("refresh_token"))
+    except Exception:
+        return False
+
+
+def _token(g):
+    t = g.leer_tokens() or {}
+    try:
+        if t.get("access_token") and datetime.datetime.fromisoformat(t["expira"]) > g._ahora() + datetime.timedelta(seconds=20):
+            return t["access_token"]
+    except (KeyError, ValueError, TypeError):
+        pass
+    c = g.leer_client()
+    if not c or not t.get("refresh_token"):
+        raise RuntimeError("sin conectar")
+    r, _ = g._request("POST", g._urls()["token"], form=True, data={**c, "refresh_token": t["refresh_token"], "grant_type": "refresh_token"})
+    t.update(access_token=r["access_token"], expira=(g._ahora() + datetime.timedelta(seconds=int(r.get("expires_in") or 3600) - 30)).isoformat())
+    g._guardar_tokens(t)
+    return t["access_token"]
+
+
+def enviar(direccion, asunto, cuerpo):
+    """Manda un mail. Un solo intento: si se corta la red al mandar, Dudoso (podría haber salido)."""
+    if not re.fullmatch(r"[^@\s|,;<>]+@[^@\s|,;<>]+\.[^@\s|,;<>]+", direccion):
+        raise ValueError("dirección inválida")
+    g = _gcal()
+    m = EmailMessage()
+    m["To"] = direccion
+    m["Subject"] = " ".join(asunto.split())[:200]
+    m.set_content(cuerpo)
+    cab = {"Authorization": "Bearer " + _token(g)}
+    try:
+        r, _ = g._request("POST", g._urls()["api"] + "/gmail/v1/users/me/messages/send", headers=cab,
+                          data={"raw": base64.urlsafe_b64encode(m.as_bytes()).decode()})
+    except g.GcalError as e:
+        # revocado, cuota y permiso (falta activar la API de Gmail) son un no claro: ahí el mail no salió
+        if e.clave not in ("revocado", "cuota", "permiso") and not 400 <= (e.codigo or 0) < 500:
+            raise Dudoso(str(e))
+        raise
+    if not (r or {}).get("id"):
+        raise Dudoso("Google no confirmó el envío")
+    return r["id"]
+
+
+def contacto(nombre, mail):
+    nombre, mail = " ".join(nombre.replace("|", " ").split()), mail.strip()
+    if not nombre or not re.fullmatch(r"[^@\s|,;<>]+@[^@\s|,;<>]+\.[^@\s|,;<>]+", mail):
+        print("Falta el nombre o el mail está mal escrito.")
+        return 1
+    try:
+        with open(CONTACTOS, encoding="utf-8") as f:
+            viejo = f.read()
+    except OSError:
+        viejo = ""
+    if any(x.split("|")[0].strip().casefold() == nombre.casefold() for x in viejo.splitlines() if "|" in x and not x.lstrip().startswith("#")):
+        print(f"Ya hay un contacto {nombre}: cambialo en {CONTACTOS}")
+        return 1
+    os.makedirs(os.path.dirname(CONTACTOS), exist_ok=True)
+    with open(os.open(CONTACTOS, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as f:
+        f.write(("" if not viejo or viejo.endswith("\n") else "\n") + f"{nombre}|{mail}\n")
+    print(f"Listo, {nombre} quedó en tus contactos.")
+    return 0
+
+
+def main(a):
+    if a == ["estado"]:
+        si = conectado()
+        print("Conectado: Lexa puede mandar mails." if si else "Sin conectar: Lexa solo arma borradores.")
+        return 0 if si else 1
+    if a == ["conectar"]:
+        g = _gcal()
+        if not g.leer_client():
+            print("Primero conectá el calendario en la app de Lexa.")
+            return 1
+        try:
+            g.login()
+        except Exception as e:
+            print("No se conectó:", e)
+            return 1
+        print("Listo: Lexa ya puede mandar mails a tus contactos.")
+        return 0
+    if a == ["desconectar"]:
+        g = _gcal()
+        g._borrar_archivo(g.tokens_path())
+        print("Permiso borrado de esta compu. Para sacarlo también en Google: https://myaccount.google.com/permissions")
+        return 0
+    if a[:1] == ["contacto"] and len(a) >= 3:
+        return contacto(" ".join(a[1:-1]), a[-1])
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

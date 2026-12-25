@@ -39,11 +39,14 @@ class Panel:
         cx = M.ancla_panel(menu, cx_boton, pw)
         self.centrado = menu in M.MENUS_CENTRO or cx_boton is None
         if self.h.valor < 3:
-            self.cx.valor = cx
+            # 2026-12-20: nace del botón que se tocó (la lupa se abre hasta ser el buscador) y viaja a su lugar
             self.w.valor = max(136.0, ancho_boton + 34)
+            c0 = float(cx_boton) if cx_boton is not None else cx
+            mitad = self.w.valor / 2 + M.R                   # que no asome fuera de la barra en el primer cuadro
+            self.cx.valor = min(max(c0, M.X0 + mitad), M.X1 - mitad)
         self.menu = menu
-        for r in (self.w, self.h, self.cx):             # entrada: resorte suave (ζ≈0,84)
-            r.k, r.c = 170.0, 22.0
+        for r in (self.w, self.h, self.cx):             # entrada: resorte crítico (ζ=1, ~0,35 s), sin rebote (2026-12-20; antes 170/22, ζ≈0,84)
+            r.k, r.c = 320.0, 36.0
         self.w.objetivo, self.h.objetivo, self.cx.objetivo = float(pw), float(ph), cx
         if self.reduce:
             self._saltar()

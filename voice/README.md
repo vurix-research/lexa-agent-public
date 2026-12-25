@@ -12,6 +12,7 @@ Everyday commands run from a list of local rules and cost nothing. An AI model i
 - **Mail drafts.** Opens a Proton Mail draft in LibreWolf for a contact from `contactos.txt`. It never sends.
 - **Documents.** A new LibreOffice Writer file in `~/Documents/Dictados`. It never overwrites one.
 - **Hands.** Chained keyboard steps (`voz-manos`): open a new document, type, press shortcuts, then hand over to dictation.
+- **Windows.** Go to, move, bring, maximize or close an open window by name (`voz-ventana`), locally and without AI. Closing asks first.
 - **Eyes.** Only when you ask ("look at the screen…", "click Download"): one screenshot of the active monitor goes to the AI, and Lexa answers aloud or moves the cursor and clicks. Risky clicks ask first. It refuses while a password manager is in focus.
 - **Talk mode.** A short spoken conversation: "hablar con Lexa".
 - **Agenda, search, media, reading aloud.** Agenda by voice (through `flow-lexa`), web search, play/pause/volume, read the selection.

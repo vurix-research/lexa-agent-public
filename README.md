@@ -13,12 +13,12 @@ A local voice assistant for the Linux desktop: dictation, voice commands and mee
 |---|---|
 | **Dictation** | Hold the key, speak, release. The text appears where your cursor is, in any app. |
 | **Voice commands** | Press <kbd>F12</kbd> or say "Lexa, ...": open an app, search, add a task, check your agenda or the weather. |
-| **Recordings** | Record a call or a class and get the transcript, a summary, the tasks and the key points. |
+| **Conversations** | Record a meeting, a call or a class and get the transcript, a summary and the tasks. |
 | **Agenda** | Tasks and calendar in one place, offline or synced with an iCal link or Google Calendar. |
 
 ## Installation
 
-**Ubuntu, Linux Mint, Debian, Zorin, elementary OS:** download [`lexa.deb`](https://github.com/vurix-research/lexa-agent-public/releases/latest/download/lexa.deb), double-click it and choose **Install**.
+**Ubuntu, Linux Mint, Debian, Zorin, elementary OS:** download [`lexa.deb`](https://github.com/vurix-research/lexa-agent-public/releases/latest/download/lexa.deb), double-click it and choose **Install**. Ubuntu warns that the package is from a third party: it says so for any program that is not from its store.
 
 **Fedora, openSUSE:** download [`lexa.rpm`](https://github.com/vurix-research/lexa-agent-public/releases/latest/download/lexa.rpm) and do the same.
 
@@ -30,7 +30,7 @@ curl -fsSL https://github.com/vurix-research/lexa-agent-public/releases/latest/d
 
 This installs the pacman package and adds the signed `[lexa]` repository, so updates arrive with `pacman -Syu`.
 
-Then open **Lexa Agent** from your app menu; the first launch walks you through setup. Installing from source, install flags and uninstalling: [docs/install.md](docs/install.md).
+**Then open Lexa Agent from your app menu** (the store does not open it for you). The first launch finishes the setup, which takes 5 to 20 minutes. Installing from source, install flags and uninstalling: [docs/install.md](docs/install.md).
 
 ## Why it exists
 
@@ -42,7 +42,7 @@ Lexa runs on your computer. There is no account, no server of ours and no teleme
 
 - Everyday commands are matched by local rules and use no AI at all.
 - No AI provider is built in. You choose one (Gemini, Claude, OpenAI, OpenRouter, any OpenAI-compatible server) or run Ollama locally so nothing leaves the machine. It is only called when the local rules do not understand you or when you ask for a summary.
-- Speech-to-text can run on your machine (Whisper or Parakeet through hyprwhspr) or through Groq if you add a key.
+- Speech-to-text can run on your machine (Whisper or Parakeet through hyprwhspr) or through Groq, OpenAI or ElevenLabs if you add a key. You pick it in Settings → Connections.
 - Recordings, notes and settings stay under your home folder. API keys are stored encrypted in the system keyring.
 
 Every case in which something can leave your computer is listed in [PRIVACY.md](PRIVACY.md).
@@ -52,7 +52,7 @@ Every case in which something can leave your computer is listed in [PRIVACY.md](
 - A Linux desktop on Wayland or X11.
 - Python 3.11+, GTK 4 and libadwaita. The first launch installs the system packages that are missing.
 - [hyprwhspr](https://github.com/goodroot/hyprwhspr) for dictation and <kbd>F12</kbd>. Without it the app still opens and tells you how to install it.
-- Optional: an API key from the AI provider you choose, a Groq key for cloud speech-to-text, a calendar (iCal link or Google).
+- Optional: an API key from the AI provider you choose, a Groq, OpenAI or ElevenLabs key for cloud speech-to-text, a calendar (iCal link or Google).
 
 | Desktop | Support |
 |---|---|

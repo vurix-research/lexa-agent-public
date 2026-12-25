@@ -40,14 +40,8 @@ class IO:
         return D.script(nombre)
 
     def cargar_mes(self, anio, mes):
-        return D.cargar_mes(anio, mes)
+        """Al pasar de mes: lo último conocido ya, y si está vencido se actualiza por detrás."""
+        return D.cargar_mes_ya(anio, mes)
 
-    def cargar_correo(self):
-        """Actualizar a pedido (botón): ignora la caché."""
-        c = D.Cache("correo")
-        try:
-            import os
-            os.unlink(c.ruta)
-        except OSError:
-            pass
-        return D.cargar_correo(c)
+    def precargar_meses(self, anio, mes):
+        D.precargar_meses(anio, mes)

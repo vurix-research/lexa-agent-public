@@ -513,9 +513,9 @@ def test_textos_nuevos_sin_jerga_y_en_ingles():
     from flow_lexa import textos as tx
     from flow_lexa.textos_en import EN
     for clave in ("ESCUCHAR_PLAY", "ESCUCHAR_FALTA", "ESCUCHAR_ROTO", "ESCUCHAR_BORRADO", "ESCUCHAR_SIN_PROGRAMA",
-                  "AUDIO_BORRAR_TIT", "AUDIO_BORRAR_BODY", "BUSCAR_TRANS", "BUSCAR_TRANS_N", "TIPO_AUDIO"):
+                  "AUDIO_BORRAR_AYUDA", "AUDIO_BORRAR_TODO", "BUSCAR_TRANS", "BUSCAR_TRANS_N", "TIPO_AUDIO"):
         es = getattr(tx, clave)
         assert es and clave in EN and EN[clave] != ""
         for mala in ("pw-cat", "wav", "PipeWire", "stdin"):
             assert mala.lower() not in es.lower()
-    assert tx.AUDIO_BORRAR_BODY.count("{") == EN["AUDIO_BORRAR_BODY"].count("{") == 3
+    assert tx.AUDIO_BORRAR_AYUDA.count("{") == EN["AUDIO_BORRAR_AYUDA"].count("{") == 1

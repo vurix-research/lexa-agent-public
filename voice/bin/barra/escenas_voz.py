@@ -11,7 +11,7 @@ import cairo
 
 import voz_isla as VI
 
-from . import colores as C, iconos, juegos as JG, medidas as M, texto as TX, widgets as W
+from . import anim, colores as C, figuras, iconos, juegos as JG, medidas as M, texto as TX, widgets as W
 from .avisos import vista as V
 from .menus import base
 
@@ -277,8 +277,8 @@ class Cinta:
         cr.restore()
         if self.tabla and ph >= self.ph - 1 and prog > 0:         # tarjeta aparte: aparece cuando la cinta ya está abierta
             cr.save()
-            cr.translate(cx - self.pw / 2, M.YB + self.ph + VI.CINTA_GAP)
-            VI.dibujar_tarjeta(cr, self.datos, self.pw)
+            cr.translate(cx - VI.TARJETA_W / 2, M.YB + self.ph + VI.CINTA_GAP)
+            VI.dibujar_tarjeta(cr, self.datos, VI.TARJETA_W)
             cr.restore()
 
 
@@ -500,13 +500,15 @@ def _lista(L, filas):
             tc, qc, dc = (C.C3, C.C3, C.C3) if pas else (C.C2, TXT, LAV if prox else C.C2)
             hora = str(f.get("hora", ""))
             donde = str(f.get("donde", ""))
+            xd = L.xi + L.wi - float(f.get("donde_px") or 0)      # lugar para el botón Entrar
             dw = W.medir(cr, donde, T14, 400)[0] if donde else 0
+            dw = min(dw, L.wi * .4)                                  # una dirección larga no se come el título
             ty = yy + (h - W.medir(cr, "Ag", T14, 500)[1]) / 2
             W.texto(cr, hora, L.xi, yy + (h - W.medir(cr, hora, T12, 500)[1]) / 2, T12, tc, 500, Si(56), True)
             xq = L.xi + Si(56) + Si(12)
-            W.texto(cr, str(f.get("titulo", "")), xq, ty, T14, qc, 600 if prox else 500, L.xi + L.wi - xq - dw - Si(12))
+            W.texto(cr, str(f.get("titulo", "")), xq, ty, T14, qc, 600 if prox else 500, xd - xq - dw - Si(12))
             if donde:
-                W.texto_der(cr, donde, L.xi + L.wi, ty, T14, dc, 400)
+                W.texto(cr, donde, xd - dw, ty, T14, dc, 400, dw + 2)
             yy += h
     return total, fn
 
@@ -518,7 +520,9 @@ def _estados(eventos, ahora):
         e = dict(e)
         if "estado" not in e and ahora:
             e["estado"] = "pas" if str(e.get("hora", "")) < ahora else "fut"
-        if ahora and not puesta and e.get("estado") in ("prox", "fut"):
+        hora = str(e.get("hora", ""))
+        empezo = bool(ahora) and (not hora[:1].isdigit() or hora <= ahora)       # en curso o de todo el día: queda arriba de la línea
+        if ahora and not puesta and not empezo and e.get("estado") in ("prox", "fut"):
             out.append({"estado": "ahora", "hora": ahora})
             puesta = True
         if not prox_hecho and e.get("estado") == "fut":
@@ -541,9 +545,9 @@ def _pestanas(L, datos):
     activa = str(datos["pestana"]) if "pestana" in datos else "hoy"      # "" = ninguna resaltada
     px, ph_, gap, pad = T14, Si(30), Si(4), Si(14)
     ew_ = W.medir(cr, "Esc", T12, 400, mono=True)[0] + 2 * Si(8) + W.PAD_X + Si(8)
-    SWW, SWH, SWG = Si(26), Si(14), Si(8)          # interruptor de "No molestar"
-    nat = sum(W.medir(cr, et, px, 500)[0] for _, et, _ in PESTANAS) + W.medir(cr, "No molestar", px, 500)[0] + SWG + SWW
-    while pad > Si(5) and nat + (len(PESTANAS) + 1) * (2 * pad + gap) + Si(8) + ew_ > w:       # panel angosto: pestañas más apretadas
+    con_esc = activa != "charla"                   # en la charla se sale con Apagar: Esc no la corta
+    nat = sum(W.medir(cr, et, px, 500)[0] for _, et, _ in PESTANAS)
+    while pad > Si(5) and nat + len(PESTANAS) * (2 * pad + gap) + Si(8) + ew_ > w:       # panel angosto: pestañas más apretadas
         pad -= 1
     h = ph_ + 2 * Si(8)
     x = Si(8)
@@ -552,15 +556,13 @@ def _pestanas(L, datos):
         tw = W.medir(cr, et, px, 500)[0]
         xs.append((id_, et, menu, x, tw + 2 * pad))
         x += tw + 2 * pad + gap
-        if id_ == "juegos":                          # No molestar: interruptor al lado de Juegos
-            tn = W.medir(cr, "No molestar", px, 500)[0]
-            xs.append(("nm", "No molestar", "nm", x, tn + SWG + SWW + 2 * pad))
-            x += tn + SWG + SWW + 2 * pad + gap
+    ew = W.medir(cr, "Esc", T12, 400, mono=True)[0] + 2 * Si(8)
+    xe = w - W.PAD_X - ew
     y0 = L.y
+    if con_esc:
+        L.zona("cerrar", "btn", (xe - Si(4), y0 + Si(8), ew + Si(8), ph_), foco=False)
     for id_, et, menu, x, bw in xs:
-        if menu == "nm":
-            L.zona("nomolestar", "btn", (x, y0 + Si(8), bw, ph_), foco=False)
-        elif menu == "maps":
+        if menu == "maps":
             L.zona("maps_tab", "btn", (x, y0 + Si(8), bw, ph_), foco=False, link=LINK_MAPS)
         elif menu is not None and (destinos is None or menu in destinos):
             L.zona("tab:" + id_, "btn", (x, y0 + Si(8), bw, ph_), foco=False, menu=menu)
@@ -577,48 +579,68 @@ def _pestanas(L, datos):
         cr.close_path()
         cr.set_source_rgba(0, 0, 0, .14)
         cr.fill()
-        cr.set_source_rgba(*C.FILETE)
-        cr.rectangle(0, y, w, 1)
-        cr.fill()
         yy = y + Si(8)
         for id_, et, menu, x, bw in xs:
-            if menu == "nm":
-                import os
-                on = os.path.exists(os.environ.get("VOZ_MODO_CLASE") or os.path.expanduser("~/.cache/voz/modo-clase"))
-                if ui.get("hover") == "nomolestar":
-                    W.rect_redondo(cr, x, yy, bw, ph_, W.R_SEL, C.HOVER)
-                tn = W.medir(cr, et, px, 500)[0]
-                W.texto(cr, et, x + pad, yy + (ph_ - W.medir(cr, et, px, 500)[1]) / 2, px, C.C2, 500, tn + 4)
-                sx, sy = x + pad + tn + SWG, yy + (ph_ - SWH) / 2
-                W.rect_redondo(cr, sx, sy, SWW, SWH, SWH / 2, ((205 / 255, 190 / 255, 250 / 255, .85) if on else (1, 1, 1, .16)))
-                cr.new_path()
-                cr.arc(sx + SWH / 2 + (SWW - SWH if on else 0), sy + SWH / 2, SWH / 2 - Si(2), 0, 2 * math.pi)
-                cr.set_source_rgba(1, 1, 1, 1 if on else .8)
-                cr.fill()
-                continue
             ok = menu == "maps" or (menu is not None and (destinos is None or menu in destinos))
             act = id_ == activa
             hov = ok and ui.get("hover") == ("maps_tab" if menu == "maps" else "tab:" + id_)
             if act:
                 W.claro(cr, x, yy, bw, ph_, W.R_SEL)
-            elif hov:
-                W.rect_redondo(cr, x, yy, bw, ph_, W.R_SEL, C.HOVER)
+            W.hover_suave(cr, x, yy, bw, ph_, W.R_SEL, hov and not act)
             col = C.SOBRE_CLARO if act else (C.C2 if ok else C.con_alfa(C.C3, .4))
             W.texto(cr, et, x + pad, yy + (ph_ - W.medir(cr, et, px, 500)[1]) / 2, px, col, 500, bw - pad)
-        ew = W.medir(cr, "Esc", T12, 400, mono=True)[0] + 2 * Si(8)
+        if not con_esc:
+            return
         eh = Si(22)
-        xe = w - W.PAD_X - ew
-        W.rect_redondo(cr, xe, yy + (ph_ - eh) / 2, ew, eh, Si(6), C.FILETE)
-        W.rect_redondo(cr, xe + 1, yy + (ph_ - eh) / 2 + 1, ew - 2, eh - 2, Si(6) - 1, C.INV)
+        W.hover_suave(cr, xe, yy + (ph_ - eh) / 2, ew, eh, Si(6), ui.get("hover") == "cerrar")
         W.texto(cr, "Esc", xe + Si(8), yy + (ph_ - W.medir(cr, "Esc", T12, 400, mono=True)[1]) / 2, T12, C.C3, 400, ew, True)
     L.bloque(h, fn, 0)
     L._pie = True
 
 
+def con_pestanas(menu, activa):
+    """Un menú de la barra (Correo, Música) con el mismo pie de pestañas que el resto del panel de Lexa."""
+    L = base.Layout(menu.nombre, menu.pw)
+    L.y = menu.total
+    _pestanas(L, {"pestana": activa})
+    return base.Menu(menu.nombre, menu.pw, L.y, menu.bloques + L.bloques, menu.zonas_local + L.zonas, menu.c)
+
+
+def se_mueve(escena, datos):
+    """¿La escena cambia sola de un cuadro al otro? Las quietas no piden 60 cuadros por segundo mientras están abiertas."""
+    if escena == "juego":
+        return False                      # ningún juego tiene reloj: solo se mueve al tocar
+    return escena not in ("agenda", "capacidades")
+
+
+def _tareas_dia(L, tareas, mas):
+    """Lo pendiente, debajo de la agenda: círculo, texto y para cuándo."""
+    cr = L.cr
+    L.bloque(Si(18), lambda cr, m, ui, y: W.sec_et(cr, L.xi, y, L.wi, "Pendientes", "y %d más" % mas if mas else None), Si(2))
+    hf = Si(32)
+
+    def fn(cr, m, ui, y):
+        for i, t in enumerate(tareas):
+            yy = y + i * hf
+            r_ = Si(7)
+            cr.new_path()
+            cr.arc(L.xi + r_ + 1, yy + hf / 2, r_, 0, 2 * math.pi)
+            cr.set_source_rgba(*C.C3)
+            cr.set_line_width(Si(1.4))
+            cr.stroke()
+            cu = str(t.get("cuando") or "")
+            dw = W.medir(cr, cu, T12, 400, mono=True)[0] if cu else 0
+            xt = L.xi + 2 * r_ + Si(12)
+            W.texto(cr, str(t.get("texto") or ""), xt, yy + (hf - W.medir(cr, "Ag", T14, 400)[1]) / 2, T14, TXT, 400, L.xi + L.wi - xt - dw - Si(12))
+            if cu:
+                W.texto_der(cr, cu, L.xi + L.wi, yy + (hf - W.medir(cr, cu, T12, 400, mono=True)[1]) / 2, T12, C.C3, 400, True)
+    L.bloque(hf * len(tareas), fn)
+
+
 def agenda(datos, cr=None):
     L = base.Layout("agenda", M.PW, cr)
     cr = L.cr
-    L.cabecera(str(datos.get("titulo") or "Tu día"), str(datos.get("resumen") or "") or None)
+    L.cabecera(str(datos.get("titulo") or "Tu día"), str(datos.get("resumen") or "") or None, der=str(datos.get("clima") or "") or None)
     sem = list(datos.get("semana") or [])[:7]
     if sem:
         gap, hs = Si(4), Si(58)
@@ -644,11 +666,37 @@ def agenda(datos, cr=None):
             if d.get("iso"):
                 L.zona("dia:" + d["iso"], "btn", (L.xi + i * (cw + gap), L.y, cw, hs), foco=False)
         L.bloque(hs, fn, Si(8))
-    h, fn = _lista(L, _estados(list(datos.get("eventos") or [])[:7], datos.get("ahora")))
+    evs = list(datos.get("eventos") or [])
+    tareas = [t for t in (datos.get("tareas") or []) if isinstance(t, dict)]
+    tope = 5 if tareas else 7
+    if len(evs) > tope:                      # no entran todos: afuera los que ya pasaron, los próximos quedan
+        pas = sum(1 for e in evs if e.get("estado") == "pas" or ("estado" not in e and datos.get("ahora") and str(e.get("hora", "")) < datos["ahora"]))
+        ini = min(max(0, pas - 1), len(evs) - tope)
+        evs = evs[ini:ini + tope]
+    filas = _estados(evs, datos.get("ahora"))
+    h, fn = _lista(L, filas)
     if fn:
-        L.bloque(h, fn)
+        y0, yy = L.y, L.y
+        boton = None
+        for f in filas:
+            hf = Si(16) if f.get("estado") == "ahora" else Si(40)
+            if f.get("link") and f.get("estado") == "prox":
+                bw = W.ancho_btn_chico(cr, "Entrar")
+                boton = (L.xi + L.wi - bw, yy - y0 + (hf - Si(28)) / 2)
+                f["donde_px"] = bw + Si(10)
+                L.zona("entrar", "btn", (boton[0], y0 + boton[1], bw, Si(28)), foco=False, link=f["link"])
+                break
+            yy += hf
+
+        def lista(cr, m, ui, y):
+            fn(cr, m, ui, y)
+            if boton:
+                W.btn_chico(cr, boton[0], y + boton[1], Si(28), "Entrar", None, True, ui.get("hover") == "entrar")
+        L.bloque(h, lista)
     else:
         L.bloque(Si(60), lambda cr, m, ui, y: W.vacio(cr, M.PW, y, str(datos.get("vacio") or "Nada en la agenda de hoy"), Si(60)))
+    if tareas:
+        _tareas_dia(L, tareas, int(datos.get("tareas_mas") or 0))
     _pestanas(L, datos)
     return L.fin()
 
@@ -767,28 +815,37 @@ def _foco(L, titulo, sub, mono_sub=False):
     L.bloque(ht + Si(4) + hs, fn)
 
 
-BURBUJA_PX, BURBUJA_R, BURBUJA_R_ESQ = 17, 19, 7      # maqueta .bub: letra 17, radio 19, esquina inferior derecha del usuario 7
-CHAT_ALTO = 250                                     # alto del área de mensajes (v4); los turnos viejos se desvanecen hacia arriba
+CHAT_TURNOS = 2                                     # solo los últimos 2 mensajes (pedido del usuario, 2026-12-17)
 
 
-def turnos_de(datos):
+def _turnos_todos(datos):
     """[(quien, texto)] del modo charla: historial explícito o los turnos que acumula la barra, más lo que se está diciendo."""
     src = [x for x in (datos.get("historial") or datos.get("turnos") or []) if isinstance(x, dict) and str(x.get("texto", "")).strip()]
-    out = [("vos" if str(x.get("quien")) == "vos" else "lexa", str(x["texto"]).strip()) for x in src][-6:]
+    out = [("vos" if str(x.get("quien")) == "vos" else "lexa", str(x["texto"]).strip()) for x in src]
     parcial = str(datos.get("parcial") or "").strip()
     if parcial and not (out and out[-1] == ("vos", parcial)):
         out.append(("vos", parcial))
-    return out
+    # La respuesta llega de a pedazos y cada pedazo quedaba como un mensaje aparte ("Todo bien." y abajo "Todo bien. ¿Y vos?").
+    return [x for i, x in enumerate(out) if not (i + 1 < len(out) and out[i + 1][0] == x[0] and out[i + 1][1].startswith(x[1]))]
 
 
-def _medir_burbuja(cr, t, px, ancho, lh, lineas=6):
+def turnos_de(datos):
+    return _turnos_todos(datos)[-CHAT_TURNOS:]
+
+
+def respuesta_de(datos):
+    """La última respuesta de Lexa, entera ('' si todavía no dijo nada)."""
+    return next((t for q, t in reversed(_turnos_todos(datos)) if q == "lexa"), "")
+
+
+def _medir_burbuja(cr, t, px, ancho, lh, lineas=6, peso=400):
     """(ancho real, alto) del texto con renglones de `lh` px, medido con el mismo ancho con el que se dibuja."""
-    lo = V._lay(cr, t, px, 400, ancho, lineas, lh)
+    lo = V._lay(cr, t, px, peso, ancho, lineas, lh)
     if lo is None:
-        w, h = W.medir(cr, t, px, 400, ancho, lineas, lh)
+        w, h = W.medir(cr, t, px, peso, ancho, lineas, lh)
         return w, h
     w, h = lo.get_pixel_size()
-    return w, max(h, lh)
+    return w, max(h, lh or 0)
 
 
 def _tres_puntos(cr, x, cy, t):
@@ -798,97 +855,111 @@ def _tres_puntos(cr, x, cy, t):
         W.circulo(cr, x + r + i * (2 * r + gap), cy - Si(3) * max(0.0, math.sin(t * 6.28 - i * 0.9)), r, C.con_alfa(LAV, a))
 
 
-def charla(datos, cr=None):
-    """Modo charla con burbujas (maqueta chatHtml A): el usuario a la derecha en burbuja #141417 (esquina inferior derecha de 7),
-    Lexa a la izquierda sin burbuja y del mismo tamaño de letra; pensando = tres puntitos lavanda; abajo el campo
-    'Escribile o hablale' con micrófono y las pestañas Hoy / Correo / Cómo llegar / Música / Charla / Más y Esc."""
-    L = base.Layout("charla", M.PW_C, cr)
-    cr = L.cr
-    px, ph_b, pw_b = Si(BURBUJA_PX), Si(10), Si(15)
-    turnos = turnos_de(datos)
-    pensando = bool(datos.get("pensando"))
-    if pensando:
-        turnos = turnos + [("lexa", None)]
-    maxw = L.wi * 0.82
-    lh = int(px * 1.35)
+CHARLA_W, CHARLA_LIN = Si(312), 2                    # 440 px y hasta 2 renglones: se usa mucho rato y no tiene que tapar la pantalla
 
-    ab_h = Si(24)
-    ab_w = W.medir(cr, "Apagar", Si(12), 500)[0] + 2 * Si(12)
-    ab_x = L.xi + L.wi - W.medir(cr, "0:00:00", T12, 400, mono=True)[0] - Si(14) - ab_w
-    ab_y = L.y - Si(2)
-    L.zona("apagar_charla", "btn", (ab_x, ab_y, ab_w, ab_h), foco=False)        # apaga el modo charla (igual que F12 o "chau Lexa")
 
-    def cab(cr, m, ui, y):
-        W.texto(cr, "MODO CHARLA", L.xi, y, T12, LAV, 500, 400, True)
-        seg = max(0.0, ui.get("ahora", time.time()) - float(datos["oido_desde"])) if datos.get("oido_desde") else 0.0
-        W.texto_der(cr, VI.tiempo_oido(seg), L.xi + L.wi, y, T12, C.C3, 400, True)
-        W.btn_chico(cr, ab_x, y - Si(2), ab_h, "Apagar", hover=ui.get("hover") == "apagar_charla", px=Si(12))
-    L.bloque(Si(20), cab, Si(10))
+CHARLA_ABIERTA_W = Si(440)                           # con el mouse encima: 621 px, para leer la respuesta entera
 
-    # medidas de cada burbuja
-    cajas = []
-    for quien, t in turnos:
-        if t is None:
-            cajas.append((quien, t, 0, int(px * 1.5)))
-        elif quien == "vos":
-            w, h = _medir_burbuja(cr, t, px, maxw - 2 * pw_b, lh)
-            cajas.append((quien, t, min(maxw, w + 2 * pw_b), int(h + 2 * ph_b)))
+
+def _boton_apagar(L, x, y, d):
+    """La × que apaga la charla: su zona y su dibujo (y relativo al bloque)."""
+    L.zona("apagar_charla", "btn", (x - Si(4), L.y + y - Si(4), d + Si(8), d + Si(8)), foco=False)    # igual que F12 o "chau Lexa"
+
+    def fn(cr, ui, yb):
+        hov = ui.get("hover") == "apagar_charla"
+        W.rect_redondo(cr, x, yb + y, d, d, d / 2, C.RELLENO)
+        W.hover_suave(cr, x, yb + y, d, d, d / 2, hov)
+        i = Si(13)
+        iconos.dibujar(cr, "x", x + (d - i) / 2, yb + y + (d - i) / 2, i, TXT if hov else C.C2)
+    return fn
+
+
+def _charla_abierta(t, cr=None):
+    """La respuesta completa, toda en color pleno y con aire para leer. Si es larguísima el panel se ensancha."""
+    d, px, pad, xi = Si(22), Si(15), Si(14), Si(18)
+    for w in (CHARLA_ABIERTA_W, M.PW):
+        L = base.Layout("charla", w, cr)
+        xb = L.w - Si(12) - d
+        ancho = xb - Si(12) - xi
+
+        def lay(cr):
+            lo = TX.layout(cr, t, px, 400, False, False, ancho) if TX.HAY_PANGO else None
+            if lo is not None:
+                lo.set_line_spacing(1.3)
+            return lo
+        lo = lay(L.cr)
+        n = lo.get_line_count() if lo is not None else 6
+        alto = lo.get_pixel_size()[1] if lo is not None else _alto(L.cr, t, px, 400, ancho, 6)
+        if alto <= M.PH_MAX * .6:
+            break
+    tope = M.PH_MAX - 2 * pad - Si(8)
+    if alto > tope:                                  # no entra ni así: termina en puntos suspensivos
+        n = int(n * tope / alto)
+        alto = tope
+    chica = CHARLA_LIN * _paso(L.cr, Si(14), 500) + 2 * Si(10)            # nunca más baja que la tira: si no, el mouse queda afuera al abrirse
+    h = max(d, alto, math.ceil(chica - 2 * pad))
+    L.y = pad
+    apagar = _boton_apagar(L, xb, 0, d)
+
+    def fn(cr, m, ui, y):
+        lo = lay(cr)
+        if lo is None:
+            W.texto(cr, t, xi, y, px, TXT, 400, ancho, False, 6)
         else:
-            w, h = _medir_burbuja(cr, t, px, maxw, lh)
-            cajas.append((quien, t, min(maxw, w + 2), int(h)))
-    hc = Si(CHAT_ALTO)
-    gap = Si(10)
+            lo.set_height(-n)
+            lo.set_ellipsize(TX.Pango.EllipsizeMode.END)
+            cr.save()
+            cr.set_source_rgba(*TXT)
+            cr.move_to(xi, y + max(0, (h - alto) / 2))
+            TX.PangoCairo.show_layout(cr, lo)
+            cr.restore()
+            cr.new_path()
+        apagar(cr, ui, y)
+    L.bloque(h, fn, 0)
+    L.y += pad
+    L._pie = True
+    return L.fin()
 
-    def chat(cr, m, ui, y):
-        cr.save()
-        cr.rectangle(L.xi - Si(4), y, L.wi + Si(8), hc)
-        cr.clip()
-        cr.push_group()
-        yy = y + hc
-        for quien, t, w, h in reversed(cajas):
-            yy -= h
-            if quien == "vos":
-                x = L.xi + L.wi - w
-                r, re_ = Si(BURBUJA_R), Si(BURBUJA_R_ESQ)
-                cr.new_path()
-                cr.arc(x + w - r, yy + r, r, -math.pi / 2, 0)
-                cr.arc(x + w - re_, yy + h - re_, re_, 0, math.pi / 2)
-                cr.arc(x + r, yy + h - r, r, math.pi / 2, math.pi)
-                cr.arc(x + r, yy + r, r, math.pi, 1.5 * math.pi)
-                cr.close_path()
-                cr.set_source_rgba(*C.CAPA2)
-                cr.fill_preserve()
-                cr.set_source_rgba(1, 1, 1, .06)
-                cr.set_line_width(1)
-                cr.stroke()
-                W.texto(cr, t, x + pw_b, yy + ph_b, px, TXT, 400, maxw - 2 * pw_b, False, 6, lh)
-            elif t is None:
-                _tres_puntos(cr, L.xi + Si(2), yy + h / 2, ui.get("t", 0.0))
-            else:
-                W.texto(cr, t, L.xi + Si(2), yy, px, TXT, 400, maxw, False, 6, lh)
-            yy -= gap
-        cr.pop_group_to_source()
-        g = cairo.LinearGradient(0, y, 0, y + hc)         # los turnos viejos se desvanecen hacia arriba
-        g.add_color_stop_rgba(0, 0, 0, 0, 0)
-        g.add_color_stop_rgba(0.5, 0, 0, 0, 1)
-        g.add_color_stop_rgba(1, 0, 0, 0, 1)
-        cr.mask(g)
-        cr.restore()
-    L.bloque(hc, chat, Si(10))
 
-    hf, mb = Si(46), Si(34)
+def charla(datos, cr=None):
+    """Modo charla (2026-12-24): una tira chica, sin pestañas. Un solo mensaje, el último, en 1 o 2 renglones que van
+    subiendo mientras se habla, y una × para apagar. Pensando = tres puntitos. El estado lo dice la barra, arriba.
+    Con el mouse encima (`abierta`) se ve la última respuesta de Lexa completa."""
+    if datos.get("abierta") and respuesta_de(datos):
+        return _charla_abierta(respuesta_de(datos), cr)
+    L = base.Layout("charla", CHARLA_W, cr)
+    cr = L.cr
+    turnos = turnos_de(datos)
+    quien, t = turnos[-1] if turnos else ("", "")
+    pensando = bool(datos.get("pensando"))
+    d, px, pad = Si(22), Si(14), Si(10)
+    xi = Si(16)
+    xb = L.w - Si(10) - d
+    ancho = xb - Si(10) - xi
+    lh = _paso(cr, px, 500)
+    lo = TX.layout(cr, t, px, 500, False, False, ancho) if TX.HAY_PANGO and t and not pensando else None
+    n = max(1, min(CHARLA_LIN, lo.get_line_count())) if lo is not None else 1
+    h = max(d, n * lh)
+    L.y = pad
+    apagar = _boton_apagar(L, xb, (h - d) / 2, d)
 
-    def campo(cr, m, ui, y):
-        W.rect_redondo(cr, L.xi, y, L.wi, hf, hf / 2, C.con_alfa((1, 1, 1), .07))
-        W.rect_redondo(cr, L.xi + 1, y + 1, L.wi - 2, hf - 2, hf / 2 - 1, C.CAPA2)
-        W.texto(cr, "Escribile o hablale", L.xi + Si(16), y + (hf - W.medir(cr, "Ag", Si(16), 400)[1]) / 2, Si(16), C.C3, 400, L.wi - Si(70))
-        cx_, cy_ = L.xi + L.wi - Si(6) - mb / 2, y + hf / 2
-        W.circulo(cr, cx_, cy_, mb / 2, C.RELLENO)
-        s_ = Si(18)
-        iconos.dibujar(cr, "mic", cx_ - s_ / 2, cy_ - s_ / 2, s_, C.C2)
-    yc = L.bloque(hf, campo, Si(14))
-    L.zona("chat_mic", "btn", (L.xi, yc, L.wi, hf), foco=False)     # el campo entero abre el modo charla (hablás o esperás)
-    _con_tira(L, datos, "charla")
+    def fn(cr, m, ui, y):
+        yt = y + (h - n * lh) / 2
+        if pensando:
+            _tres_puntos(cr, xi, y + h / 2, ui.get("t", 0.0))
+        elif not t:
+            W.texto(cr, "Te escucho", xi, yt, px, C.C3, 400, ancho)
+        elif quien == "vos":
+            subtitulos(cr, xi, yt, t, len(t.split()), px, ancho, n, lh, 500)      # a la vista, siempre lo último que dijiste
+        else:
+            p_ = datos.get("palabra")
+            if p_ is None and datos.get("ts"):
+                p_ = max(0.0, (ui.get("ahora", time.time()) - float(datos["ts"]) - 0.3) * PALABRAS_POR_SEG)
+            subtitulos(cr, xi, yt, t, p_, px, ancho, n, lh, 500)
+        apagar(cr, ui, y)
+    L.bloque(h, fn, 0)
+    L.y += pad
+    L._pie = True
     return L.fin()
 
 
@@ -1097,8 +1168,7 @@ def musica(datos, cr=None):
             else:
                 W.circulo(cr, x + d / 2, cy, d / 2, C.FILETE2)
                 W.circulo(cr, x + d / 2, cy, d / 2 - 1, C.con_alfa(C.INV[:3], .55))
-            if ui.get("hover") == id_ and not prim:
-                W.circulo(cr, x + d / 2, cy, d / 2, C.HOVER)
+            W.hover_suave(cr, x, cy - d / 2, d, d, d / 2, ui.get("hover") == id_ and not prim)
             _icono_mando(cr, ic, x + d / 2, cy, C.INV if prim else TXT)
             x += d + Si(8)
         lh = int(T12 * 1.4)
@@ -1114,6 +1184,30 @@ def musica(datos, cr=None):
         L.bloque(int(T12 * 1.4), lambda cr, m, ui, y: W.texto(cr, pie, L.xi, y, T12, C.C3, 400, L.wi, True))
     _con_tira(L, datos, "musica")
     return L.fin()
+
+
+def no_molestar_puesto():
+    return os.path.exists(os.environ.get("VOZ_MODO_CLASE") or os.path.expanduser("~/.cache/voz/modo-clase"))
+
+
+def _no_molestar(L):
+    """Renglón con interruptor en la pestaña Más: toda la fila se toca."""
+    cr, x, w = L.cr, L.xi, L.wi
+    h, sw, sh = Si(48), Si(34), Si(20)
+    L.zona("nomolestar", "btn", (x, L.y, w, h), foco=False)
+
+    def fn(cr, m, ui, y):
+        on = no_molestar_puesto()
+        W.rect_redondo(cr, x, y, w, h, Si(12), C.con_alfa(TXT, .05))
+        W.hover_suave(cr, x, y, w, h, Si(12), ui.get("hover") == "nomolestar")
+        W.texto(cr, "No molestar", x + Si(14), y + Si(7), T14, TXT, 600, w * .6)
+        W.texto(cr, "Lexa no habla en voz alta" if on else "Apagado: Lexa habla en voz alta", x + Si(14), y + Si(7) + int(T14 * 1.4), T12, C.C2, 400, w * .7)
+        k = anim.nivel("nomolestar", on, .2, .2)
+        sx, sy = x + w - Si(14) - sw, y + (h - sh) / 2
+        W.rect_redondo(cr, sx, sy, sw, sh, sh / 2, C.con_alfa(TXT, .16))
+        W.rect_redondo(cr, sx, sy, sw, sh, sh / 2, C.con_alfa(LAV, .85 * k))
+        W.circulo(cr, sx + sh / 2 + (sw - sh) * k, sy + sh / 2, sh / 2 - Si(2.5), (1, 1, 1, .8 + .2 * k))
+    L.bloque(h, fn)
 
 
 def capacidades(datos, cr=None):
@@ -1132,7 +1226,8 @@ def capacidades(datos, cr=None):
         y = L.y
         for c, g in enumerate(fila):
             for k, it in enumerate(g.get("items") or []):
-                L.zona("ir:" + str(it.get("id")), "btn", (L.xi + c * (cw + gx), y + h3 + k * hb, cw, hb), foco=False, menu=it.get("id"))
+                if it.get("abre"):
+                    L.zona("ir:" + str(it.get("id")), "btn", (L.xi + c * (cw + gx) - Si(8), y + h3 + k * hb, cw + Si(16), hb), foco=False, menu=it["abre"])
 
         def fn(cr, m, ui, y, fila=fila):
             for c, g in enumerate(fila):
@@ -1144,14 +1239,14 @@ def capacidades(datos, cr=None):
                     cr.set_source_rgba(*C.FILETE)
                     cr.rectangle(x, yy, cw, 1)
                     cr.fill()
-                    W.texto(cr, str(it.get("titulo", "")), x, yy + Si(8), T14, TXT, 600, cw)
-                    if hov:
-                        tw = W.medir(cr, str(it.get("titulo", "")), T14, 600)[0]
-                        cr.set_source_rgba(*C.FILETE2)
-                        cr.rectangle(x, yy + Si(8) + l14 - 2, min(tw, cw), 1)
-                        cr.fill()
+                    if it.get("abre"):
+                        W.hover_suave(cr, x - Si(8), yy + 1, cw + Si(16), hb - 1, W.R_SEL, hov)
+                    W.texto(cr, str(it.get("titulo", "")), x, yy + Si(8), T14, TXT, 600, cw - Si(20))
+                    if it.get("abre"):
+                        iconos.dibujar(cr, "chev", x + cw - Si(12), yy + (hb - Si(12)) / 2, Si(12), TXT if hov else C.C3)
                     W.texto(cr, str(it.get("ejemplo", "")), x, yy + Si(8) + l14 + Si(2), T12, C.C2, 400, cw)
         L.bloque(alto, fn, gy)
+    _no_molestar(L)
     _con_tira(L, datos, "mas")
     return L.fin()
 
@@ -1380,284 +1475,317 @@ def ruta(datos, cr=None):
     return L.fin()
 
 
-def _selector_juegos(L, actual):
-    """Fila de píldoras para elegir el juego (zonas g:<modo>)."""
-    cr = L.cr
-    h, gap, pad = Si(30), Si(6), Si(14)
-    xs, x = [], L.xi
-    for id_, nombre in JG.MODOS:
-        w = W.medir(cr, nombre, T14, 500)[0] + 2 * pad
-        xs.append((id_, nombre, x, w))
-        x += w + gap
-    y0 = L.y
-    for id_, nombre, x, w in xs:
-        L.zona("g:" + id_, "btn", (x, y0, w, h), foco=False)
+JUEGO_H = Si(260)          # todos los juegos miden lo mismo: al cambiar de juego el panel no salta
+JUEGO_SUB = {"memoria": "Encontrá los pares en pocas jugadas",
+             "trivia": "Cinco preguntas por ronda", "calculo": "Sin reloj: mantené la racha"}
 
-    def fn(cr, m, ui, y):
-        for id_, nombre, x, w in xs:
-            act = id_ == actual
-            if act:
-                W.claro(cr, x, y, w, h, W.R_SEL)
-            elif ui.get("hover") == "g:" + id_:
-                W.rect_redondo(cr, x, y, w, h, W.R_SEL, C.HOVER)
-            tw, th = W.medir(cr, nombre, T14, 500)
-            W.texto(cr, nombre, x + pad, y + (h - th) / 2, T14, C.SOBRE_CLARO if act else C.C2, 500, w - pad)
-    L.bloque(h, fn, Si(12))
+
+def _carta(cr, x, y, cel, figura, k, hecha, hover, pop=1.0, entra=1.0, mal=0.0):
+    """Carta de Memoria. mal: 0..1, las dos que no coinciden se ponen en negro antes de taparse. k = 0 boca abajo, 1 boca arriba; en el medio se angosta (gira). pop: 0..1 desde que se hizo el par."""
+    sx = max(.02, abs(math.cos(math.pi * k)))
+    frente = k > .5
+    z = (1 + .09 * math.sin(math.pi * pop)) * (.86 + .14 * entra)
+    cxm, cym = x + cel / 2, y + cel / 2
+    cr.save()
+    cr.translate(cxm, cym)
+    cr.scale(sx * z, z)
+    cr.translate(-cxm, -cym)
+    r_ = Si(12)
+    if frente:
+        W.rect_redondo(cr, x, y, cel, cel, r_, C.con_alfa(figuras.COLOR.get(figura, TXT), (.10 if hecha else .20) * (1 - mal)))
+        if mal > .01:
+            W.rect_redondo(cr, x, y, cel, cel, r_, (0, 0, 0, mal))
+            W.filete_in(cr, x, y, cel, cel, r_, .22 * mal)
+        t = cel * .66
+        figuras.dibujar(cr, figura, x + (cel - t) / 2, y + (cel - t) / 2, t, .55 if hecha and pop >= 1 else 1.0 - .6 * mal)
+    else:
+        W.rect_redondo(cr, x, y, cel, cel, r_, C.con_alfa(TXT, .09 * entra))
+        h = anim.nivel(("carta-h", round(x), round(y)), hover)
+        W.rect_redondo(cr, x, y, cel, cel, r_, C.con_alfa(TXT, .08 * h))
+        W.circulo(cr, cxm, cym, Si(2.5), C.con_alfa(TXT, (.16 + .3 * h) * entra))
+    cr.restore()
+
+
+def _lado_juego(L, cr, x, w, y0, dice, filas, boton, pares):
+    """Columna derecha: nivel, mensaje, datos de la partida y el botón abajo. Devuelve su dibujo y deja sus zonas."""
+    lh, hf, hn, m = int(T16 * 1.4), Si(30), Si(32), Si(3)
+    bw = min(w, W.medir(cr, boton, T14, 600)[0] + 2 * Si(16))
+    on = (w - 2 * m) / len(JG.NIVELES)
+    for i, n in enumerate(JG.NIVELES):
+        L.zona("n:%d" % n, "btn", (x + m + i * on, y0, on, hn), foco=False)
+    L.zona("otra", "btn", (x, y0 + JUEGO_H - W.BTN_H, bw, W.BTN_H), foco=False)
+
+    def fn(cr, ui, y, prim=False):
+        hov = next((i for i, n in enumerate(JG.NIVELES) if ui.get("hover") == "n:%d" % n), None)
+        W.segmentado(cr, x, y, w, hn, [str(n) for n in JG.NIVELES], JG.NIVELES.index(pares) if pares in JG.NIVELES else 0, hover=hov)
+        W.texto(cr, dice, x, y + hn + Si(12), T16, TXT, 500, w, False, 2, lh)
+        yy = y + JUEGO_H - W.BTN_H - Si(16) - hf * len(filas)
+        for et, val, col in filas:
+            cr.set_source_rgba(*C.FILETE)
+            cr.rectangle(x, yy, w, 1)
+            cr.fill()
+            W.texto(cr, et, x, yy + (hf - W.medir(cr, et, T14, 400)[1]) / 2, T14, C.C2, 400, w)
+            W.texto_der(cr, val, x + w, yy + (hf - W.medir(cr, val, T14, 600)[1]) / 2, T14, col, 600)
+            yy += hf
+        W.btn(cr, x, y + JUEGO_H - W.BTN_H, bw, W.BTN_H, boton, prim, ui.get("hover") == "otra")
+    return fn
+
+
+def _fila_record(datos):
+    r = datos.get("record")
+    return ("Récord nuevo" if datos.get("nuevo_record") else "Récord", str(r) if r else "Todavía no hay", LAV if datos.get("nuevo_record") else TXT)
 
 
 def juego(datos, cr=None):
-    modo = str(datos.get("modo_juego") or "tres")
-    if modo in ("memoria", "trivia", "calculo"):
-        return _juego_otro(modo, datos, cr)
-    L = base.Layout("juego", Si(520), cr)
+    modo = str(datos.get("modo_juego") or "")
+    if modo not in JUEGO_SUB:
+        datos = JG.nuevo(JG.MODOS[0][0])
+        modo = datos["modo_juego"]
+    L = base.Layout("juego", M.PW, cr)
     cr = L.cr
-    L.cabecera("Tres en raya", str(datos.get("dato") or "Vos sos X, ella O"))
-    _selector_juegos(L, "tres")
-    cel = Si(56)
-    tab = [str(c) for c in (datos.get("tablero") or [])][:9]
-    tab += [""] * (9 - len(tab))
-    gana = list(datos.get("gana") or [])
-    fin = bool(gana) or all(tab)
-    gap = Si(24)
-    xr = L.xi + 3 * cel + gap
-    wr = L.xi + L.wi - xr
-    dice = str(datos.get("dice") or "")
-    mar = datos.get("marcador") or {}
-    meta = "Vos %d · Lexa %d · empates %d" % (mar.get("v", 0), mar.get("l", 0), mar.get("e", 0))
-    bt = "Otra partida"
-    bw = W.medir(cr, bt, T14, 600)[0] + 2 * Si(16)
-    lh = int(T16 * 1.4)
-    hd = max(Si(44), _alto(cr, dice, T16, 400, wr, 3, lh))
-    hm = int(T12 * 1.4)
-    hr = hd + Si(16) + hm + Si(16) + W.BTN_H
-    H = max(3 * cel, hr)
+    L.cabecera("Juegos", JUEGO_SUB[modo])
+    ids = [i for i, _ in JG.MODOS]
+    _seg(L, "g:", [n for _, n in JG.MODOS], ids.index(modo), ids)
+    {"memoria": _juego_memoria, "trivia": _juego_trivia, "calculo": _juego_calculo}[modo](L, datos)
+    _con_tira(L, datos, "juegos")
+    return L.fin()
+
+
+def _juego_memoria(L, datos):
+    cr, gap = L.cr, Si(8)
+    cartas, vistas, hechas = (list(datos.get(k) or []) for k in ("cartas", "vistas", "hechas"))
+    figs = list(datos.get("figs") or JG.FIGURAS)
+    pares = JG.memoria_pares(datos)
+    cols = max(4, math.ceil(len(cartas) / 4))         # siempre 4 filas: 4, 5 o 6 columnas
+    cel = min((JUEGO_H - 3 * gap) / 4, (L.wi - Si(28) - Si(156) - (cols - 1) * gap) / cols)
+    ancho, arr = cols * cel + (cols - 1) * gap, (JUEGO_H - 4 * cel - 3 * gap) / 2
+    mano = "".join(cartas) + figs[0]                  # identifica el reparto: al empezar otra partida ninguna carta se da vuelta a la vista
+    y0, xr = L.y, L.xi + ancho + Si(28)
+    pos = [(L.xi + (i % cols) * (cel + gap), arr + (i // cols) * (cel + gap)) for i in range(len(cartas))]
+    for i, (x, dy) in enumerate(pos):
+        if i not in hechas and i not in vistas:
+            L.zona("m:%d" % i, "btn", (x, y0 + dy, cel, cel), foco=False)
+    fin, errada = JG.terminado(datos), len(vistas) == 2
+    lado = _lado_juego(L, cr, xr, L.xi + L.wi - xr, y0, str(datos.get("dice") or ""),
+                       [("Pares", "%d de %d" % (len(hechas) // 2, len(cartas) // 2), TXT),
+                        ("Jugadas", str(datos.get("jugadas", 0)), TXT), _fila_record(datos)],
+                       "Otra partida" if fin else "Empezar de nuevo", pares)
 
     def fn(cr, m, ui, y):
-        for i in range(9):
-            cx0, cy0 = L.xi + (i % 3) * cel, y + (H - 3 * cel) / 2 + (i // 3) * cel
-            if i in gana:
-                cr.set_source_rgba(*C.RELLENO)
-                cr.rectangle(cx0, cy0, cel, cel)
-                cr.fill()
-            elif not tab[i] and not fin and ui.get("hover") == "c:%d" % i:
-                cr.set_source_rgba(*C.HOVER)
-                cr.rectangle(cx0, cy0, cel, cel)
-                cr.fill()
-            cr.set_source_rgba(*C.FILETE2)
-            if i % 3 != 2:
-                cr.rectangle(cx0 + cel - 1, cy0, 1, cel)
-            if i < 6:
-                cr.rectangle(cx0, cy0 + cel - 1, cel, 1)
-            cr.fill()
-            if tab[i]:
-                s = tab[i].upper()
-                tw, th = W.medir(cr, s, Si(24), 500)
-                W.texto(cr, s, cx0 + (cel - tw) / 2, cy0 + (cel - th) / 2, Si(24), LAV if s == "O" else TXT, 500, cel)
-        yy = y + (H - hr) / 2
-        W.texto(cr, dice, xr, yy, T16, TXT, 400, wr, False, 3, lh)
-        W.texto(cr, meta, xr, yy + hd + Si(16), T12, C.C3, 400, wr, True)
-        W.btn(cr, xr, yy + hd + Si(16) + hm + Si(16), bw, W.BTN_H, bt, False, ui.get("hover") == "otra")
-    y = L.bloque(H, fn)
-    if not fin:
-        for i in range(9):
-            if not tab[i]:
-                L.zona("c:%d" % i, "btn", (L.xi + (i % 3) * cel, y + (H - 3 * cel) / 2 + (i // 3) * cel, cel, cel), foco=False)
-    L.zona("otra", "btn", (xr, y + (H - hr) / 2 + hd + Si(16) + hm + Si(16), bw, W.BTN_H), foco=False)
-    _con_tira(L, datos, "")
-    return L.fin()
+        for i, (x, dy) in enumerate(pos):
+            k = anim.nivel(("carta", mano, i), i in vistas or i in hechas, .26, .24)
+            pop = anim.cambio(("par", i), (mano, i in hechas), .42) if i in hechas else 1.0
+            if i not in hechas:
+                anim.cambio(("par", i), (mano, False), 0.01)
+            entra = anim.cambio(("reparto", i), mano, .16 + .025 * i)
+            _carta(cr, x, y + dy, cel, figs[JG.SIMBOLOS.index(cartas[i])], k, i in hechas, ui.get("hover") == "m:%d" % i, pop, entra,
+                   anim.nivel(("carta-mal", mano, i), errada and i in vistas, .3, .01) if i not in hechas else 0.0)
+        lado(cr, ui, y, fin)
+    L.bloque(JUEGO_H, fn)
 
 
-def _juego_otro(modo, datos, cr=None):
-    """Memoria, Trivia y Cálculo relámpago (lógica en juegos.py)."""
-    L = base.Layout("juego", Si(520), cr)
-    cr = L.cr
-    nombre = dict(JG.MODOS)[modo]
-    meta = ""
-    if modo == "memoria":
-        meta = "Jugadas %d · Pares %d de %d" % (datos.get("jugadas", 0), len(datos.get("hechas") or []) // 2, len(datos.get("cartas") or []) // 2)
-    elif modo == "trivia":
-        meta = "Pregunta %d de %d · %d punto%s" % (min(datos.get("pos", 0) + 1, len(datos.get("ids") or [1])), len(datos.get("ids") or []), datos.get("puntos", 0), "" if datos.get("puntos", 0) == 1 else "s")
+def _anillo(cr, cx, cy, r, f, ancho, col):
+    """Anillo de avance: pista tenue y arco redondeado hasta f (0..1), desde arriba."""
+    cr.save()
+    cr.set_line_width(ancho)
+    cr.set_line_cap(1)
+    cr.new_path()
+    cr.arc(cx, cy, r, 0, 2 * math.pi)
+    cr.set_source_rgba(*C.con_alfa(TXT, .10))
+    cr.stroke()
+    if f > .003:
+        cr.arc(cx, cy, r, -math.pi / 2, -math.pi / 2 + 2 * math.pi * min(1.0, f))
+        cr.set_source_rgba(*col)
+        cr.stroke()
+    cr.restore()
+
+
+def _cierre_ronda(cr, L, y, k, f, centro, titulo, lineas):
+    """Fin de ronda: anillo que se llena con el puntaje adentro y, al lado, el título y los datos."""
+    r = Si(58)
+    cxa, cya = L.xi + r + Si(8), y + (JUEGO_H - W.BTN_H - Si(12)) / 2
+    _anillo(cr, cxa, cya, r, f * k, Si(8), LAV)
+    tw, th = W.medir(cr, centro, Si(34), 600)
+    W.texto(cr, centro, cxa - tw / 2, cya - th / 2, Si(34), TXT, 600, 2 * r)
+    xt, lh = cxa + r + Si(32), int(T16 * 1.55)
+    yt = cya - (Si(34) + lh * len(lineas)) / 2
+    W.texto(cr, titulo, xt, yt, Si(24), TXT, 600, L.xi + L.wi - xt)
+    for i, s in enumerate(lineas):
+        W.texto(cr, s, xt, yt + Si(38) + i * lh, T16, C.C2, 400, L.xi + L.wi - xt)
+
+
+def _entra(cr, k, dx, fn):
+    """Dibuja fn corriéndose dx px hacia su lugar mientras aparece (k 0..1)."""
+    if k >= 1:
+        return fn()
+    cr.save()
+    cr.translate(dx * (1 - k), 0)
+    cr.push_group()
+    fn()
+    cr.pop_group_to_source()
+    cr.paint_with_alpha(k)
+    cr.restore()
+
+
+def _boton_ronda(L, cr, y0, id_, t):
+    """Botón principal abajo a la derecha, con su zona. Devuelve su dibujo."""
+    bw = W.medir(cr, t, T14, 600)[0] + 2 * Si(16)
+    x, dy = L.xi + L.wi - bw, JUEGO_H - W.BTN_H
+    L.zona(id_, "btn", (x, y0 + dy, bw, W.BTN_H), foco=False)
+    return lambda cr, y, ui: W.btn(cr, x, y + dy, bw, W.BTN_H, t, True, ui.get("hover") == id_)
+
+
+def _texto_pie(cr, L, y, s, col=None, icono=None, peso=400):
+    yb, d = y + JUEGO_H - W.BTN_H, Si(18)
+    x = L.xi
+    if icono:
+        iconos.dibujar(cr, icono, x, yb + (W.BTN_H - d) / 2, d, col or C.C2)
+        x += d + Si(8)
+    W.texto(cr, s, x, yb + (W.BTN_H - W.medir(cr, "Ag", T14, peso)[1]) / 2, T14, col or C.C2, peso, L.wi * .66)
+
+
+def _num_tecla(cr, i, xd, cy):
+    """El número de la tecla que elige esa opción, tenue, con el borde derecho en xd."""
+    s = str(i + 1)
+    W.texto_der(cr, s, xd, cy - W.medir(cr, s, T12, 500, mono=True)[1] / 2, T12, C.con_alfa(TXT, .34), 500, True)
+
+
+def _opcion(cr, x, y, w, h, bien, mal, contestada, hover, clave):
+    """Fondo de una opción de Trivia o Cálculo: lavanda la correcta, negro con filete la que erraste, tenues las demás."""
+    v = anim.nivel(("op", clave), contestada, .22, .01)
+    if mal and not bien:
+        W.rect_redondo(cr, x, y, w, h, Si(12), C.con_alfa(TXT, .07 * (1 - v)))
+        W.rect_redondo(cr, x, y, w, h, Si(12), (0, 0, 0, v))
+        W.filete_in(cr, x, y, w, h, Si(12), .22 * v)
     else:
-        meta = "Aciertos %d de %d · Racha %d" % (datos.get("puntos", 0), datos.get("total", 0), datos.get("racha", 0))
-    L.cabecera(nombre, meta)
-    _selector_juegos(L, modo)
-    dice = str(datos.get("dice") or "")
-    lh = int(T16 * 1.4)
-    fill = C.RELLENO
-    if modo == "memoria":
-        cartas, vistas, hechas = list(datos.get("cartas") or []), list(datos.get("vistas") or []), list(datos.get("hechas") or [])
-        cel, gap = Si(48), Si(8)
-        xr = L.xi + 4 * cel + 3 * gap + Si(24)
-        wr = L.xi + L.wi - xr
-        H = 4 * cel + 3 * gap
-        bt = "Otra partida"
-        bw = W.medir(cr, bt, T14, 600)[0] + 2 * Si(16)
-        y = L.y
-        for i in range(len(cartas)):
-            if i not in hechas and i not in vistas:
-                L.zona("m:%d" % i, "btn", (L.xi + (i % 4) * (cel + gap), y + (i // 4) * (cel + gap), cel, cel), foco=False)
-        L.zona("otra", "btn", (xr, y + H - W.BTN_H, bw, W.BTN_H), foco=False)
+        W.rect_redondo(cr, x, y, w, h, Si(12), C.con_alfa(LAV, .07 + .21 * v) if bien else C.con_alfa(TXT, .07 - .035 * v))
+    W.hover_suave(cr, x, y, w, h, Si(12), hover and not contestada)
+    return v
 
-        def fn(cr, m, ui, y):
-            for i, c in enumerate(cartas):
-                cx0, cy0 = L.xi + (i % 4) * (cel + gap), y + (i // 4) * (cel + gap)
-                vis, hec = i in vistas, i in hechas
-                col = C.con_alfa(LAV[:3], .16) if hec else (C.HOVER if ui.get("hover") == "m:%d" % i else fill)
-                W.rect_redondo(cr, cx0, cy0, cel, cel, Si(10), col)
-                if vis or hec:
-                    tw, th = W.medir(cr, c, Si(22), 500)
-                    W.texto(cr, c, cx0 + (cel - tw) / 2, cy0 + (cel - th) / 2, Si(22), LAV if hec else TXT, 500, cel)
-            W.texto(cr, dice, xr, y, T16, TXT, 400, wr, False, 3, lh)
-            W.btn(cr, xr, y + H - W.BTN_H, bw, W.BTN_H, bt, False, ui.get("hover") == "otra")
-        L.bloque(H, fn)
-    elif modo == "trivia":
-        fin = bool(datos.get("fin"))
-        resp = datos.get("resp")
+
+def _racha(cr, L, y, n):
+    """La racha en grande, con cinco puntos que se van llenando."""
+    s = str(n)
+    W.texto(cr, s, L.xi, y, Si(26), TXT, 600, L.wi, True)
+    xp = L.xi + W.medir(cr, s, Si(26), 600, mono=True)[0] + Si(8)
+    W.texto(cr, "de racha", xp, y + W.medir(cr, "0", Si(26), 600)[1] - W.medir(cr, "Ag", T14, 400)[1] - Si(4), T14, C.C3, 400, 200)
+    for i in range(5):
+        v = anim.nivel(("racha", i), i < min(5, n), .2, .2)
+        W.circulo(cr, L.xi + Si(3) + i * Si(12), y + Si(42), Si(3), C.con_alfa(TXT, .14))
+        if v > .01:
+            W.circulo(cr, L.xi + Si(3) + i * Si(12), y + Si(42), Si(3) * v, LAV)
+
+
+def _juego_trivia(L, datos):
+    cr, y0 = L.cr, L.y
+    fin, resp = bool(datos.get("fin")), datos.get("resp")
+    n, pos, pts = len(datos.get("ids") or [1]), int(datos.get("pos") or 0), int(datos.get("puntos") or 0)
+    hist, rec, racha = list(datos.get("hist") or []), datos.get("record"), int(datos.get("racha") or 0)
+    q, ops, ok = ("", [], -1) if fin else JG.trivia_vista(datos)
+    cat, ic = ("", "") if fin else JG.trivia_categoria(datos)
+    rep = not fin and JG.trivia_es_repaso(datos)
+    gap, oh = Si(8), Si(48)
+    ow = (L.wi - gap) / 2
+    yo = JUEGO_H - W.BTN_H - Si(14) - 2 * oh - gap
+    pos_op = [(L.xi + (i % 2) * (ow + gap), yo + (i // 2) * (oh + gap)) for i in range(len(ops))]
+    if not fin and resp is None:
+        for i, (x, dy) in enumerate(pos_op):
+            L.zona("t:%d" % i, "btn", (x, y0 + dy, ow, oh), foco=False)
+    boton = None
+    if fin:
+        boton = _boton_ronda(L, cr, y0, "sig", "Otra ronda")
+    elif resp is not None and not datos.get("sigue_en"):         # si acertaste, la siguiente llega sola
+        boton = _boton_ronda(L, cr, y0, "sig", "Ver resultado" if pos + 1 >= n else "Siguiente")
+
+    def pregunta(cr, ui, y):
+        d = Si(18)
+        iconos.dibujar(cr, ic, L.xi, y + Si(18), d, LAV)
+        W.texto(cr, cat + (" · Repaso" if rep else ""), L.xi + d + Si(8), y + Si(18) + (d - W.medir(cr, cat, T14, 500)[1]) / 2, T14, LAV, 500, L.wi)
+        W.texto(cr, q, L.xi, y + Si(46), Si(22), TXT, 600, L.wi, False, 2, int(Si(22) * 1.3))
+        for i, (x, dy) in enumerate(pos_op):
+            bien, mal = resp is not None and i == ok, resp is not None and i == resp and i != ok
+            v = _opcion(cr, x, y + dy, ow, oh, bien, mal, resp is not None, ui.get("hover") == "t:%d" % i, i)
+            ct = TXT if bien else C.con_alfa(TXT, 1 - .6 * v)
+            W.texto(cr, ops[i], x + Si(16), y + dy + (oh - W.medir(cr, ops[i], T16, 500)[1]) / 2, T16, ct, 500, ow - Si(52))
+            if resp is None:
+                _num_tecla(cr, i, x + ow - Si(16), y + dy + oh / 2)
+            if bien or mal:      # además del color, un signo: se entiende sin distinguir los tonos
+                iconos.dibujar(cr, "check" if bien else "x", x + ow - Si(14) - d, y + dy + (oh - d) / 2, d, C.con_alfa(LAV if bien else TXT, v * (1 if bien else .6)))
+
+    def fn(cr, m, ui, y):
+        k = anim.cambio("trivia", "fin" if fin else (datos["ids"][0], pos), .55 if fin else .3)
+        w = (L.wi - (n - 1) * Si(4)) / n
+        for i in range(n):              # avance de la ronda: un tramo por pregunta, lavanda si acertaste
+            c = (LAV if hist[i] else C.con_alfa(TXT, .55)) if i < len(hist) else C.con_alfa(TXT, .34 if i == pos else .12)
+            W.rect_redondo(cr, L.xi + i * (w + Si(4)), y, w, Si(4), Si(2), c)
         if fin:
-            q, ops, ok = "", [], -1
+            tit = "Ronda perfecta" if pts == n else "Muy bien" if pts >= n - 1 else "Buena ronda" if pts * 2 >= n else "La próxima sale mejor"
+            _cierre_ronda(cr, L, y + Si(8), k, pts / n, "%d/%d" % (pts, n), tit,
+                          ["%d de %d correctas" % (pts, n), "Récord nuevo" if datos.get("nuevo_record") else "Récord: %d" % rec if rec else ""])
         else:
-            q, ops, ok = JG.trivia_vista(datos)
-        hq = _alto(cr, q, T16, 500, L.wi, 3, lh) if q else int(T20 * 1.4)
-        oh, ogap = Si(36), Si(8)
-        bt = "Otra ronda" if fin else "Siguiente"
-        bw = W.medir(cr, bt, T14, 600)[0] + 2 * Si(16)
-        H = hq + Si(12) + (0 if fin else 4 * oh + 3 * ogap + Si(12)) + W.BTN_H
-        y = L.y
-        yo = y + hq + Si(12)
-        if not fin and resp is None:
-            for i in range(4):
-                L.zona("t:%d" % i, "btn", (L.xi, yo + i * (oh + ogap), L.wi, oh), foco=False)
-        yb = y + H - W.BTN_H
-        if fin or resp is not None:
-            L.zona("sig", "btn", (L.xi + L.wi - bw, yb, bw, W.BTN_H), foco=False)
-
-        def fn(cr, m, ui, y):
-            if fin:
-                W.texto(cr, dice, L.xi, y, T20, TXT, 500, L.wi)
+            _entra(cr, k, Si(18), lambda: pregunta(cr, ui, y))
+            if resp is None:
+                _texto_pie(cr, L, y, "Pregunta %d de %d" % (pos + 1, n) + (" · Racha de %d" % racha if racha > 1 else ""), C.C3)
             else:
-                W.texto(cr, q, L.xi, y, T16, TXT, 500, L.wi, False, 3, lh)
-                for i, o in enumerate(ops):
-                    oy = y + hq + Si(12) + i * (oh + ogap)
-                    col = C.HOVER if (resp is None and ui.get("hover") == "t:%d" % i) else fill
-                    if resp is not None and i == ok:
-                        col = C.con_alfa(LAV[:3], .28)
-                    elif resp is not None and i == resp:
-                        col = C.con_alfa(C.PELIGRO[:3], .22)
-                    W.rect_redondo(cr, L.xi, oy, L.wi, oh, Si(10), col)
-                    th = W.medir(cr, o, T14, 400)[1]
-                    W.texto(cr, o, L.xi + Si(14), oy + (oh - th) / 2, T14, TXT, 400, L.wi - Si(28))
-            if fin or resp is not None:
-                if not fin:
-                    W.texto(cr, dice, L.xi, y + H - W.BTN_H + (W.BTN_H - W.medir(cr, dice, T14, 400)[1]) / 2, T14, C.C2, 400, L.wi - bw - Si(12))
-                W.btn(cr, L.xi + L.wi - bw, y + H - W.BTN_H, bw, W.BTN_H, bt, True, ui.get("hover") == "sig")
-        L.bloque(H, fn)
-    else:
-        a, b, op = datos.get("a", 0), datos.get("b", 0), datos.get("op", "+")
-        expr = "%s %s %s" % (a, op, b)
-        ops = list(datos.get("opciones") or [])
-        bh, gap = Si(52), Si(8)
-        he = Si(56)
-        H = he + Si(16) + bh + Si(12) + int(T16 * 1.4)
-        y = L.y
-        cw = (L.wi - 3 * gap) / 4
+                bien = resp == ok
+                _texto_pie(cr, L, y, str(datos.get("dice") or "") + ("" if bien else " Vuelve en %d días." % JG.DIAS_REPASO[0]),
+                           LAV if bien else C.C2, "check" if bien else "x", 500)
+        if boton:
+            boton(cr, y, ui)
+    L.bloque(JUEGO_H, fn)
+
+
+def _juego_calculo(L, datos):
+    """Cuentas sin reloj: arriba la racha y la mejor racha; al errar, tu opción queda en negro y se marca la correcta."""
+    cr, y0 = L.cr, L.y
+    resp = datos.get("resp")
+    expr = "%s %s %s" % (datos.get("a", 0), {"-": "−"}.get(datos.get("op"), datos.get("op", "+")), datos.get("b", 0))
+    ops = list(datos.get("opciones") or [])
+    gap, bh = Si(8), Si(60)
+    cw = (L.wi - 3 * gap) / 4
+    yo = JUEGO_H - W.BTN_H - Si(14) - bh
+    boton = _boton_ronda(L, cr, y0, "sig", "Siguiente") if resp is not None else None
+    if resp is None:
         for i in range(len(ops)):
-            L.zona("k:%d" % i, "btn", (L.xi + i * (cw + gap), y + he + Si(16), cw, bh), foco=False)
+            L.zona("k:%d" % i, "btn", (L.xi + i * (cw + gap), y0 + yo, cw, bh), foco=False)
+    racha, rec = (int(datos.get(c) or 0) for c in ("racha", "record"))
+    bien = datos.get("bien")
 
-        def fn(cr, m, ui, y):
-            tw, th = W.medir(cr, expr, Si(40), 500)
-            W.texto(cr, expr, L.xi + (L.wi - tw) / 2, y + (he - th) / 2, Si(40), TXT, 500, L.wi)
-            for i, o in enumerate(ops):
-                bx = L.xi + i * (cw + gap)
-                W.rect_redondo(cr, bx, y + he + Si(16), cw, bh, Si(12), C.HOVER if ui.get("hover") == "k:%d" % i else fill)
-                s_ = str(o)
-                tw, th = W.medir(cr, s_, Si(22), 500, True)
-                W.texto(cr, s_, bx + (cw - tw) / 2, y + he + Si(16) + (bh - th) / 2, Si(22), TXT, 500, cw, True)
-            W.texto(cr, dice, L.xi, y + he + Si(16) + bh + Si(12), T16, C.C2, 400, L.wi)
-        L.bloque(H, fn)
-    _con_tira(L, datos, "")
-    return L.fin()
+    def fn(cr, m, ui, y):
+        k = anim.cambio("calculo", (datos.get("puntos"), datos.get("total") if resp is None else "mal", expr), .2)
+        _racha(cr, L, y, racha)
+        if rec:
+            t = "Récord nuevo" if datos.get("nuevo_record") else "Mejor racha: %d" % rec
+            W.texto_der(cr, t, L.xi + L.wi, y + (Si(26) * 1.2 - W.medir(cr, "Ag", T14, 500)[1]) / 2, T14, LAV if datos.get("nuevo_record") else C.C3, 500)
 
-
-LINEAS_JUEGO = ((0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6))
-
-
-def juego_ganador(tab):
-    """Casillas de la línea ganadora ([] si no hay)."""
-    for a, b, c in LINEAS_JUEGO:
-        if tab[a] and tab[a] == tab[b] == tab[c]:
-            return [a, b, c]
-    return []
-
-
-def juego_lexa(tab):
-    """Jugada de Lexa (O): gana si puede, bloquea, centro, esquina, lado. None si no hay lugar."""
-    libres = [i for i in range(9) if not tab[i]]
-    for quien in ("O", "X"):
-        for i in libres:
-            t = list(tab)
-            t[i] = quien
-            if juego_ganador(t):
-                return i
-    for i in (4, 0, 2, 6, 8, 1, 3, 5, 7):
-        if i in libres:
-            return i
-    return None
-
-
-def juego_jugar(datos, i):
-    """Datos nuevos tras tocar la casilla i (X) y contestar Lexa (O). Sin cambios si la casilla está ocupada o terminó."""
-    d = copy_datos(datos)
-    tab = list(d.get("tablero") or [""] * 9)
-    tab += [""] * (9 - len(tab))
-    mar = dict(d.get("marcador") or {"v": 0, "l": 0, "e": 0})
-    if not (0 <= i < 9) or tab[i] or juego_ganador(tab) or all(tab):
-        return d
-    tab[i] = "X"
-    g = juego_ganador(tab)
-    if g:
-        mar["v"] = mar.get("v", 0) + 1
-        dice = "Ganaste. Revancha cuando quieras."
-    elif all(tab):
-        mar["e"] = mar.get("e", 0) + 1
-        dice = "Empate. ¿Otra?"
-    else:
-        j = juego_lexa(tab)
-        tab[j] = "O"
-        g = juego_ganador(tab)
-        if g:
-            mar["l"] = mar.get("l", 0) + 1
-            dice = "Gané yo. ¿Otra partida?"
-        elif all(tab):
-            mar["e"] = mar.get("e", 0) + 1
-            dice = "Empate. ¿Otra?"
+        def cuenta():
+            s = expr if resp is None else "%s = %s" % (expr, datos.get("res"))
+            tw, th = W.medir(cr, s, Si(58), 600)
+            W.texto(cr, s, L.xi + (L.wi - tw) / 2, y + Si(26) + (yo - Si(26) - th) / 2, Si(58), TXT, 600, L.wi)
+        _entra(cr, k, Si(20) if resp is None else 0, cuenta)
+        for i, o in enumerate(ops):
+            x = L.xi + i * (cw + gap)
+            ok, mal = resp is not None and o == datos.get("res"), resp == i
+            _opcion(cr, x, y + yo, cw, bh, ok, mal, resp is not None, ui.get("hover") == "k:%d" % i, ("cal", i))
+            if resp is None:
+                _num_tecla(cr, i, x + cw - Si(10), y + yo + Si(13))
+            tw, th = W.medir(cr, str(o), Si(24), 600)
+            col = TXT if ok else C.con_alfa(TXT, k if resp is None else .45)
+            W.texto(cr, str(o), x + (cw - tw) / 2, y + yo + (bh - th) / 2, Si(24), col, 600, cw)
+        if bien is None:
+            _texto_pie(cr, L, y, str(datos.get("dice") or ""), C.C3)
+        elif bien:
+            _texto_pie(cr, L, y, str(datos.get("previa") or datos.get("dice") or ""), LAV, "check", 500)
         else:
-            dice = "Tu turno."
-    return dict(d, tablero=tab, gana=g, dice=dice, marcador=mar)
-
-
-def juego_otra(datos):
-    d = copy_datos(datos)
-    return dict(d, tablero=[""] * 9, gana=[], dice="Empezá vos. Prometo no ser muy buena.")
+            _texto_pie(cr, L, y, str(datos.get("dice") or "") + " La racha vuelve a empezar.", C.C2, "x", 500)
+        if boton:
+            boton(cr, y, ui)
+    L.bloque(JUEGO_H, fn)
 
 
 def juego_reiniciar(datos, rng=None):
-    """Botón 'Otra partida / Otra ronda' de cada juego."""
-    modo = str((datos or {}).get("modo_juego") or "tres")
-    if modo == "tres":
-        return dict(juego_otra(datos), modo_juego="tres")
-    return JG.nuevo(modo, rng)
-
-
-def juego_modo(modo, datos=None, rng=None):
-    """Datos al elegir un juego en el selector."""
-    if modo == "tres":
-        return dict(juego_otra(datos or {}), modo_juego="tres")
-    return JG.nuevo(modo, rng)
-
-
-def copy_datos(d):
-    import copy
-    return copy.deepcopy(d or {})
+    """Botón 'Otra partida / Otra ronda' de cada juego (Memoria sigue en el mismo nivel)."""
+    return JG.nuevo((datos or {}).get("modo_juego") or JG.MODOS[0][0], rng, JG.memoria_pares(datos))
 
 
 def correo(datos, cr=None):
@@ -1687,7 +1815,7 @@ def correo(datos, cr=None):
         yb = y + hf - pad - W.BTN_H
         L.zona("responder", "btn", (L.xi + pad, yb, w1, W.BTN_H), foco=False)
         L.zona("importantes", "btn", (L.xi + pad + w1 + Si(8), yb, w2, W.BTN_H), foco=False, menu="correo")
-    otros = [x for x in (datos.get("otros") or []) if isinstance(x, dict)][:4]
+    otros = [x for x in (datos.get("otros") or []) if isinstance(x, dict)][:2 if f else 3]      # tres mails en total
     if otros:
         g = Si(12)
         hm = g + lh + Si(4) + lh + g
@@ -1887,8 +2015,7 @@ def mirar(datos, cr=None):
             VI._aro_carga(cr, nx, ny, t)
         W.texto(cr, titulo, L.xi + VI.CINTA_NUDO + Si(14), y + (hh - W.medir(cr, titulo, T12, 500, mono=True)[1]) / 2, T12, LAV, 500, L.wi - hx - Si(60) - VI.CINTA_NUDO - Si(14), True)
         xc = L.xi + L.wi - hx
-        if ui.get("hover") == "ojos_cerrar":
-            W.circulo(cr, xc + hx / 2, y + hh / 2, hx / 2, C.HOVER)
+        W.hover_suave(cr, xc, y + hh / 2 - hx / 2, hx, hx, hx / 2, ui.get("hover") == "ojos_cerrar")
         d = hx * .22
         cr.set_source_rgba(*C.C2)
         cr.set_line_width(max(1.5, Si(1.2)))

@@ -206,7 +206,7 @@ def test_gastos_unificados_groq_estimado_y_avisos():
         assert u["hoy"]["groq"] > 0
         # 1 h * 0.04
         assert abs(u["hoy"]["groq"] - 0.04) < 1e-9
-        assert u["hoy"]["claude_texto"] >= 2.39
+        assert u["hoy"]["ia"] >= 2.39
         assert u["mes_p"]["total"] > 50.0
         assert u["fraccion"] > 0.8
         assert any("80" in a or "presupuesto" in a.lower() for a in u["avisos"])

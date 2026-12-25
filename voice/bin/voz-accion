@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # Acciones de Lexa con texto libre. Los argumentos llegan en base64 url-safe (voz_clave.codificar),
 # así el shell nunca interpreta lo dictado.
-#   voz-accion mail CONTACTO ASUNTO CUERPO   borrador en Proton Mail (LibreWolf). NUNCA lo envía.
+#   voz-accion mail CONTACTO ASUNTO CUERPO   lo manda por Gmail si conectaste voz-mail y el contacto es exacto; si no,
+#                                            borrador en Proton Mail (LibreWolf), que mandás vos
 #   voz-accion documento TEXTO               documento nuevo de LibreOffice Writer en ~/Documents/Dictados
 import base64
 import difflib
@@ -74,15 +75,48 @@ def buscar_contacto(dicho):
     return candidatos[0] if len(candidatos) == 1 else None
 
 
+def contacto_seguro(dicho):
+    """Para mandar sin mostrar el borrador el nombre tiene que ser ese: completo, o el de pila si hay uno solo. Nada parecido."""
+    d = normalizar(dicho)
+    cs = cargar_contactos()
+    iguales = [c for c in cs if normalizar(c[0]) == d] or [c for c in cs if normalizar(c[0]).split()[:1] == [d]]
+    return iguales[0] if len(iguales) == 1 else None
+
+
+def mandar(contacto, asunto, cuerpo):
+    """True si ya no hay nada más que hacer (salió, o no se sabe); False: seguir con el borrador."""
+    c = contacto_seguro(contacto)
+    if not c or not cuerpo.strip():
+        return False
+    try:
+        from importlib.machinery import SourceFileLoader
+        vm = SourceFileLoader("voz_mail", os.path.join(os.path.dirname(os.path.realpath(__file__)), "voz-mail")).load_module()
+        if not vm.conectado():
+            return False
+        try:
+            vm.enviar(c[1], asunto, cuerpo)
+        except vm.Dudoso:
+            avisar(f"No sé si salió el mail para {c[0]}: fijate en Enviados de Gmail")
+            return True
+    except Exception as e:
+        print("voz-mail:", type(e).__name__, str(e)[:120], file=sys.stderr)
+        return False
+    avisar(f"Mail enviado a {c[0]}: {asunto}")
+    return True
+
+
 def mail(contacto, asunto, cuerpo):
+    if mandar(contacto, asunto, cuerpo):
+        return 0
     encontrado = buscar_contacto(contacto)
-    if not encontrado:
-        avisar(f"No tengo a «{contacto}» en contactos.txt (o hay más de uno con ese nombre)")
-        return 1
-    nombre, direccion = encontrado
+    # Sin contacto igual sirve el texto: el borrador se abre con el destinatario vacío (nunca se inventa una dirección).
+    nombre, direccion = encontrado or (contacto, "")
     mailto = f"mailto:{quote(direccion, safe='@')}?subject={quote(asunto, safe='')}&body={quote(cuerpo, safe='')}"
     subprocess.Popen(["setsid", "-f", "librewolf", PROTON_MAILTO + quote(mailto, safe="")])
-    avisar(f"Borrador para {nombre}: revisalo y apretá Enviar")
+    if encontrado:
+        avisar(f"Borrador para {nombre}: revisalo y apretá Enviar")
+    else:
+        avisar(f"Borrador listo. No tengo el mail de «{contacto}»: poné vos el destinatario")
     return 0
 
 

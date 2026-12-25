@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Pruebas de voz-mail y del envío en voz-accion: con un Google falso en 127.0.0.1, sin red y sin tocar el permiso real."""
+import base64, email, http.server, json, os, sys, tempfile, threading  # noqa: E401
+from importlib.machinery import SourceFileLoader
+
+sys.dont_write_bytecode = True
+AQUI = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, AQUI)
+T = tempfile.mkdtemp(prefix="voz-test-mail.")
+pedidos, responde = [], {"send": 200}
+
+
+class G(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        cuerpo = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        pedidos.append((self.path, cuerpo, self.headers.get("Authorization")))
+        cod = responde["send"] if "send" in self.path else 200
+        b = json.dumps({"id": "m1"} if "send" in self.path and cod == 200 else {"access_token": "nuevo", "expires_in": 3600} if cod == 200 else {"error": {"message": "x"}}).encode()
+        self.send_response(cod)
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def log_message(self, *_a):
+        pass
+
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), G)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+U = f"http://127.0.0.1:{srv.server_address[1]}"
+os.environ.update(HOME=T, XDG_DATA_HOME=T + "/d", XDG_CONFIG_HOME=T + "/c", XDG_STATE_HOME=T + "/s", FLOW_LEXA_TEST="1", FLOW_LEXA_DATA=T + "/d",
+                  FLOW_LEXA_GCAL_TOKEN_URL=U + "/token", FLOW_LEXA_GCAL_API_URL=U, GCAL_CLIENT_ID="id", GCAL_CLIENT_SECRET="s")
+vm = SourceFileLoader("voz_mail", os.path.join(AQUI, "voz-mail")).load_module()
+va = SourceFileLoader("voz_accion", os.path.join(AQUI, "voz-accion")).load_module()
+bien = mal = 0
+
+
+def prueba(n, esperado, obtenido):
+    global bien, mal
+    if esperado == obtenido:
+        bien += 1
+    else:
+        mal += 1
+        print(f"❌ {n}\n     esperado:  {esperado!r}\n     obtenido:  {obtenido!r}")
+
+
+g = vm._gcal()
+prueba("el permiso va en la carpeta de prueba", True, str(g.tokens_path()).startswith(T))
+if mal:
+    sys.exit("la prueba apuntaría a datos reales: freno")
+prueba("solo permiso de enviar", vm.PERMISO, g.SCOPE)
+prueba("archivo aparte del calendario", "mail.json", g.tokens_path().name)
+prueba("sin conectar", False, vm.conectado())
+va.CONTACTOS = vm.CONTACTOS = T + "/contactos.txt"
+prueba("sumar contacto", 0, vm.contacto("Ana Pérez", "ana@x.com"))
+prueba("repetido", 1, vm.contacto("ana pérez", "otra@x.com"))
+prueba("mail mal escrito", 1, vm.contacto("Beto", "beto arroba x"))
+vm.contacto("Juan Uno", "j1@x.com"), vm.contacto("Juan Dos", "j2@x.com")
+prueba("solo vos lo leés", 0o600, os.stat(vm.CONTACTOS).st_mode & 0o777)
+dichos = []
+va.avisar = dichos.append
+prueba("sin conectar: borrador", False, va.mandar("Ana", "Hola", "llego tarde"))
+g._guardar_tokens({"access_token": "viejo", "refresh_token": "r", "expira": "2020-01-01T00:00:00+00:00"})
+prueba("conectado", True, vm.conectado())
+prueba("manda", True, va.mandar("ana", "Hola", "Llego a las 8, ¿dale?"))
+m = email.message_from_bytes(base64.urlsafe_b64decode(json.loads(pedidos[-1][1])["raw"]))
+prueba("a quién y qué", ("ana@x.com", "Hola", "Llego a las 8, ¿dale?"), (m["To"], m["Subject"], m.get_payload(decode=True).decode().strip()))
+prueba("renueva el permiso vencido", "Bearer nuevo", pedidos[-1][2])
+prueba("avisa", "Mail enviado a Ana Pérez: Hola", dichos[-1])
+n = len(pedidos)
+for quien, por in (("Juan", "dos con ese nombre"), ("Anna", "parecido"), ("Pedro", "no está")):
+    prueba(f"no manda: {por}", False, va.mandar(quien, "x", "y"))
+prueba("no manda: vacío", False, va.mandar("Ana", "x", "  "))
+prueba("ninguno salió", n, len(pedidos))
+responde["send"] = 503
+prueba("dudoso: no reintenta ni abre borrador", (True, 1), (va.mandar("Ana", "x", "y"), len(pedidos) - n))
+prueba("dudoso: lo dice", True, dichos[-1].startswith("No sé si salió"))
+responde["send"] = 403
+prueba("rechazado: borrador", False, va.mandar("Ana", "x", "y"))
+try:
+    vm.enviar("a@x.com, b@x.com", "x", "y")
+    prueba("dos direcciones", "error", "pasó")
+except ValueError:
+    prueba("dos direcciones", 1, 1)
+print(f"mail {bien}/{bien + mal}" + ("" if mal else " OK"))
+sys.exit(1 if mal else 0)

@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Respaldo de la burbuja contra un Groq de mentira en esta compu: no gasta, no sale a internet y no usa el micrófono."""
+import http.client
+import http.server
+import importlib.util
+import json
+import os
+import re
+import sys
+import tempfile
+import threading
+from importlib.machinery import SourceFileLoader
+
+AQUI = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, AQUI)
+sys.dont_write_bytecode = True
+D = tempfile.mkdtemp(prefix="respaldo-")
+os.environ["XDG_RUNTIME_DIR"] = D
+os.environ["VOZ_CHARLA_DEBUG"] = os.path.join(D, "dbg")
+for v in ("VOZ_OIR_TRANSCRIBIR", "VOZ_CHARLA_FAKE"):
+    os.environ.pop(v, None)
+import voz_audio  # noqa: E402
+import voz_oir as vo  # noqa: E402
+
+
+def cargar(nombre):
+    spec = importlib.util.spec_from_loader(nombre.replace("-", "_"), SourceFileLoader(nombre.replace("-", "_"), os.path.join(AQUI, nombre)))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+vivo = cargar("voz-modo-charla-vivo")
+escucha = cargar("voz-escucha")
+P, S = vivo.MODELOS                     # la charla: el principal y el de la segunda lectura
+T, G = "whisper-large-v3-turbo", "whisper-large-v3"     # la burbuja y el turno suelto los nombran
+PLAN, pedidos = {}, []
+bien = total = 0
+
+
+class Falso(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_POST(self):
+        cuerpo = self.rfile.read(int(self.headers["Content-Length"]))
+        modelo = re.search(rb'name="model"\r\n\r\n([^\r]+)', cuerpo).group(1).decode()
+        pedidos.append(modelo)
+        cod, texto = PLAN[modelo]
+        datos = texto.encode()
+        self.send_response(cod)
+        if cod == 429:
+            self.send_header("Retry-After", "600")
+        self.send_header("Content-Length", str(len(datos)))
+        self.end_headers()
+        self.wfile.write(datos)
+
+    def log_message(self, *a):
+        pass
+
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Falso)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+vo.CONFIG, vo.CRED = os.path.join(D, "config.json"), os.path.join(D, "cred")
+WAV = os.path.join(D, "a.wav")
+voz_audio.escribir(WAV, voz_audio.array("h", [0] * 16000))
+http.client.HTTPSConnection = http.client.HTTPConnection       # el Groq de mentira no tiene certificado
+vo.respaldo.local = lambda wav: pedidos.append("compu") or LOCAL
+vo.con_hyprwhspr = lambda wav: pedidos.append("hyprwhspr") or "Error: nada"
+LOCAL = "en la compu"
+
+
+def preparar(plan, limpiar=True, puerto=None, clave=True):
+    PLAN.clear()
+    PLAN.update(plan)
+    pedidos.clear()
+    if limpiar and os.path.exists(vo.respaldo.CUPO):
+        os.unlink(vo.respaldo.CUPO)
+    with open(vo.CONFIG, "w") as f:
+        json.dump({"rest_endpoint_url": f"http://127.0.0.1:{puerto or srv.server_port}/t", "rest_body": {"model": T}}, f)
+    with open(vo.CRED, "w") as f:
+        json.dump({"groq": "x"} if clave else {}, f)
+
+
+def ver(nombre, obtenido, esperado):
+    global bien, total
+    total += 1
+    ok = obtenido == esperado
+    bien += ok
+    print(("🟢 " if ok else "❌ ") + nombre + ("" if ok else f"\n     esperado {esperado}\n     obtenido {obtenido}"))
+
+
+SIN, HOLA = (429, "try again in 10m0s"), (200, "hola")
+
+
+def charla(nombre, plan, esperado, vistos, **kw):
+    preparar(plan, **kw)
+    ver("charla: " + nombre, (vivo.Groq(P).transcribir(WAV), list(pedidos)), (esperado, vistos))
+
+
+charla("anda: no cambia nada", {P: HOLA, S: SIN}, "hola", [P])
+charla("sin cupo: usa el otro modelo, sin insistir", {P: SIN, S: HOLA}, "hola", [P, S])
+charla("y la próxima va directo al otro", {P: SIN, S: HOLA}, "hola", [S], limpiar=False)
+charla("los dos sin cupo: en la compu", {P: SIN, S: SIN}, "en la compu", [P, S, "compu"])
+charla("y la próxima ni pregunta", {P: SIN, S: SIN}, "en la compu", ["compu"], limpiar=False)
+charla("Groq caído (503)", {P: (503, ""), S: HOLA}, "hola", [P, S])
+charla("sin internet: en la compu", {}, "en la compu", ["compu"], puerto=1)
+charla("clave mala: no la tapa, y el error no es algo que dijiste", {P: (401, "")}, "", [P, P, "hyprwhspr"])
+charla("sin Groq: sigue con hyprwhspr", {}, "", ["hyprwhspr"], clave=False)
+LOCAL = ""
+charla("en la compu no se oyó nada: no insiste", {P: SIN, S: SIN}, "", [P, S, "compu"])
+LOCAL = "en la compu"
+
+preparar({P: HOLA, S: SIN})
+ver("charla: la segunda lectura no usa el respaldo", (vivo.Groq(S).transcribir(WAV), list(pedidos)), ("", [S]))
+vivo.vc.cargar_historial = lambda *a: []
+for nombre, plan, limpiar, vistos in (("con cupo lee con los dos", {P: HOLA, S: HOLA}, True, [P, S]),
+                                      ("sin cupo en uno, pide una sola vez", {P: SIN, S: HOLA}, False, [S])):
+    preparar(plan, limpiar)
+    if not limpiar:
+        vo.respaldo.agotar(P, 600)
+    r = vivo.Charla.leer(object.__new__(vivo.Charla), WAV, vivo.Groq(P), vivo.Groq(S))
+    ver("charla: " + nombre, (r[0], sorted(pedidos)), ("hola", sorted(vistos)))
+
+for nombre, plan, esperado, vistos in (("anda", {T: HOLA}, "hola", [T]), ("sin cupo: el otro", {T: SIN, G: HOLA}, "hola", [T, G]),
+                                       ("los dos sin cupo: en la compu", {T: SIN, G: SIN}, "en la compu", [T, G, "compu"]),
+                                       ("clave mala", {T: (401, "")}, "Error: nada", [T, "hyprwhspr"])):
+    preparar(plan)
+    ver("turno suelto: " + nombre, (vo.transcribir(WAV), list(pedidos)), (esperado, vistos))
+
+os.makedirs(escucha.RUN, exist_ok=True)
+CLARA, DUDOSA = (200, "Lexa, subí el volumen."), (200, "Luego vemos.")
+# La primera lectura es con el modelo rápido (T, turbo); la segunda, con el otro (G), solo si hace falta.
+for nombre, plan, limpiar, texto, vistos, por_hypr in (
+        ("orden clara: una sola lectura, con el modelo reservado", {T: CLARA, G: HOLA}, True, "Lexa, subí el volumen.", [T], False),
+        ("no se entendió: segunda lectura", {T: DUDOSA, G: CLARA}, True, "Luego vemos.", [T, G], False),
+        ("sin cupo en uno: no repite", {T: DUDOSA, G: CLARA}, False, "Luego vemos.", [T], False),
+        ("clave mala: el camino de siempre", {G: (401, ""), T: (401, "")}, True, "por hyprwhspr", [T, G], True)):
+    preparar(plan, limpiar)
+    if not limpiar:
+        vo.respaldo.agotar(G, 600)
+    o = object.__new__(escucha.Oido)
+    o.cancelado = o.saliendo = False
+    o.alterno, envs = "", []
+    o.correr = lambda cmd, **env: (envs.append(env), "por hyprwhspr" if cmd[0] == "hyprwhspr" else "")[1]
+    with open(WAV, "rb") as f:
+        crudo = f.read()
+    real = escucha.tempfile.TemporaryDirectory
+
+    class Dir(real):
+        def __enter__(self):
+            d = super().__enter__()
+            with open(os.path.join(d, "b.wav"), "wb") as b:
+                b.write(crudo)
+            return d
+    escucha.tempfile.TemporaryDirectory = Dir
+    salida = o.transcribir(crudo)
+    escucha.tempfile.TemporaryDirectory = real
+    ver("burbuja: " + nombre, (salida, list(pedidos), bool(envs[-1].get("PYTHONPATH"))), (texto, vistos, por_hypr))
+
+
+# La primera frase se lee en la compu durante la pausa (2026-12-23): solo una orden clara cierra antes y no va a Groq
+import types  # noqa: E402
+
+
+def primera_frase(leido, sigue=False, acumulado=False, vosk="alexa subi"):
+    """(cuadros de silencio hasta cerrar, qué recibió obedecer como leído)."""
+    e = object.__new__(escucha.Oido)
+    e.padre, e.saliendo, e.cancelado, e.hijo, e.mic = 0, False, False, None, None
+    e.limpiar()
+    visto = []
+    e.obedecer = lambda frases, leido="": visto.append(leido)
+    rec = types.SimpleNamespace(PartialResult=lambda: json.dumps({"partial": vosk}), FinalResult=lambda: json.dumps({"text": vosk + " el volumen"}),
+                                AcceptWaveform=lambda c: None)
+    e.rec, e.en_voz, e.piso, e.modelo = rec, True, 50.0, None
+    e.vosk = types.SimpleNamespace(KaldiRecognizer=lambda *a: rec)
+    if acumulado:
+        e.acumulado = [b"\0\0" * 1600]
+    voz, nada = (b"\x10\x27" + b"\xf0\xd8") * 800, b"\0\0" * 1600
+    os.environ["VOZ_ESCUCHA_RAPIDA"] = leido
+    os.makedirs(escucha.RUN, exist_ok=True)
+    try:
+        for _ in range(25):
+            e.cuadro(voz)
+        for n in range(1, 12):
+            e.cuadro(nada)
+            if visto:
+                return n, visto[0]
+            if e.adelanto:
+                e.adelanto["listo"].wait(5)
+            if sigue and n == 4:
+                e.cuadro(voz)
+                sigue = False
+                return primera_frase_sigue(e, nada, visto)
+        return None, None
+    finally:
+        os.environ.pop("VOZ_ESCUCHA_RAPIDA")
+
+
+def primera_frase_sigue(e, nada, visto):
+    return e.adelanto, visto
+
+
+ORDEN = "Lexa, subí el volumen."
+for nombre, espera, sale in (
+        ("burbuja: una orden clara cierra a los 0,5 s y no va a Groq", (5, ORDEN), primera_frase(ORDEN)),
+        ("burbuja: una charla espera lo de siempre y va a Groq", (7, ""), primera_frase("Lexa, ¿cómo estás?")),
+        ("burbuja: una búsqueda espera lo de siempre y va a Groq", (7, ""), primera_frase("Lexa, buscá recetas de pan en YouTube.")),
+        ("burbuja: sin «Lexa» en el texto no obedece lo leído", (7, ""), primera_frase("Subí el volumen.")),
+        ("burbuja: la orden después de «Lexa» solo también se adelanta", (5, ORDEN), primera_frase(ORDEN, acumulado=True)),
+        ("burbuja: si seguís hablando, lo leído se tira", (None, []), primera_frase(ORDEN, sigue=True)),
+        ("burbuja: si Vosk no oyó «Lexa», no se lee ni se obedece", (None, None), primera_frase(ORDEN, vosk="bueno mesa"))):
+    total += 1
+    bien += espera == sale
+    print("✅" if espera == sale else "❌", nombre, "" if espera == sale else f"esperaba {espera}, salió {sale}")
+
+print(f"respaldo de la burbuja {bien}/{total} " + ("OK" if bien == total else "FALLA"))
+sys.exit(bien != total)

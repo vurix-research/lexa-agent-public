@@ -191,11 +191,11 @@ prueba("la frase dictada no trae clipboard", True, all("clipboard" not in x.lowe
 
 print("--- planificar: pegar después de terminal ---")
 plan, _, _ = v.planificar([KITTY, PEGAR], [])
-prueba("plan: marca pegar en terminal", [KITTY,"VOZ_MANOS_EN_TERMINAL=1 voz-manos tecla pegar"], plan)
+prueba("plan: marca pegar en terminal", [KITTY, "VOZ_MANOS_ESPERA=1 VOZ_MANOS_EN_TERMINAL=1 voz-manos tecla pegar"], plan)
 plan, _, _ = v.planificar([PEGAR, KITTY], [])
 prueba("plan: pegar antes de abrir: no marca", [PEGAR, KITTY], plan)
 plan, _, _ = v.planificar([CHROME, PEGAR], [])
-prueba("plan: chrome + pegar: no marca (no es terminal)", [CHROME, PEGAR], plan)
+prueba("plan: chrome + pegar: no marca terminal, pero espera la ventana", [CHROME, "VOZ_MANOS_ESPERA=1 " + PEGAR], plan)
 plan, _, _ = v.planificar([PEGAR], [])
 prueba("plan: pegar solo: no marca", [PEGAR], plan)
 _hs = os.environ.pop("HYPRLAND_INSTANCE_SIGNATURE", None)

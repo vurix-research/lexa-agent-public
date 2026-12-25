@@ -34,6 +34,90 @@
       "atribucion": "Adapted from OpenJarvis (Apache-2.0). The license applies to the adapted code; keep this notice with the file."
     },
     {
+      "id": "freefall",
+      "nombre": "Freefall (adapted safety word lists and loop checks)",
+      "version": "8fc22dd0255aebf05d1aa777dd2920ebdcdd472a",
+      "licencia": "MIT",
+      "codigo": "https://github.com/walidboulanouar/freefall",
+      "llegada": "incluido",
+      "fuentes": [
+        "https://github.com/walidboulanouar/freefall/blob/main/LICENSE"
+      ],
+      "texto": "packaging/licenses/MIT-Freefall.txt",
+      "nota": "voice/bin/voz_riesgo.py adapts src/freefall/decide/local.py and src/freefall/safety/gate.py; voice/bin/voz_piloto.py adapts checks from src/freefall/brain/loop.py. voice/bin/voz_ventanas.py adapts clients/linux/src/target.rs. voice/bin/voz_escritorio.py adapts checks from src/freefall/brain/loop.py and src/freefall/safety/gate.py. Lexa's version is modified.",
+      "atribucion": "Copyright (c) 2026 Freefall contributors",
+      "fijados": [
+        {
+          "archivo": "voice/bin/voz_riesgo.py",
+          "patron": "commit ([0-9a-f]{40})",
+          "valor": "8fc22dd0255aebf05d1aa777dd2920ebdcdd472a"
+        }
+      ]
+    },
+    {
+      "id": "opensky",
+      "nombre": "Opensky (adapted window and keyboard checks)",
+      "version": "f4297133d033dbf7a9b4f78dccafbbd81d03b69b",
+      "licencia": "MIT",
+      "codigo": "https://github.com/saadkamal/opensky",
+      "llegada": "incluido",
+      "fuentes": [
+        "https://github.com/saadkamal/opensky/blob/main/LICENSE"
+      ],
+      "texto": "packaging/licenses/MIT-Opensky.txt",
+      "nota": "voice/bin/voz_ventanas.py and voice/bin/voz-manos adapt app/controls/cost.js and app/controls/guard.js. Lexa's version is modified.",
+      "atribucion": "Copyright (c) 2026 Saad Kamal and Opensky contributors",
+      "fijados": [
+        {
+          "archivo": "voice/bin/voz_ventanas.py",
+          "patron": "opensky\\), app/controls/cost\\.js, commit\\s+([0-9a-f]{40})",
+          "valor": "f4297133d033dbf7a9b4f78dccafbbd81d03b69b"
+        }
+      ]
+    },
+    {
+      "id": "localdive",
+      "nombre": "localdive (adapted instant voice commands)",
+      "version": "9e6217feba50e05bdad009c0b4962cd95613381b",
+      "licencia": "Apache-2.0",
+      "codigo": "https://github.com/EschatiaLabs/localdive",
+      "llegada": "incluido",
+      "fuentes": [
+        "https://github.com/EschatiaLabs/localdive/blob/main/LICENSE"
+      ],
+      "texto": "packaging/licenses/Apache-2.0.txt",
+      "nota": "voice/bin/voz_instantaneas.py adapts src/localdive/voice/commands.py and src/localdive/agent/phrases.py. Lexa's version is modified.",
+      "atribucion": "Adapted from localdive by EschatiaLabs (Apache-2.0). The license applies to the adapted code; keep this notice with the file.",
+      "fijados": [
+        {
+          "archivo": "voice/bin/voz_instantaneas.py",
+          "patron": "commit ([0-9a-f]{40})",
+          "valor": "9e6217feba50e05bdad009c0b4962cd95613381b"
+        }
+      ]
+    },
+    {
+      "id": "open-skydive",
+      "nombre": "Open Skydive (adapted goal checks)",
+      "version": "90c698747f36b48c5bb6f2ebc94886483970b4ca",
+      "licencia": "Apache-2.0",
+      "codigo": "https://github.com/Valen-Team/open-skydive",
+      "llegada": "incluido",
+      "fuentes": [
+        "https://github.com/Valen-Team/open-skydive/blob/main/LICENSE"
+      ],
+      "texto": "packaging/licenses/Apache-2.0.txt",
+      "nota": "voice/bin/voz_escritorio.py adapts checks from desktop/goal-check.mjs. Lexa's version is modified. The upstream repository has no NOTICE file.",
+      "atribucion": "Adapted from Open Skydive (Apache-2.0). The license applies to the adapted code; keep this notice with the file.",
+      "fijados": [
+        {
+          "archivo": "voice/bin/voz_escritorio.py",
+          "patron": "open-skydive\\), commit ([0-9a-f]{40})",
+          "valor": "90c698747f36b48c5bb6f2ebc94886483970b4ca"
+        }
+      ]
+    },
+    {
       "id": "piper-tts",
       "nombre": "Piper TTS (piper-tts)",
       "version": "1.8.0",
@@ -120,6 +204,26 @@
       ],
       "nota": "Voice model from rhasspy/piper-voices, trained on the Jenny (Dioco) dataset, whose own license text applies. Commercial use is permitted. The installer downloads it at a pinned revision and checks its sha256.",
       "atribucion": "Attribution is required in software that generates audio in response to a user action: refer to the voice as \"Jenny\" and, where practical, \"Jenny (Dioco)\"."
+    },
+    {
+      "id": "wespeaker",
+      "nombre": "WeSpeaker voxceleb-resnet34-LM",
+      "version": "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068",
+      "licencia": "CC-BY-4.0",
+      "codigo": "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM",
+      "llegada": "instalador",
+      "fuentes": [
+        "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM"
+      ],
+      "nota": "Speaker model for the optional voice print. `voz-huella aprender` downloads it and checks its sha256. Lexa does not redistribute it.",
+      "atribucion": "WeSpeaker, trained on VoxCeleb.",
+      "fijados": [
+        {
+          "archivo": "voice/bin/voz_huella.py",
+          "patron": "SHA256 = \"([0-9a-f]{64})\"",
+          "valor": "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068"
+        }
+      ]
     },
     {
       "id": "whisper-small",
@@ -502,6 +606,25 @@
       "nota": "Upstream COPYING not reached from here. Sounds are used as they come in the package. If it is redistributed, check the license that applies to each file."
     },
     {
+      "id": "playwright",
+      "nombre": "Playwright for Python",
+      "version": "1.66.0",
+      "licencia": "Apache-2.0",
+      "codigo": "https://github.com/microsoft/playwright-python",
+      "llegada": "sistema",
+      "fuentes": [
+        "https://github.com/microsoft/playwright-python/blob/main/LICENSE"
+      ],
+      "nota": "Optional, for the web pilot. `voz-piloto instalar` installs it in its own venv and downloads its Chromium build (BSD-3-Clause and others). Lexa does not redistribute them.",
+      "fijados": [
+        {
+          "archivo": "voice/bin/voz-piloto",
+          "patron": "PLAYWRIGHT = \"playwright==([0-9.]+)\"",
+          "valor": "1.66.0"
+        }
+      ]
+    },
+    {
       "id": "playerctl",
       "nombre": "playerctl",
       "version": null,
@@ -705,6 +828,90 @@
       "llegada": "manual",
       "paquetes": [],
       "nota": "Optional wake-word engine. Installed by the user, not by the installer."
+    },
+    {
+      "id": "freefall-67d3757",
+      "nombre": "Freefall (streaming line commands, grid, screen-change check, live tools, instant scroll, links, redaction, app notes)",
+      "version": "67d375713405aab12cea4bc5eadab121d822af71",
+      "licencia": "MIT",
+      "codigo": "https://github.com/walidboulanouar/freefall",
+      "llegada": "incluido",
+      "fuentes": [
+        "https://github.com/walidboulanouar/freefall/blob/main/LICENSE"
+      ],
+      "texto": "packaging/licenses/MIT-Freefall.txt",
+      "nota": "voice/bin/voz_escritorio_lineas.py and voice/bin/voz_escritorio.py adapt src/freefall/commands.py (LineParser, norm1000) and src/freefall/brain/prompt.py (_LINUX_SHORTCUTS). voice/bin/voz_herramientas.py and voice/bin/voz-modo-charla-vivo adapt tool_act, tool_check, _barge_in and _watch_delegate from src/freefall/live/agent.py. voice/bin/voz_instantaneas.py adapts the again/a little more/another page rules of src/freefall/instant.py. voice/bin/voz_clave.py adapts instant_link from src/freefall/open_links.py; voice/bin/voz_tlds.py copies src/freefall/tlds.py (IANA list). voice/bin/voz_seguridad.py adapts src/freefall/redact.py. voice/bin/voz_notas_app.py adapts src/freefall/app_notes.py. voice/bin/voz-medir follows src/freefall/bench_live.py. Lexa's version is modified.",
+      "atribucion": "Copyright (c) 2026 Freefall contributors",
+      "fijados": [
+        {
+          "archivo": "voice/bin/voz_tlds.py",
+          "patron": "commit\\s+([0-9a-f]{40})",
+          "valor": "67d375713405aab12cea4bc5eadab121d822af71"
+        }
+      ]
+    },
+    {
+      "id": "freefall-5eacc6a",
+      "nombre": "Freefall (early transcription)",
+      "version": "5eacc6ac6225f3ae2a6d122ddeb70dbf8dff1f9d",
+      "licencia": "MIT",
+      "codigo": "https://github.com/walidboulanouar/freefall",
+      "llegada": "incluido",
+      "fuentes": [
+        "https://github.com/walidboulanouar/freefall/blob/main/LICENSE"
+      ],
+      "texto": "packaging/licenses/MIT-Freefall.txt",
+      "nota": "voice/bin/voz-escucha adapts the idea of src/freefall/audio/early.py. Lexa's version is modified.",
+      "atribucion": "Copyright (c) 2026 Freefall contributors",
+      "fijados": [
+        {
+          "archivo": "voice/bin/voz-escucha",
+          "patron": "audio/early\\.py, commit\\s+([0-9a-f]{40})",
+          "valor": "5eacc6ac6225f3ae2a6d122ddeb70dbf8dff1f9d"
+        }
+      ]
+    },
+    {
+      "id": "opensky-4c1b65e",
+      "nombre": "Opensky (batch-steps wording, follow-up turns without screenshot)",
+      "version": "4c1b65e199a25457c8016cfb10d27100ceb5aba6",
+      "licencia": "MIT",
+      "codigo": "https://github.com/saadkamal/opensky",
+      "llegada": "incluido",
+      "fuentes": [
+        "https://github.com/saadkamal/opensky/blob/main/LICENSE"
+      ],
+      "texto": "packaging/licenses/MIT-Opensky.txt",
+      "nota": "voice/bin/voz_herramientas.py adapts 'Batch predictable steps, then inspect' from app/realtime.js and the follow-up rule (no image for questions about the last answer) from app/conversation.js. voice/bin/voz-medir follows docs/latency.md. Lexa's version is modified.",
+      "atribucion": "Copyright (c) 2026 Saad Kamal and Opensky contributors",
+      "fijados": [
+        {
+          "archivo": "voice/bin/voz_herramientas.py",
+          "patron": "Opensky[^\\n]*?commit\\s+([0-9a-f]{40})",
+          "valor": "4c1b65e199a25457c8016cfb10d27100ceb5aba6"
+        }
+      ]
+    },
+    {
+      "id": "opensky-20b21ac",
+      "nombre": "Opensky (close-ups, scroll check)",
+      "version": "20b21ac1b82d2a05b92a70ff3d1d26b76f81ac3a",
+      "licencia": "MIT",
+      "codigo": "https://github.com/saadkamal/opensky",
+      "llegada": "incluido",
+      "fuentes": [
+        "https://github.com/saadkamal/opensky/blob/main/LICENSE"
+      ],
+      "texto": "packaging/licenses/MIT-Opensky.txt",
+      "nota": "voice/bin/voz_escritorio.py and voice/bin/voz-escritorio adapt the close-up coordinates of app/zoom.js; voice/bin/voz_escritorio_lineas.py rewrites the vertical motion check of app/controls/outcome.js. Lexa's version is modified.",
+      "atribucion": "Copyright (c) 2026 Saad Kamal and Opensky contributors",
+      "fijados": [
+        {
+          "archivo": "voice/bin/voz_escritorio_lineas.py",
+          "patron": "app/controls/outcome\\.js, commit\\s+([0-9a-f]{40})",
+          "valor": "20b21ac1b82d2a05b92a70ff3d1d26b76f81ac3a"
+        }
+      ]
     }
   ]
 }

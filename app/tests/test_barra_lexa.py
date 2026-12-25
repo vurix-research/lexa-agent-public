@@ -145,7 +145,7 @@ def test_textos_en_los_dos_idiomas():
     for k in CLAVES:
         assert isinstance(getattr(tx, k, None), str) and getattr(tx, k)
         assert k in textos_en.EN and textos_en.EN[k]
-    assert tx.BARRA_OIDO == "Oído" and textos_en.EN["BARRA_OIDO"] == "Listening"
+    assert tx.BARRA_OIDO == "Te escucha" and textos_en.EN["BARRA_OIDO"] == "Listening"
     for k in ("ORDEN", "BURBUJA", "CONVERSA_LEXA"):  # tarjetas que la barra reemplaza
         assert k not in textos_en.EN
 
@@ -200,3 +200,62 @@ def test_barra_montada_en_ventana_si_hay_pantalla():
         GLib.timeout_add(8000, app.quit)
         app.run([])
     assert res.get("css") is True and res.get("fuera") and res.get("remonta") and "mal" not in res, res
+
+
+def test_entendi_y_deshacer_solo_la_ultima(monkeypatch, tmp_path):
+    import json
+    import time
+    from datetime import datetime
+    o = {"frase": "abrime el yutub", "resultado_crudo": "OK-IA: abrir youtube", "tipo": "OK-IA", "dato": "abrir youtube"}
+    assert bl.texto_de_orden(o).startswith(tx.BARRA_ENTENDI.format(que="")) and "YouTube" in bl.texto_de_orden(o)
+    assert bl.texto_de_orden({"frase": "x", "resultado_crudo": "NOMATCH", "tipo": "NOMATCH", "dato": ""}) == tx.NO_ENTENDI
+
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    ruta = tmp_path / "voz" / "volver.json"
+    ruta.parent.mkdir()
+    assert lexa.cambio_deshacible() is None
+    ya = time.time()
+    ruta.write_text(json.dumps([{"t": ya, "cambios": []}]))                 # de antes de este cambio: sin t0
+    assert lexa.cambio_deshacible() is None
+    ruta.write_text(json.dumps([{"t": ya - 2000, "t0": ya - 2001, "cambios": []}]))
+    assert lexa.cambio_deshacible() is None, "muy viejo"
+    ruta.write_text(json.dumps([{"t": ya, "t0": ya - 5, "cambios": []}]))
+    t0 = lexa.cambio_deshacible()
+    assert t0 == ya - 5
+    f = lambda s: datetime.fromtimestamp(ya - s).strftime("%Y-%m-%d %H:%M:%S")
+    ordenes = [{"fecha": f(1), "tipo": "NOMATCH"}, {"fecha": f(6), "tipo": "OK"}, {"fecha": f(60), "tipo": "OK"}]
+    assert lexa.orden_del_cambio(ordenes, t0) is ordenes[1]
+    assert lexa.orden_del_cambio(ordenes[2:], t0) is None and lexa.orden_del_cambio(ordenes, None) is None
+
+    pedido = tmp_path / "pedido"
+    monkeypatch.setenv("FLOW_LEXA_VOZ_VOLVER", str(_script(tmp_path, "voz-volver", f'echo "$@" > {pedido}')))
+    assert lexa.deshacer_orden(t0) and pedido.read_text().split() == ["--de", repr(t0)]
+    monkeypatch.setenv("FLOW_LEXA_VOZ_VOLVER", str(_script(tmp_path, "falla", "exit 1")))
+    assert not lexa.deshacer_orden(t0)
+
+
+def test_boton_deshacer_aparece_solo_si_la_orden_cambio_algo(monkeypatch):
+    import json
+    import time
+    from tests.test_conexiones import _con_ventana
+    pedidos = []
+    monkeypatch.setattr(lexa, "deshacer_orden", lambda t0: pedidos.append(t0) or True)
+
+    def prueba(win, girar):
+        b = win._barra_inicio
+        win.mostrar("inicio")
+        ruta = Path(os.environ["XDG_RUNTIME_DIR"]) / "voz" / "volver.json"
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ya = time.time()
+        ruta.write_text(json.dumps([{"t": ya, "t0": ya - 30, "cambios": []}]))      # lo de una orden anterior
+        b._modo = "orden"
+        b._fin_orden("subí el volumen", "Entendí: Subir volumen", ya)
+        fin = time.monotonic() + 1
+        girar(lambda: time.monotonic() > fin)
+        assert not b._b_deshacer.get_visible(), "ese cambio es de otra orden"
+        ruta.write_text(json.dumps([{"t": ya + 1, "t0": ya + 0.5, "cambios": []}]))
+        girar(b._b_deshacer.get_visible)
+        b._b_deshacer.emit("clicked")
+        girar(lambda: b._items[-1][1] == tx.BARRA_DESHECHO)
+        assert pedidos == [ya + 0.5] and not b._b_deshacer.get_visible()
+    _con_ventana(prueba)

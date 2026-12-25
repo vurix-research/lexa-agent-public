@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import unicodedata
 import sys
 from pathlib import Path
 
@@ -51,7 +52,7 @@ for _k, _lab in (("reunion", tx.PLANT_REUNION), ("clase", tx.NOTAS_TIPO_CLASE),
 _EXTRA = {
     "reunion": (
         " Esta es una reunion de trabajo: prioriza acuerdos, plazos y quien hace que. "
-        "En resumen usa ## Acuerdos, ## Pendientes y viñetas."
+        "En resumen usa ## Acuerdos y viñetas."
     ),
     "clase": (
         " Esta es una clase (escuela): el resumen DEBE estructurarse con "
@@ -62,7 +63,7 @@ _EXTRA = {
     "cliente": (
         " Esta es una llamada con cliente o de seguimiento: prioriza pendientes, "
         "proximos pasos, lo que pidio el cliente y lo que prometiste. Las tareas "
-        "son follow-ups. En resumen usa ## Pendientes y ## Follow-ups."
+        "son follow-ups. En resumen usa ## Lo que se pidio y ## Lo que prometiste."
     ),
     "entrevista": (
         " Esta es una entrevista (trabajo o charla): prioriza preguntas clave, "
@@ -80,10 +81,19 @@ _BASE = (
     "titulo (string corto), resumen (markdown simple con ## encabezados, "
     "- viñetas y **negrita** donde ayude; no uses otros bloques de codigo), "
     "tareas (array de objetos {texto, responsable}), "
-    "decisiones (array de strings). "
+    "decisiones (array de strings), "
+    "calidad (\"buena\" o \"confusa\": confusa si hay partes que no se entienden, "
+    "cortes o errores graves de transcripcion; el titulo NUNCA lleva esa nota ni parentesis). "
     "En cada tarea, responsable es 'Yo' si le toca a quien transcribe, "
     "'Otra persona' si le toca a alguien del otro lado, "
     "un nombre propio si se dijo en la llamada, o \"\" si no se sabe. "
+    "El resumen cuenta solo lo que se hablo: sin seccion de pendientes o tareas "
+    "(eso va en tareas) y sin comentarios sobre el audio o la transcripcion (eso va en calidad). "
+    "Escribi directo, como se lo contarias a un amigo: frases cortas, palabras comunes, y empezando por "
+    "quien hizo o dijo algo, o por el dato. PROHIBIDO empezar con 'se menciona', 'se destaca', 'se resalta', "
+    "'se propone', 'se hablo de', 'se discutio' o 'el usuario'. "
+    "Ejemplo mal: 'Se menciona que el presupuesto fue aprobado'. Ejemplo bien: 'Aprobaron el presupuesto'. "
+    "Si no se sabe quien fue, usa el plural ('Quedaron en verse el lunes'). No copies los ejemplos ni inventes nombres. "
     "Sin explicaciones fuera del JSON."
 )
 _AUTO = (
@@ -94,8 +104,14 @@ _AUTO = (
     "## Temas vistos, ## Conceptos clave, ## Formulas y definiciones, "
     "## Tarea y fechas de examen, ## Dudas para repasar; las tareas son "
     "deberes o material a estudiar. "
-    "Si tipo=llamada, prioriza acuerdos, plazos y quien hace que; en resumen "
-    "usa ## Acuerdos, ## Pendientes y viñetas."
+    "Si tipo=llamada, el resumen tiene que servirle a alguien que no estuvo y lo lee en 20 segundos: "
+    "2 o 3 oraciones cortas que digan de que se hablo, en que quedo y que falta; despues, solo si suma, hasta 4 "
+    "viñetas con lo concreto (nombres, montos, fechas, lugares, motivos), una idea por viñeta y sin relleno. "
+    "Sin encabezados ni repetir en las viñetas lo que ya dijeron las oraciones. "
+    "Lo que acordaron va solo en decisiones, corto y sin repetirlo en las viñetas. "
+    "Si fue una charla comun, o se escucha un video o una serie, contalo asi: sin inventar acuerdos ni tareas. "
+    "El titulo dice el tema en 3 a 7 palabras; nunca 'Llamada', 'Conversacion' ni 'Reunion' a secas. "
+    "Cada tarea empieza con un verbo y lleva la fecha si se dijo; si nadie quedo en hacer nada, tareas es []."
 )
 REGLAS = _BASE + _EXTRA["reunion"]
 AVISO_SIN_VOZ = tx.AVISO_SIN_VOZ
@@ -511,6 +527,24 @@ def _tareas_de(v):
     return out
 
 
+_NOTA_CALIDAD = re.compile(
+    r"\s*\(([^()]*)\)\s*$"
+)
+_PALABRAS_CALIDAD = ("confus", "calidad", "transcrip", "audio", "ruido", "cortad", "entend", "mala")
+
+
+def limpiar_titulo(titulo):
+    """(titulo sin nota de calidad, 'confusa' | ''). Quita un paréntesis final tipo
+    '(transcripción confusa)' y lo convierte en la marca de calidad."""
+    s = " ".join(str(titulo or "").split())
+    m = _NOTA_CALIDAD.search(s)
+    if not m or not any(p in m.group(1).lower() for p in _PALABRAS_CALIDAD):
+        return s, ""
+    base = s[: m.start()].strip()
+    cal = "confusa" if any(p in m.group(1).lower() for p in ("confus", "ruido", "cortad", "entend", "mala")) else "buena"
+    return (base or "Llamada"), cal
+
+
 def _parsear(texto):
     s = (texto or "").strip()
     if s.startswith("```"):
@@ -524,7 +558,11 @@ def _parsear(texto):
         return None
     if not isinstance(d, dict):
         return None
-    titulo = str(d.get("titulo") or d.get("title") or "").strip() or "Llamada"
+    titulo, cal_titulo = limpiar_titulo(d.get("titulo") or d.get("title") or "")
+    titulo = titulo or "Llamada"
+    cal = str(d.get("calidad") or d.get("quality") or "").strip().lower()
+    cal = "confusa" if cal.startswith("conf") else ("buena" if cal.startswith("buen") else "")
+    cal = cal or cal_titulo
     resumen = str(d.get("resumen") or d.get("summary") or "").strip()
 
     def _lista(k):
@@ -550,6 +588,7 @@ def _parsear(texto):
         "tareas": _tareas_de(d.get("tareas") or d.get("tasks")),
         "decisiones": _lista("decisiones") or _lista("decisions"),
         "tipo": tipo_norm(tipo_bruto) or "",
+        "calidad": cal,
         "ok": True,
     }
 
@@ -829,6 +868,16 @@ def _resumir_ia(texto, plantilla="auto"):
     return _vacio("No pude resumir esta llamada.")
 
 
+def _parcial_con_tareas(parsed):
+    """Lo que pasa de cada parte al resumen final: también sus tareas y decisiones, si no se perderían."""
+    lineas = [parsed.get("resumen") or ""]
+    for t in parsed.get("tareas") or []:
+        quien = f" ({t['responsable']})" if t.get("responsable") else ""
+        lineas.append(f"Tarea: {t.get('texto') or ''}{quien}")
+    lineas += [f"Decisión: {d}" for d in parsed.get("decisiones") or []]
+    return "\n".join(x for x in lineas if x)
+
+
 def _resumir_map_reduce(texto, plantilla="auto"):
     """Map-reduce: resume por partes y une. Respeta el presupuesto. Fake no sale a la red."""
     partes = partir_texto(texto)
@@ -863,9 +912,7 @@ def _resumir_map_reduce(texto, plantilla="auto"):
         except Exception:
             pass
         if parsed:
-            parciales.append(parsed.get("resumen") or "")
-            for t in parsed.get("tareas") or []:
-                pass
+            parciales.append(_parcial_con_tareas(parsed))
     if not parciales:
         return _vacio("No pude resumir esta llamada.")
     union = "\n\n".join(
@@ -902,7 +949,7 @@ def cuerpo_granola(transcripcion, mis_notas=None):
 
 
 def resumir(transcripcion, plantilla=None, confirmar_usd=None, mis_notas=None,
-            **_ignorar):
+            vocabulario=None, marcas=None, **_ignorar):
     """Manda SOLO el texto a Anthropic. Nunca audio. Respeta el presupuesto. FAKE_* no sale a la red.
 
     Si hay mis_notas, mandan la estructura (estilo Granola) y la transcripción
@@ -915,6 +962,13 @@ def resumir(transcripcion, plantilla=None, confirmar_usd=None, mis_notas=None,
     cuerpo = cuerpo_granola(transcripcion, mis_notas)
     if not cuerpo:
         return _anclar_tipo(_vacio(AVISO_SIN_VOZ), "")
+    from flow_lexa.marcas import texto_para_resumen  # momentos que marcó quien grabó (puede ser "")
+    if marcas:
+        cuerpo = texto_para_resumen(marcas) + "\n\n" + cuerpo
+    if vocabulario:
+        # Palabras del diccionario personal: se escriben tal cual (nombres, marcas).
+        cuerpo = ("VOCABULARIO (escribí estos nombres y marcas exactamente así): "
+                  + ", ".join(str(v) for v in vocabulario[:60]) + "\n\n" + cuerpo)
     # Auto-detect siempre: Lexa elige clase vs llamada en el mismo JSON.
     plantilla_usada = "auto"
     _ = plantilla  # compat firma; el tipo lo decide el modelo / fallback
@@ -931,3 +985,108 @@ def resumir(transcripcion, plantilla=None, confirmar_usd=None, mis_notas=None,
     if largo:
         return _resumir_map_reduce(cuerpo, plantilla_usada)
     return _resumir_ia(cuerpo, plantilla_usada)
+
+
+# ---- Mostrar el resumen: lo que se habló, sin pendientes repetidos ni notas sobre el audio ----
+_RE_SEC_PEND = re.compile(r"pendiente|follow|to-?dos?\b|action items?|next steps|pr[oó]ximos pasos", re.I)
+_RE_SEC_ACUERDO = re.compile(r"acuerdo|acord|decisi|agreement|decided", re.I)
+_RE_SEC_DUDA = re.compile(r"duda|pregunta|question|sin resolver|open issue", re.I)
+_RE_SOBRE_AUDIO = re.compile(r"transcrip|audio|grabaci|recording", re.I)
+_RE_AUDIO_MAL = re.compile(r"confus|incomplet|mal reconoc|no se entiend|inaudib|cortad|ruido|unclear|garbled|"
+                           r"verificar en el audio|fragmentos", re.I)
+_TIT_GENERICOS = {"contenido", "resumen", "summary", "content", "notas", "notes"}
+
+
+def _es_nota_de_audio(linea):
+    return bool(_RE_SOBRE_AUDIO.search(linea) and _RE_AUDIO_MAL.search(linea))
+
+
+def separar_resumen(texto):
+    """(resumen para mostrar, pendientes) a partir del markdown del resumen.
+
+    Saca las secciones de pendientes/follow-ups (esas cosas viven en Tareas), las viñetas que solo
+    comentan que el audio se entiende mal (para eso está la marca «Audio confuso») y el encabezado
+    genérico («Contenido») cuando queda una sola sección. Los pendientes vuelven como lista de textos.
+    """
+    secciones = []          # [titulo, [lineas]]
+    for cruda in str(texto or "").splitlines():
+        s = cruda.strip()
+        m = re.match(r"^#{1,6}\s+(.*)$", s)
+        if m:
+            secciones.append([m.group(1).strip(), []])
+            continue
+        if not s:
+            continue
+        if not secciones:
+            secciones.append(["", []])
+        secciones[-1][1].append(s)
+    pendientes, quedan = [], []
+    for tit, lineas in secciones:
+        if tit and _RE_SEC_PEND.search(tit):
+            for l in lineas:
+                t = re.sub(r"^[-*+]\s+|^\d+\.\s+", "", l).strip()
+                if t and not _es_nota_de_audio(t):
+                    pendientes.append(t)
+            continue
+        lineas = [l for l in lineas if not _es_nota_de_audio(l)]
+        if lineas:
+            quedan.append((tit, lineas))
+    # «Contenido» / «Resumen» arriba de todo repite el nombre de la pestaña: se saca.
+    if quedan and quedan[0][0].strip("* ").lower() in _TIT_GENERICOS:
+        quedan[0] = ("", quedan[0][1])
+    partes = []
+    for tit, lineas in quedan:
+        if tit:
+            partes.append("## " + tit)
+        partes.extend(lineas)
+        partes.append("")
+    return "\n".join(partes).strip(), pendientes
+
+
+def tipo_bloque(titulo):
+    """De qué habla un bloque del resumen, por su título. Define el color con que se ve."""
+    t = str(titulo or "")
+    if not t.strip():
+        return ""
+    if _RE_SEC_ACUERDO.search(t):
+        return "acuerdos"
+    return "dudas" if _RE_SEC_DUDA.search(t) else "puntos"
+
+
+def en_bloques(cuerpo, decisiones=None):
+    """El resumen de `separar_resumen` con cada cosa bajo su título: las viñetas sueltas son los puntos
+    principales, y los acuerdos guardados aparte se suman si el texto no los trae."""
+    partes, con_titulo = [], False
+    for linea in str(cuerpo or "").splitlines():
+        s = linea.strip()
+        if s.startswith("#"):
+            con_titulo = True
+        elif s.startswith(("- ", "* ")) and not con_titulo:
+            partes += ["", "## " + tx.GRAB_PUNTOS]
+            con_titulo = True
+        partes.append(linea)
+    acuerdos = [str(x).strip() for x in decisiones or [] if str(x).strip()]
+    if acuerdos and not any(l.startswith("#") and tipo_bloque(l) == "acuerdos" for l in partes):
+        partes += ["", "## " + tx.GRAB_ACUERDOS] + ["- " + x for x in acuerdos]
+    return "\n".join(partes).strip()
+
+
+def _raices(texto):
+    limpio = "".join(ch for ch in unicodedata.normalize("NFD", str(texto or "").lower())
+                     if not unicodedata.combining(ch))
+    return {w[:5] for w in re.findall(r"[a-z0-9]+", limpio) if len(w) > 3}
+
+
+def pendientes_nuevos(pendientes, tareas):
+    """Los pendientes del resumen que no repiten una tarea. Dos frases dicen lo mismo si comparten casi
+    todas las palabras con contenido (3 de cada 4, y al menos 3): «Evaluar promocionar X como alternativa»
+    y «Revisar si corresponde incluir X como alternativa en la promoción» son una sola cosa por hacer."""
+    vistas = [_raices(t.get("texto")) for t in tareas or []]
+    out = []
+    for p in pendientes or []:
+        r = _raices(p)
+        if any((r and r == v) or (len(r & v) >= 3 and len(r & v) >= 0.75 * min(len(r), len(v))) for v in vistas):
+            continue
+        vistas.append(r)
+        out.append(p)
+    return out

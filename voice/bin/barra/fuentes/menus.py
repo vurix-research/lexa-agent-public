@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import time
 
 from . import correr, existe
@@ -197,28 +198,83 @@ def cargar_mes(anio, mes, cache=None):
     return None
 
 
+_PIDIENDO_MES = set()                     # meses que se están leyendo por detrás: no se piden dos veces
+
+
+def _mes_por_detras(anio, mes):
+    if (anio, mes) in _PIDIENDO_MES:
+        return
+    _PIDIENDO_MES.add((anio, mes))
+
+    def leer():
+        try:
+            cargar_mes(anio, mes)
+        finally:
+            _PIDIENDO_MES.discard((anio, mes))
+    threading.Thread(target=leer, daemon=True, name="mes-refresco").start()
+
+
+def cargar_mes_ya(anio, mes):
+    """Como cargar_mes, pero con la caché vencida devuelve lo que había y la renueva por detrás."""
+    viejo = Cache(f"calendario-{anio}-{mes:02d}").leer(ignorar_ttl=True)
+    if viejo is None:
+        return cargar_mes(anio, mes)
+    _mes_por_detras(anio, mes)
+    return viejo
+
+
+def precargar_meses(anio, mes):
+    """Deja en caché el mes anterior y el siguiente si nunca se leyeron."""
+    for z in (-1, 1):
+        a, m = mes_mas(anio, mes, z)
+        if Cache(f"calendario-{a}-{m:02d}").leer(ignorar_ttl=True) is None:
+            _mes_por_detras(a, m)
+
+
 def hay_correo():
     """Hay fuente de correo solo si la extensión local la aporta (voz_extension); sin ella el menú no consulta nada."""
     import voz_extension
     return voz_extension.gancho("consultar_lectura_externa") is not None
 
 
+_LEYENDO_CORREO = threading.Lock()
+_FALLOS = {}                              # ruta de la caché -> cuándo falló la última consulta
+
+
+def correo_fallo(c):
+    """¿Falló hace menos del TTL de quien pregunta? Entonces no se insiste: cada consulta gasta plan."""
+    t = _FALLOS.get(c.ruta)
+    return t is not None and 0 <= c.reloj() - t < c.ttl
+
+
 def cargar_correo(cache=None):
-    """Correo: SOLO lanza voz-mails-dia si la caché tiene > 15 min (o no hay). Nunca en segundo plano."""
+    """Correo: lanza voz-mails-dia solo si la caché está vencida (el TTL lo pone quien llama) o no hay. De a una consulta por vez
+    (la que llega mientras otra lee usa ese resultado) y, si falló, no insiste hasta que pase el TTL."""
     if not hay_correo():
         return None
     c = cache or Cache("correo")
     hit = c.leer()
     if hit is not None:
         return hit
-    p = script("voz-mails-dia")
-    d = _json(correr([p, "--json"], timeout=150)) if p else None
-    if isinstance(d, dict) and d.get("texto") is not None:
-        if str(d["texto"]).lstrip().lower().startswith("no pude"):
-            return d                         # es un error en prosa (ej. Gmail vencido): se muestra pero no se guarda en caché
-        c.guardar(d)
-        return d
-    return c.leer(ignorar_ttl=True)          # sin red / cupo agotado: lo último que había
+    with _LEYENDO_CORREO:
+        hit = c.leer()
+        if hit is not None:
+            return hit
+        viejo = c.leer(ignorar_ttl=True)
+        if correo_fallo(c):
+            return viejo
+        p = script("voz-mails-dia")
+        d = _json(correr([p, "--json"], timeout=150)) if p else None
+        if isinstance(d, dict) and d.get("texto") is not None:
+            if str(d["texto"]).lstrip().lower().startswith("no pude"):
+                _FALLOS[c.ruta] = c.reloj()
+                return d                         # es un error en prosa (ej. Gmail vencido): se muestra pero no se guarda en caché
+            if d.get("mails") or d.get("vacio") or not (isinstance(viejo, dict) and viejo.get("mails")):
+                _FALLOS.pop(c.ruta, None)
+                c.guardar(d)
+                return d
+        _FALLOS[c.ruta] = c.reloj()              # sin red, cupo agotado o prosa sin la lista: queda lo último que había
+        return viejo
 
 
 # ------------------------------------------------------------------ red

@@ -1,15 +1,17 @@
-"""Navegación: 6 secciones + pestañas. Las claves viejas redirigen.
+"""Navegación: 7 secciones + pestañas. Las claves viejas redirigen.
 
 Sin GTK. La CLI y la voz siguen pudiendo pedir `tareas`, `historial`,
 `llamadas`, `notas`, etc.
 """
 
-# Secciones del menú (orden fijo). Grabaciones = llamadas + clases/notas.
+# Secciones del menú (orden fijo). grabaciones se ve como «Conversaciones»; Notas = notas de voz:
+# no está en el menú (uso real, 2026-12-21: confundía); se llega por Ctrl+K o buscando una nota.
 SECCIONES = (
     "inicio",
     "lexa",
     "agenda",
     "grabaciones",
+    "notas",
     "dictado",
     "ajustes",
 )
@@ -29,29 +31,33 @@ PESTANAS = {
         ("estilos", "Estilos"),
     ),
     "ajustes": (
+        ("claves", "Conexiones"),
         ("general", "General"),
-        ("claves", "Claves API"),
-        ("lexa_voz", "Voz y atajos"),
-        ("dictado", "Dictado y grabaciones"),
-        ("calendario", "Calendario"),
+        ("atajos", "Atajos"),
+        ("dictado", "Dictado"),
+        ("grabaciones", "Conversaciones"),
+        ("lexa_voz", "Voz de Lexa"),
+        ("aprende", "Lo que aprende"),
         ("privacidad", "Privacidad"),
-        ("sistema", "Sistema"),
+        ("sistema", "Avanzado"),
+        ("calendario", "Calendario"),
         ("papelera", "Papelera"),
     ),
 }
 
 # Claves históricas → (sección, pestaña o None).
 # gastos → Inicio (detalle de uso/gasto en menú). papelera → Ajustes.
-# llamadas / notas → Grabaciones (el filtro lo aplica ventana.mostrar).
+# llamadas → Grabaciones.
 ALIASES = {
     "inicio": ("inicio", None),
     "agenda": ("agenda", "calendario"),
     "grabaciones": ("grabaciones", None),
     "llamadas": ("grabaciones", None),
-    "notas": ("grabaciones", None),
+    "reuniones": ("grabaciones", None),
+    "notas": ("notas", None),
     "dictado": ("dictado", "historial"),
     "lexa": ("lexa", None),
-    "ajustes": ("ajustes", "general"),
+    "ajustes": ("ajustes", "claves"),
     "tareas": ("agenda", "tareas"),
     "calendario": ("agenda", "calendario"),
     "historial": ("dictado", "historial"),
@@ -107,16 +113,3 @@ def es_clave_conocida(clave):
 def destino_stack(clave):
     """Nombre del hijo del Gtk.Stack (siempre una sección del menú)."""
     return seccion_de(clave)
-
-
-def filtro_grabaciones(clave):
-    """Filtro de lista al abrir Grabaciones por clave vieja o nueva.
-
-    llamadas → solo no-clase; notas → todas; grabaciones → None (no tocar).
-    """
-    k = normalizar_clave(clave)
-    if k == "llamadas":
-        return "llamadas"
-    if k == "notas":
-        return "todas"
-    return None

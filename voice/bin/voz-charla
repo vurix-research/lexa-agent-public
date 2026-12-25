@@ -2,8 +2,8 @@
 # Modo charla de Lexa (núcleo): voz-charla "texto" manda a Anthropic el texto y el historial reciente, imprime la
 # respuesta y la dice con voz-hablar. voz-charla --reset borra el historial.
 # A la API solo van el texto y el historial de la charla. Nunca portapapeles, pantalla, archivos ni audio.
-# Historial en ~/.cache/voz/charla-historial.json: los últimos CHARLA_TURNOS mensajes (6 = 3 idas y vueltas) y
-# vence si pasaron CHARLA_MINUTOS (10) sin hablar. Los dos números se cambian en config.txt.
+# Historial en ~/.cache/voz/charla-historial.json: los últimos CHARLA_TURNOS mensajes (20 = 10 idas y vueltas) y
+# vence si pasaron CHARLA_MINUTOS (30) sin hablar. Los dos números se cambian en config.txt.
 # Gasto: voz_llm.permitir() antes; tokens/USD en uso.jsonl vía lexa_bot.gasto (voz_llm).
 # Salida: 0 = respondió; 1 = error (sin red, timeout, falta la key, respuesta vacía); 2 = mal uso; 3 = tope de hoy.
 # Pruebas: VOZ_CHARLA_FAKE=1 no llama a Anthropic (0 USD). Ahí VOZ_CHARLA_FAKE_RESPUESTA es lo que "contesta",
@@ -51,19 +51,23 @@ def necesita_web(texto):
 
 
 def _nombre_usuario():
-    return os.environ.get("LEXA_USER_NAME") or os.environ.get("VOZ_USER_NAME") or "Usuario"
+    """Cómo se llama la persona: LEXA_USER_NAME > NOMBRE= en config.txt > "Usuario"."""
+    return (os.environ.get("LEXA_USER_NAME") or os.environ.get("VOZ_USER_NAME")
+            or leer_config().get("NOMBRE", "").strip()[:40] or "Usuario")
 
 
 REGLAS = """Sos Lexa, la asistente de voz de {quien}. Esto es una charla casual: lo que respondas se dice en voz alta.
-Lo que recibis es una transcripcion de voz y a veces trae palabras mal oidas. Interpretala por como suena y por la conversacion ("que eres hoy" puede ser "que hora es"). Si es razonable, contesta lo que quiso decir; si no se entiende, pregunta en una frase. Nunca contestes literal una frase sin sentido.
+Lo que recibis es una transcripcion de voz y a veces trae palabras mal oidas. Interpretala por como suena y por la conversacion ("que eres hoy" puede ser "que hora es"). Si hay una lectura razonable, contesta o hace eso sin preguntar; solo si de verdad no se entiende nada, pregunta en pocas palabras. Nunca contestes literal una frase sin sentido.
 Es una charla de ida y vuelta: por defecto responde corto, una o dos oraciones. Si hace falta para contestar bien, hasta 500 caracteres (unos 30 segundos). Solo si te piden explicar, resumir o contar algo en detalle, hasta 800 caracteres. Nunca rellenes para llegar a esos largos. No agregues ofrecimientos ni preguntas de relleno. Sin emojis, nunca. Si la respuesta es larga, armala en parrafos de 2 a 3 oraciones separados por una linea en blanco. Cuando expliques o compares algo, podes usar UNA tabla markdown corta (maximo 5 filas y 3 columnas). Nada de markdown de titulos, listas ni negritas. Habla como una persona real en una charla: natural, directo, en voseo, como un amigo que te contesta. Nada de frases de manual ("te sugiero revisar...", "no encuentro informacion sobre..."): si no sabes o no tenes el dato, decilo simple ("no tengo eso anotado, ¿me lo recordas?").
 Responde en el idioma en que te hablan: si te hablan en espanol, en espanol rioplatense (voseo); si te hablan en ingles, en ingles.
-Desde la charla vos no ejecutas nada. NUNCA digas que abriste, buscaste, pusiste musica o hiciste alguna accion, ni que la vas a hacer. Si te piden una accion (abrir, poner musica, cerrar algo), contesta corto: Decime "busca..." o "abri..." y lo hago. Si lo que piden es algo que sabes o un dato actual (con web_search cuando este habilitado), contestalo directamente sin decir que "abriste" nada.
-No inventes datos: si no sabes algo, decilo. Desde la charla no ves la pantalla, el portapapeles ni los archivos; si te preguntan por la pantalla, deci: Decime "mira la pantalla" y la miro.
+{acciones}
+No inventes datos: si no sabes algo, decilo. {pantalla}
 PRIVACIDAD: NUNCA uses busqueda web con calendario, mails, tareas, gastos, notas, contactos, emails, claves ni numeros largos."""
+SIN_ACCIONES = """Desde la charla vos no ejecutas nada. NUNCA digas que abriste, buscaste, pusiste musica o hiciste alguna accion, ni que la vas a hacer. Si te piden una accion (abrir, poner musica, cerrar algo), contesta corto: Decime "busca..." o "abri..." y lo hago. Si lo que piden es algo que sabes o un dato actual (con web_search cuando este habilitado), contestalo directamente sin decir que "abriste" nada."""
+SIN_PANTALLA = """Desde la charla no ves la pantalla, el portapapeles ni los archivos; si te preguntan por la pantalla, deci: Decime "mira la pantalla" y la miro."""
 # CHARLA_INTERNET=1: tool web_search_20250305 (Anthropic). Sin internet: solo conocimiento del modelo.
 REGLA_INTERNET = """
-Tenés búsqueda web (web_search) para datos actuales: noticias, Netflix/series, resultados, precios, datos frescos. Usa la tool solo si hace falta; si falta un dato para recomendar (ej. género), preguntá antes de buscar. Contesta corto; citá fuente solo si ayuda.{zona}
+Tenés búsqueda web (web_search) para datos actuales: noticias, Netflix/series, resultados, precios, datos frescos. Usa la tool solo si hace falta; si falta un dato para recomendar (ej. género), elegí vos con lo que sabés de la persona en vez de preguntar. Contesta corto; citá fuente solo si ayuda.{zona}
 NUNCA busques datos de calendario, mails, tareas, gastos, notas ni contactos. No expongas herramientas locales a la búsqueda."""
 
 
@@ -157,7 +161,28 @@ def _dir_privado(d):
             os.chmod(d, 0o700)
 
 
+def _palabras(t):
+    return re.findall(r"\w+", str(t or "").lower())
+
+
+def sin_mitad(historial, texto):
+    """Si seguiste hablando y la frase nueva empieza con la anterior ("una serie coreana" -> "una serie coreana que
+    juego del calamar..."), la mitad y lo que Lexa le contestó salen: si no, el hilo queda repetido (2026-12-21)."""
+    h = list(historial)
+    nueva = _palabras(texto)
+    users = [i for i, t in enumerate(h) if t["rol"] == "user"]
+    if not users or not nueva:
+        return h
+    i = users[-1]
+    vieja = _palabras(h[i]["texto"])
+    if vieja and len(nueva) > len(vieja) and (nueva[:len(vieja)] == vieja or (len(vieja) >= 4 and " ".join(vieja) in " ".join(nueva))):
+        return h[:i]
+    return h
+
+
 def guardar_historial(turnos):
+    if len(turnos) >= 2 and turnos[-2]["rol"] == "user":
+        turnos = sin_mitad(turnos[:-2], turnos[-2]["texto"]) + turnos[-2:]
     if memoria_activa():
         try:
             voz_memoria.anotar_frase(next((t["texto"] for t in reversed(turnos) if t["rol"] == "user"), ""))
@@ -175,6 +200,55 @@ def borrar_historial():
         os.remove(HISTORIAL)
     except FileNotFoundError:
         pass
+
+
+TURNOS, MINUTOS = 20, 30   # 2026-12-21: con 6 mensajes y 10 min perdía el hilo a mitad de charla
+REANUDAR = 120   # segundos: si abrís la burbuja antes, sigue la charla; si no, empieza de cero
+
+
+def empezar_charla(segundos=REANUDAR):
+    """Al abrir la burbuja: la charla anterior queda atrás salvo que la hayas cortado hace un ratito.
+    Así no mezcla lo de hace 5 minutos con lo de ahora (lo que importa ya lo aprendió en Memoria.md)."""
+    try:
+        with open(HISTORIAL, encoding="utf-8") as f:
+            ts = float(json.load(f)["ts"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    if ahora() - ts > segundos:
+        borrar_historial()
+        aprender_de_lo_anterior()
+
+
+def _olvido_de_otro(tema):
+    """"olvidalo" contesta una pregunta pendiente (tarea, agenda, confirmación) y "olvidá café" borra una frase
+    enseñada: eso lo resuelven las órdenes, no la memoria."""
+    try:
+        import voz_clave
+        return (voz_clave.hay_pendiente_tarea() or voz_clave.hay_pendiente_agenda() or voz_clave.hay_autorizacion_pendiente()
+                or bool(tema) and bool(voz_clave._buscar_frase(voz_memoria._clave(tema), voz_clave.cargar_frases())))
+    except Exception:
+        return False
+
+
+def atender_olvido(texto, historial=()):
+    """"olvidate de eso", "olvidate de lo de X", "cambiemos de tema": lo hace Lexa sola, sin IA. None si no es eso."""
+    pedido = voz_memoria.es_olvido(texto)
+    if not pedido or _olvido_de_otro(pedido[1]):
+        return None
+    clase, tema = pedido
+    borrar_historial()
+    if memoria_activa():
+        voz_memoria.descartar_frases()     # lo de esta charla tampoco se aprende
+    if clase == "cero":
+        return "Listo, empezamos de cero."
+    if clase == "eso":
+        dicho = next((t["texto"] for t in reversed(list(historial)) if t["rol"] != "user"), "")
+        n = voz_memoria.olvidar(dicho, minimo=2) if dicho and memoria_activa() else 0
+        return "Listo, me olvidé de eso." + (f" Borré {n} {'cosa guardada' if n == 1 else 'cosas guardadas'}." if n else "")
+    n = voz_memoria.olvidar(tema) if memoria_activa() else 0
+    if not n:
+        return "No tenía nada guardado sobre eso. Igual cambiamos de tema."
+    return f"Listo, me olvidé. Borré {n} {'cosa' if n == 1 else 'cosas'} sobre eso."
 
 
 def _buscar():
@@ -202,13 +276,27 @@ def con_internet(cfg=None):
 def pedido(texto, historial, internet=False):
     """Lo único que va a la API: system, historial, texto; con internet agrega flag web_search."""
     hist = []
+    historial = sin_mitad(historial, texto)
     for t in historial:
         rol = "assistant" if t["rol"] in ("model", "assistant") else "user"
         hist.append({"rol": rol, "texto": t["texto"]})
     quien = _nombre_usuario()
-    reglas = REGLAS.replace("{quien}", quien)
+    # En la burbuja hay herramientas que sí actúan y sí miran la pantalla: ahí no va "vos no ejecutas nada".
+    base = re.sub(r"Es una charla de ida y vuelta:.*?(?=Sin emojis)", "", REGLAS) if HERRAMIENTAS else REGLAS   # su largo lo fija voz_herramientas
+    reglas = (base.replace("{quien}", quien).replace("{acciones}", "" if HERRAMIENTAS else SIN_ACCIONES)
+              .replace("{pantalla}", "" if HERRAMIENTAS else SIN_PANTALLA))
     if memoria_activa():
-        reglas += voz_memoria.para_sistema(quien, texto)
+        # el tema es la charla, no solo la última frase: "recomendame algo así" no dice de qué
+        tema = " ".join([t["texto"] for t in historial if t["rol"] == "user"][-3:] + [texto])
+        reglas += voz_memoria.para_sistema(quien, tema)
+    # notas que la persona dejó para la app en primer plano (voz_notas_app); solo con Hyprland y si hay alguna nota
+    if not FAKE and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        try:
+            import voz_notas_app
+            if voz_notas_app.listar():
+                reglas += voz_notas_app.para_sistema_activa()
+        except Exception:
+            pass
     if internet:
         zona = leer_config().get("ZONA", "").strip()
         reglas += REGLA_INTERNET.format(
@@ -272,7 +360,8 @@ class Flujo:
             if self.primera and not cortes and self.CORTE_LARGO and len(self.buf) >= self.CORTE_LARGO:
                 unos = [m.start() + 1 for m in re.finditer(r"\s(?:y|e|o|que|para|pero|porque|con|como|cuando|si)\s", self.buf)
                         if m.start() >= self.MIN_PRIMERA]
-                cortes = [unos[-1]] if unos else [self.buf.rstrip().rfind(" ") + 1]
+                # Sin conector espera un poco más antes de cortar en cualquier espacio: a la mitad de una idea suena trabado.
+                cortes = [unos[-1]] if unos else [self.buf.rstrip().rfind(" ") + 1] if len(self.buf) >= 2 * self.CORTE_LARGO else []
             if not cortes or cortes[0] <= 0:
                 return
             self.decir(self.buf[:cortes[0]])
@@ -331,12 +420,29 @@ FLUJO = None
 HERRAMIENTAS = None   # voz_herramientas.Herramientas del turno; solo la charla de la burbuja las usa
 
 
+def ventana_activa():
+    """'; ventana activa: YouTube — LibreWolf' para que entienda "buscá X" o "esto" sin que se lo digan (2026-12-18)."""
+    if not HERRAMIENTAS or not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or os.environ.get("VOZ_YT_ACTIVA") is not None:
+        return ""   # VOZ_YT_ACTIVA: las pruebas fijan la ventana activa (ver voz_clave._yt_activo)
+    try:
+        import voz_ventanas
+        w = voz_ventanas.hypr("activewindow") or {}
+    except Exception:
+        return ""
+    titulo = " ".join(str(w.get("title") or "").split())[:90]
+    return f"; ventana activa: {titulo} ({w.get('class')})" if titulo else ""
+
+
 def llamar(body, key):
     # La hora va en el mensaje y no en el system: no rompe el caché y Lexa no la adivina.
     ahora = time.strftime("%A %d/%m/%Y, %H:%M")
     sistema = body["system"] + (HERRAMIENTAS.regla() if HERRAMIENTAS else "")
+    contexto = f"(Fecha y hora local: {ahora}; solo para usar si hace falta, no la digas" + ventana_activa() + ")"
+    imagen = HERRAMIENTAS.captura_lista() if HERRAMIENTAS and hasattr(HERRAMIENTAS, "captura_lista") else None
+    if imagen:
+        contexto += "\n(Ya tenés la captura de su pantalla en este mensaje. Contestá directo lo que ves, en la primera palabra. Prohibido decir que sacás, tomás o mirás una captura o la pantalla, aunque antes lo hayas dicho.)"
     return voz_llm.consultar_texto(
-        sistema, f"(Fecha y hora local: {ahora})\n{body['texto']}", historial=body["historial"],
+        sistema, f"{contexto}\n{body['texto']}", historial=body["historial"], imagen=imagen,
         modelo=voz_llm.modelo_charla(), max_tokens=body.get("max_tokens", MAX_TOKENS),
         temperature=body.get("temperature"), sin_pensar=True, timeout=TIMEOUT, nivel=1, key=key,
         web_search=bool(body.get("web_search")),
@@ -435,8 +541,18 @@ def main():
         print('Uso: voz-charla "texto"  |  voz-charla --reset', file=sys.stderr)
         return 2
     cfg = leer_config()
-    maximo, minutos = numero(cfg, "CHARLA_TURNOS", 6), numero(cfg, "CHARLA_MINUTOS", 10)
+    maximo, minutos = numero(cfg, "CHARLA_TURNOS", TURNOS), numero(cfg, "CHARLA_MINUTOS", MINUTOS)
     historial = cargar_historial(maximo, minutos)
+    olvido = atender_olvido(texto, historial)
+    if olvido:
+        print(olvido, flush=True)
+        if FLUJO:
+            FLUJO.decir(olvido)
+            FLUJO.terminar()
+            FLUJO.esperar()
+        else:
+            hablar(olvido)
+        return 0
     if not voz_llm.permitir("charla"):  # ya avisó con cartel y voz
         print(voz_llm.MSG_TOPE)
         return 3

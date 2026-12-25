@@ -55,8 +55,8 @@ def test_aliases_viejos_siguen_y_llevan_al_hub():
     assert nav.resolver("estilos") == ("dictado", "estilos")
     assert nav.resolver("atajos_texto") == ("dictado", "snippets")
     # Ajustes > Dictado sigue existiendo como pestaña
-    assert nav.resolver("ajustes") == ("ajustes", "general")
-    assert ("dictado", "Dictado y grabaciones") in nav.PESTANAS["ajustes"]
+    assert nav.resolver("ajustes") == ("ajustes", "claves")
+    assert ("dictado", "Dictado") in nav.PESTANAS["ajustes"]
 
 
 def test_titulos_de_pestanas_existen():

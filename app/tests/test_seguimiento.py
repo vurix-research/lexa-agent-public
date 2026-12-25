@@ -92,8 +92,7 @@ def test_el_panel_es_el_de_resumir_y_el_boton_esta_en_la_grabacion():
     abrir = inspect.getsource(V._abrir_seguimiento)
     assert "_abrir_resumir(" in abrir and "mensaje_seguimiento" in abrir     # un solo panel, no uno nuevo
     assert "_al_resumir" not in abrir                                         # abrirlo no llama a la IA
-    assert "SEGUIMIENTO_BTN" in inspect.getsource(V._llenar_detalle_llamada)
-    assert "SEGUIMIENTO_BTN" not in inspect.getsource(V._acciones_nota)   # ahí no entra en una ventana común
+    assert "_acciones_nota(" in inspect.getsource(V._llenar_detalle_llamada)
     mail = inspect.getsource(V._al_abrir_mail)
     assert "enlace_mail" in mail and "launch_default_for_uri" in mail
     assert "SEGUIMIENTO_ABRIR_MAIL" in inspect.getsource(V._armar_resumir)

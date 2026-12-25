@@ -68,6 +68,20 @@ def main(argv=None):
         if aviso:
             print(aviso)
         return 0 if ok else 1
+    if cmd == "entrar-lexa":
+        # puede + tomar + marcar-lexa en un solo arranque de Python (voz lo llamaba 3 veces: ~0,1 s, 2026-12-18)
+        ok, aviso = m.puede_tomar(m.MODO_LEXA)
+        if aviso:
+            print(aviso)
+        if not ok:
+            return 1
+        try:
+            m.tomar(m.MODO_LEXA, fase=m.FASE_ESCUCHANDO)
+        except ValueError:
+            pass
+        t0 = time.time()
+        m.marcar_lexa_en_llamada(t0, t0)
+        return 0
     if cmd == "esperar-dictado":
         t = float(argv[1]) if len(argv) > 1 else m.ESPERA_DICTADO_S
         return 0 if m.esperar_dictado(t) else 1

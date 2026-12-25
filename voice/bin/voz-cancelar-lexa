@@ -4,6 +4,10 @@
 HABLAR_PID="$HOME/.cache/voz/hablar.pid"
 LOCK="${VOZ_CHARLA_LOCK:-$HOME/.cache/voz/modo-charla.lock}"
 hubo=0
+# Piloto web o de escritorio trabajando: no hace ninguna acción más (borran el freno al empezar otro pedido).
+RUN_VOZ="${XDG_RUNTIME_DIR:-$HOME/.cache/voz/run}/voz"
+[ -e "$RUN_VOZ/piloto-ocupado" ] && : > "$RUN_VOZ/piloto-freno"
+[ -e "$RUN_VOZ/escritorio-ocupado" ] && : > "$RUN_VOZ/escritorio-freno"
 # Burbuja escuchando: descarta lo que estaba oyendo o ejecutando, pero sigue abierta (pausa, no cierre).
 ep=$(cat "${XDG_RUNTIME_DIR:-$HOME/.cache/voz/run}/voz/escucha.pid" 2>/dev/null || true)
 if [ -n "$ep" ] && grep -qa voz-escucha "/proc/$ep/cmdline" 2>/dev/null; then
