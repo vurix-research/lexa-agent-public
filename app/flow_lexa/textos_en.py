@@ -159,7 +159,7 @@ EN = {
     'CLAVES_GCAL_SI': 'Connected',
     'CLAVES_GCAL_NO': 'Not connected',
     'CLAVES_ANTHROPIC_DESBLOQUEA': 'F12 commands, chat and summaries. Web search and dollar spend only work with Claude.',
-    'CLAVES_GROQ_DESBLOQUEA': 'Turns your voice into text: dictation and recording transcripts. This is Groq (not Grok) and has a free plan to start.',
+    'CLAVES_GROQ_DESBLOQUEA': 'Turns your voice into text: dictation and recording transcripts. It has a free plan to start.',
     'CLAVES_GCAL_DESBLOQUEA': 'Agenda with your calendar',
     'CLAVES_SIN_CLAVE': 'The app works fine without keys: agenda and tasks stay local.',
     'TECLA_LEXA_NOTA': "Lexa's key is applied in Hyprland.",
@@ -220,7 +220,7 @@ EN = {
     'IA_LOCAL_CERRADA': "I can't find the local AI. Open it on this computer and click Connect.",
     'IA_GUARDADO_SIN_PROBAR': "Saved, but I couldn't check that it works.",
     'CLAVE_PASOS_GEMINI': 'A key is like a password that lets Lexa use Gemini. It has a free tier.\n\n1. Open the page and sign in with your Google account.\n2. Click Create API key.\n3. Copy it, paste it in Lexa and click Connect.',
-    'CLAVE_PASOS_GROQ': "With this key Lexa turns your voice into text. It has a free plan. It's Groq, not Grok.\n\n1. Open the page and create an account.\n2. Create an API key and name it Lexa.\n3. Copy it, paste it in Lexa and click Connect.",
+    'CLAVE_PASOS_GROQ': "With this key Lexa turns your voice into text. It has a free plan.\n\n1. Open the page and create an account.\n2. Create an API key and name it Lexa.\n3. Copy it, paste it in Lexa and click Connect.",
     'CLAVE_PASOS_CLAUDE': "You pay per use, separately from a Claude subscription.\n\n1. Open the page and sign in.\n2. Add a little credit: without it, it won't answer.\n3. Click Create key and name it Lexa.\n4. Copy it right away: it's shown only once.\n5. Paste it in Lexa and click Connect.",
     'CLAVE_PASOS_OPENAI': 'You pay per use, separately from a ChatGPT subscription.\n\n1. Open the page and sign in. The first time it asks for a mobile number.\n2. Add a little credit: without it, it won\'t answer.\n3. Create an API key and name it Lexa.\n4. Copy it, paste it in Lexa and click Connect.',
     'CLAVE_PASOS_OPENROUTER': "One account for many AIs. It has a small free daily allowance; for more, you add credit.\n\n1. Open the page and create an account.\n2. Create a key and name it Lexa.\n3. Copy it right away: it's shown only once.\n4. Paste it in Lexa and click Connect.",
@@ -2042,7 +2042,7 @@ EN.update({
 EN.update({
     'CON_COMO_TIT': "How it works",
     'CON_COMO_PARTES': (
-        ('1. It hears you', "Hearing turns your voice into text. The most used is Groq, which has a free plan (it's Groq, not Grok)."),
+        ('1. It hears you', "Hearing turns your voice into text. The most used is Groq, which has a free plan."),
         ('2. It understands you', "The Brain is the AI you pick: Gemini, Claude, ChatGPT or another. Switch any time with “Change”."),
         ('3. It answers', "It does what you asked and replies. It speaks with your computer's voice, for free, or a more natural one if you connect it."),
     ),

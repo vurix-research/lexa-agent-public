@@ -17,12 +17,12 @@ def test_textos_sin_probar_y_guardar():
 def _con_ventana(prueba):
     """Corre prueba(win, girar) con una ventana de verdad; sin pantalla, se saltea."""
     import gi
-    import pytest
     gi.require_version("Gtk", "4.0")
     gi.require_version("Adw", "1")
     from gi.repository import Adw, Gdk, GLib
     Adw.init()
     if Gdk.Display.get_default() is None:
+        import pytest   # recién acá: sin pytest, las pruebas sin fixtures corren igual con run.py
         pytest.skip("sin pantalla")
     from flow_lexa.ventana import Ventana
     errores = []
@@ -392,4 +392,35 @@ def test_tema_parejo_borde_suave_y_fondo_opaco():
         sw.get_vadjustment().set_value(50)
         hasta = time.monotonic() + 0.3
         girar(lambda: time.monotonic() > hasta)                 # se dibuja desplazado sin errores
+    _con_ventana(prueba)
+
+
+def test_como_funciona_esta_detras_de_un_signo_de_pregunta():
+    """Conexiones no muestra la explicación de entrada: hay un «?» junto al título y recién ahí sale."""
+    from flow_lexa import textos as tx
+    assert not any("Grok" in d for _t, d in tx.CON_COMO_PARTES)
+
+    def prueba(win, _girar):
+        from gi.repository import Gtk
+        pagina = win._ajustes_claves()
+        afuera, adentro, signos = [], [], []
+
+        def andar(w, en_pop):
+            en_pop = en_pop or isinstance(w, Gtk.Popover)
+            if isinstance(w, Gtk.Label):
+                (adentro if en_pop else afuera).append(w.get_text())
+            if isinstance(w, Gtk.MenuButton) and w.get_tooltip_text() == tx.CON_COMO_TIT:
+                signos.append(w)
+                andar(w.get_popover(), True)
+            h = w.get_first_child()
+            while h is not None:
+                andar(h, en_pop)
+                h = h.get_next_sibling()
+
+        andar(pagina, False)
+        assert len(signos) == 1, (len(signos), adentro[:6])
+        for titulo, _texto in tx.CON_COMO_PARTES:
+            assert titulo in adentro and titulo not in afuera, (titulo, adentro)
+        assert tx.CON_COMO_TIT not in afuera
+
     _con_ventana(prueba)

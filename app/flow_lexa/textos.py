@@ -179,7 +179,7 @@ CLAVES_GCAL = "Google Calendar"
 CLAVES_GCAL_SI = "Conectado"
 CLAVES_GCAL_NO = "No conectado"
 CLAVES_ANTHROPIC_DESBLOQUEA = "Órdenes con F12, charla y resúmenes. La búsqueda web y el gasto en dólares funcionan solo con Claude."
-CLAVES_GROQ_DESBLOQUEA = "Pasa tu voz a texto: dictado y transcripción de grabaciones. Es Groq (no Grok) y tiene un plan gratis para empezar."
+CLAVES_GROQ_DESBLOQUEA = "Pasa tu voz a texto: dictado y transcripción de grabaciones. Tiene un plan gratis para empezar."
 CLAVES_GCAL_DESBLOQUEA = "Agenda con tu calendario"
 CLAVES_AYUDA = "Las claves se guardan solo en esta compu y nunca se muestran completas."
 CLAVES_CIFRADAS = "Las claves se guardan cifradas en el llavero del sistema, solo en esta compu, y nunca se muestran completas."
@@ -229,7 +229,7 @@ CLAVES_MALA_AYUDA = 'Esa clave no funciona. Copiala de nuevo, completa, y pegala
 IA_LOCAL_CERRADA = 'No encuentro la IA local. Abrila en esta compu y tocá Conectar.'
 IA_GUARDADO_SIN_PROBAR = 'Guardado, pero no pude comprobar que funcione.'
 CLAVE_PASOS_GEMINI = 'Una clave es como una contraseña que deja a Lexa usar Gemini. Tiene nivel gratis.\n\n1. Abrí la página y entrá con tu cuenta de Google.\n2. Tocá Create API key (Crear clave).\n3. Copiala, pegala en Lexa y tocá Conectar.'
-CLAVE_PASOS_GROQ = 'Con esta clave Lexa pasa tu voz a texto. Tiene un plan gratis. Es Groq, no Grok.\n\n1. Abrí la página y creá una cuenta.\n2. Creá una clave (API Key) y ponele de nombre Lexa.\n3. Copiala, pegala en Lexa y tocá Conectar.'
+CLAVE_PASOS_GROQ = 'Con esta clave Lexa pasa tu voz a texto. Tiene un plan gratis.\n\n1. Abrí la página y creá una cuenta.\n2. Creá una clave (API Key) y ponele de nombre Lexa.\n3. Copiala, pegala en Lexa y tocá Conectar.'
 CLAVE_PASOS_CLAUDE = 'Se paga por uso, aparte de la suscripción a Claude.\n\n1. Abrí la página y entrá con tu cuenta.\n2. Cargá un poco de saldo: sin saldo no contesta.\n3. Tocá Create key (Crear clave) y ponele de nombre Lexa.\n4. Copiala en el momento: se muestra una sola vez.\n5. Pegala en Lexa y tocá Conectar.'
 CLAVE_PASOS_OPENAI = 'Se paga por uso, aparte de la suscripción a ChatGPT.\n\n1. Abrí la página y entrá con tu cuenta. La primera vez te pide un número de celular.\n2. Cargá un poco de saldo: sin saldo no contesta.\n3. Creá una clave (API key) y ponele de nombre Lexa.\n4. Copiala, pegala en Lexa y tocá Conectar.'
 CLAVE_PASOS_OPENROUTER = 'Una sola cuenta para usar muchas IA. Tiene un uso gratis chico por día; para más, se carga saldo.\n\n1. Abrí la página y creá una cuenta.\n2. Creá una clave y ponele de nombre Lexa.\n3. Copiala en el momento: se muestra una sola vez.\n4. Pegala en Lexa y tocá Conectar.'
@@ -2393,7 +2393,7 @@ _aplicar(elegir_idioma())      # siempre al final: lo que se defina después que
 # --- Ajustes que se explican solos (2026-12-25) ---
 CON_COMO_TIT = 'Cómo funciona'
 CON_COMO_PARTES = (
-    ('1. Te escucha', 'El Oído pasa tu voz a texto. El más usado es Groq, que tiene plan gratis (es Groq, no Grok).'),
+    ('1. Te escucha', 'El Oído pasa tu voz a texto. El más usado es Groq, que tiene plan gratis.'),
     ('2. Te entiende', 'El Cerebro es la inteligencia artificial que elijas: Gemini, Claude, ChatGPT u otra. La cambiás cuando quieras con «Cambiar».'),
     ('3. Te contesta', 'Hace lo que pediste y te responde. Habla con la voz de tu compu, gratis, o con una más natural si conectás una.'),
 )

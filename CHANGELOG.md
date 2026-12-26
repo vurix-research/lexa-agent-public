@@ -4,6 +4,11 @@ All notable changes are listed here. Format based on [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [1.9.2] - 2026-12-25
+
+### Changed
+- Settings › Connections is simpler: "How it works" no longer takes up the page. It is behind a "?" next to the title and shows only when you click it. The "it's Groq, not Grok" remark is gone.
+
 ## [1.9.1] - 2026-12-25
 
 ### Changed

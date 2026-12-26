@@ -8619,6 +8619,34 @@ class Ventana(Adw.ApplicationWindow):
         mb.set_popover(pop)
         return mb
 
+    def _ayuda_como_funciona(self):
+        """«?» de Conexiones: qué son el Oído, el Cerebro y la Voz. Se ve recién al tocarlo."""
+        mb = Gtk.MenuButton()
+        mb.set_child(Gtk.Label(label="?"))   # con set_label GTK agrega una flecha
+        mb.add_css_class("boton-ghost")
+        mb.set_valign(Gtk.Align.START)
+        mb.set_halign(Gtk.Align.START)
+        mb.set_tooltip_text(tx.CON_COMO_TIT)
+        try:
+            mb.update_property([Gtk.AccessibleProperty.LABEL], [tx.CON_COMO_TIT])
+        except Exception:
+            pass
+        _marcar_accion(mb)
+        pop = Gtk.Popover()
+        caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=px(12))
+        for lado in ("top", "bottom", "start", "end"):
+            getattr(caja, f"set_margin_{lado}")(px(12))
+        caja.set_size_request(px(340), -1)
+        caja.append(_lab(tx.CON_COMO_TIT, "cuerpo"))
+        for titulo, texto in tx.CON_COMO_PARTES:
+            parte = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            parte.append(_lab(titulo, "cuerpo"))
+            parte.append(_lab(texto, "meta", wrap=True))
+            caja.append(parte)
+        pop.set_child(caja)
+        mb.set_popover(pop)
+        return mb
+
     def _ayuda_gcal(self):
         return self._boton_ayuda(tx.CAL_AYUDA_GCAL, tx.CAL_AYUDA_PUBLICAR, tx.CAL_URL_PUBLICAR)
 
@@ -11004,13 +11032,13 @@ class Ventana(Adw.ApplicationWindow):
         faltan = sum(1 for t, _i, _n, _d, hace_falta in self._servicios() if hace_falta and not hay[t])
         sub = (tx.CON_TODO if not faltan else tx.CON_FALTA_UNA if faltan == 1
                else tx.CON_FALTAN.format(n=faltan))
-        box.append(self._titulo_ajustes(tx.AJUSTES_CAT_CLAVES, sub))
+        # El «cómo funciona» no ocupa la página: está detrás de un «?» al lado del título.
+        cabeza = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(10))
+        cabeza.append(self._titulo_ajustes(tx.AJUSTES_CAT_CLAVES, sub))
+        cabeza.append(self._ayuda_como_funciona())
+        box.append(cabeza)
         if faltan:
             box.append(self._tarjeta_empezar())
-        # Qué es cada cosa, en criollo y antes de pedir nada: Oído, Cerebro y Voz son nombres de Lexa.
-        iconos = ("audio-input-microphone-symbolic", "applications-science-symbolic", "audio-speakers-symbolic")
-        self._grupo_ajustes(box, tx.CON_COMO_TIT, [
-            self._fila_ajustes(t, d, icono=i) for (t, d), i in zip(tx.CON_COMO_PARTES, iconos)])
         self._botones_conexion = {}
         bloques = [self._bloque_conexion(*s, hay[s[0]]) for s in self._servicios()]
         for i in (0, 2):
