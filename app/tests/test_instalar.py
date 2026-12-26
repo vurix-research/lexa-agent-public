@@ -155,10 +155,9 @@ def test_fondo_solido_sin_hyprland():
     assert "fondo-solido:not(.tema-liquido)" in css._css_ventana()     # el tema transparente sigue transparente
 
 
-def test_falta_el_agente_de_voz(tmp=None):
+def test_falta_el_agente_de_voz():
     """Sin `voz` (instalación lite): con el repo a mano corre su instalador; sin repo, manda a la página."""
-    import tempfile
-    from pathlib import Path
+    from flow_lexa import instalar, textos as tx
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "voice").mkdir()
         for n in ("install.sh", "voice/install.sh"):
