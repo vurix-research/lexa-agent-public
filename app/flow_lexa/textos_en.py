@@ -109,7 +109,7 @@ EN = {
     'LLAMADAS_NIVEL': 'Audio level',
     'LLAMADAS_LISTA': 'Recordings',
     'GRABAR_TIT': 'Record conversation',
-    'GRABAR_SUB': 'Tap here when it starts. When you finish you get the summary and the tasks.',
+    'GRABAR_SUB': 'Tap Record when it starts. When you finish you get the summary and the tasks.',
     'GRABACIONES_VACIO': 'No recordings yet. Tap Record above.',
     'GRABACION_LISTA': 'Recording ready',
     'PRIVACIDAD': 'If you added a Groq key, dictation and talk-mode audio is transcribed by Groq. Lexa sends text to the AI you choose (for example Gemini or Claude). Your screen, email and call transcripts only leave when you ask. Once a day Lexa asks GitHub whether there is a new version (turn it off in Settings › General).',
@@ -255,7 +255,7 @@ EN = {
     'HOY_MAILS_ERROR': "Couldn't read your email",
     'HOY_NOTICIAS': 'News',
     'MEMORIA_TIT': 'What Lexa remembers about you',
-    'MEMORIA_DET': 'It learns from what you tell it in chat. Saved on your computer.',
+    'MEMORIA_DET': "Things you tell it in chat, so it doesn't ask again. Saved on your computer.",
     'MEMORIA_VACIA': "It doesn't remember anything yet.",
     'MEMORIA_BORRAR': 'Delete',
     'MEMORIA_BORRAR_TODO': 'Delete all',
@@ -1868,9 +1868,9 @@ EN.update({
     'CLAVES_MALA_AYUDA': "That key doesn't work. Copy it again, in full, and paste it once more. If the page no longer shows all of it, create a new one.",
     'CLAVES_FALTA': 'Copy the key from the page and click Paste.',
     'ARRANQUE_CLAVES_DET': "Lexa doesn't come with keys: each person uses their own. To start for free, two are enough: Gemini (understands and answers) and Groq (turns your voice into text).",
-    'CON_IA_DET': "Understands what you ask, chats and writes summaries. There's a free option.",
-    'CON_GROQ_DET': 'Turns your voice into text: dictation and conversations. Free to start.',
-    'CON_XAI_DET': "Lexa talks like a person. It's paid; without it, it uses your computer's voice, for free.",
+    'CON_IA_DET': 'The AI that understands what you ask, chats and summarizes. You pick it: Gemini (free), Claude, ChatGPT or another.',
+    'CON_GROQ_DET': 'Turns your voice into text for dictation and recorded conversations. With Groq it is free to start.',
+    'CON_XAI_DET': "Makes Lexa talk like a person (xAI or ElevenLabs, paid). Without it, it uses your computer's voice, for free.",
     'CON_CAL_DET': 'Lexa sees your events and reminds you first. Free.',
     'IA_DATO_GEMINI': 'Free · recommended',
     'IA_DATO_CLAUDE': 'Paid · very good quality',
@@ -1991,9 +1991,9 @@ EN.update({
 
 EN.update({
     'AJUSTES_CAT_APRENDE': "What Lexa learns",
-    'APRENDE_SUB': "Lexa gets better as you use it. See everything it learned here, and delete what you like.",
+    'APRENDE_SUB': "The more you use Lexa, the better it understands you. It learns on its own, and here you see everything it learned.",
     'APRENDE_CORRIGIO': "What it fixed by itself",
-    'APRENDE_CORRIGIO_DET': "At night it reviews commands that went wrong and fixes them.",
+    'APRENDE_CORRIGIO_DET': "When a command goes wrong, it reviews it at night and fixes it for next time. If it got it wrong, tap Undo.",
     'APRENDE_LEYENDO': "Reading…",
     'APRENDE_PALABRAS': "Words it learned to spell",
     'APRENDE_PALABRAS_DET': "Names you use often, so dictation spells them right.",
@@ -2037,4 +2037,16 @@ EN.update({
     'ARRANQUE_RES_GROQ': "Hearing: turns your voice into text",
     'SIST_CLAVE_GROQ': "Hearing: turns your voice into text",
     'SIST_GROQ_FALTA': "Hearing isn't connected",
+})
+
+EN.update({
+    'CON_COMO_TIT': "How it works",
+    'CON_COMO_PARTES': (
+        ('1. It hears you', "Hearing turns your voice into text. The most used is Groq, which has a free plan (it's Groq, not Grok)."),
+        ('2. It understands you', "The Brain is the AI you pick: Gemini, Claude, ChatGPT or another. Switch any time with “Change”."),
+        ('3. It answers', "It does what you asked and replies. It speaks with your computer's voice, for free, or a more natural one if you connect it."),
+    ),
+    'CON_APRENDE_TIT': "Lexa learns from you",
+    'CON_APRENDE_DET': "The more you use it, the better it understands you: it remembers what you tell it, fixes its mistakes and learns your words.",
+    'APRENDE_PIE': "All of this stays on your computer and works with any AI you pick. What you delete, Lexa forgets.",
 })

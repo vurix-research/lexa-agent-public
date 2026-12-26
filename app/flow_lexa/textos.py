@@ -112,7 +112,7 @@ LLAMADAS_ESTADO_ON = "{tiempo}"
 LLAMADAS_NIVEL = "Nivel de audio"
 LLAMADAS_LISTA = "Grabaciones"
 GRABAR_TIT = "Grabar conversación"
-GRABAR_SUB = "Tocá acá cuando empiece. Al terminar te doy el resumen y las tareas."
+GRABAR_SUB = "Tocá Grabar cuando empiece. Al terminar te doy el resumen y las tareas."
 GRABACIONES_VACIO = "Todavía no hay grabaciones. Tocá Grabar arriba."
 LLAMADAS_VACIO = GRABACIONES_VACIO
 GRABACION_LISTA = "Grabación lista"
@@ -333,7 +333,7 @@ HOY_MAILS = "Mails"
 HOY_MAILS_ERROR = "No pude leer los mails"
 HOY_NOTICIAS = "Noticias"
 MEMORIA_TIT = "Lo que Lexa recuerda de vos"
-MEMORIA_DET = 'Lo aprende de lo que le decís en la charla. Se guarda en tu compu.'
+MEMORIA_DET = 'Cosas que le contás al charlar, para no preguntártelas de nuevo. Se guardan en tu compu.'
 MEMORIA_VACIA = "Todavía no recuerda nada."
 MEMORIA_BORRAR = "Borrar"
 MEMORIA_BORRAR_TODO = "Borrar todo"
@@ -2139,11 +2139,11 @@ ATAJO_COMANDO_DET = 'Elegís un texto y decís qué hacerle.'
 ATAJOS_GLOBALES = 'Desde cualquier programa'
 ATAJOS_TAREAS = 'Dentro de la lista de tareas'
 CON_IA = 'Cerebro'
-CON_IA_DET = 'Entiende lo que le pedís, charla y hace los resúmenes. Hay una opción gratis.'
+CON_IA_DET = 'La inteligencia artificial que entiende lo que pedís, charla y resume. Elegís cuál: Gemini (gratis), Claude, ChatGPT u otra.'
 CON_GROQ = 'Oído'
-CON_GROQ_DET = 'Pasa tu voz a texto: dictado y conversaciones. Gratis para empezar.'
+CON_GROQ_DET = 'Pasa tu voz a texto para dictar y grabar conversaciones. Con Groq es gratis para empezar.'
 CON_XAI = 'Voz de Lexa'
-CON_XAI_DET = 'Lexa habla como una persona. Es pago; sin esto usa la voz de tu compu, gratis.'
+CON_XAI_DET = 'Para que Lexa hable como una persona (xAI o ElevenLabs, pagos). Sin esto usa la voz de tu compu, gratis.'
 CON_CAL = 'Calendario'
 CON_CAL_DET = 'Lexa ve tus eventos y te avisa antes. Gratis.'
 CON_CAL_LINK = 'por link'
@@ -2319,9 +2319,9 @@ BARRA_DESHACER_TIP = "Vuelve atrás lo que cambió esta orden. Las ventanas que 
 
 # --- Conexiones para cualquiera, y lo que Lexa aprende sola (2026-12-24) ---
 AJUSTES_CAT_APRENDE = 'Lo que aprende'
-APRENDE_SUB = 'Lexa mejora con el uso. Acá ves todo lo que aprendió y podés borrarlo.'
+APRENDE_SUB = 'Cuanto más usás a Lexa, mejor te entiende. Aprende sola, sin que hagas nada, y acá ves todo lo que aprendió.'
 APRENDE_CORRIGIO = 'Lo que corrigió sola'
-APRENDE_CORRIGIO_DET = 'De noche repasa las órdenes que salieron mal y las arregla.'
+APRENDE_CORRIGIO_DET = 'Cuando una orden sale mal, de noche la repasa y la arregla para la próxima. Si se equivocó, tocá Deshacer.'
 APRENDE_LEYENDO = 'Leyendo…'
 APRENDE_PALABRAS = 'Palabras que aprendió a escribir'
 APRENDE_PALABRAS_DET = 'Nombres que usás seguido, para que el dictado los escriba bien.'
@@ -2388,3 +2388,15 @@ CAL_WIZ_E5 = "Pegá acá los dos datos que te da Google."
 CAL_ID_CORTO = 'Código de la app'
 
 _aplicar(elegir_idioma())      # siempre al final: lo que se defina después queda en español
+
+
+# --- Ajustes que se explican solos (2026-12-25) ---
+CON_COMO_TIT = 'Cómo funciona'
+CON_COMO_PARTES = (
+    ('1. Te escucha', 'El Oído pasa tu voz a texto. El más usado es Groq, que tiene plan gratis (es Groq, no Grok).'),
+    ('2. Te entiende', 'El Cerebro es la inteligencia artificial que elijas: Gemini, Claude, ChatGPT u otra. La cambiás cuando quieras con «Cambiar».'),
+    ('3. Te contesta', 'Hace lo que pediste y te responde. Habla con la voz de tu compu, gratis, o con una más natural si conectás una.'),
+)
+CON_APRENDE_TIT = 'Lexa aprende de vos'
+CON_APRENDE_DET = 'Cuanto más la usás, mejor te entiende: recuerda lo que le contás, corrige sus errores y aprende tus palabras.'
+APRENDE_PIE = 'Todo esto queda en tu compu y sirve con cualquier IA que elijas. Lo que borres, Lexa lo olvida.'

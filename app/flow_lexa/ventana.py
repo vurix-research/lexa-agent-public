@@ -5436,20 +5436,30 @@ class Ventana(Adw.ApplicationWindow):
         caja.add_css_class("tarjeta-grabar")
         caja.set_hexpand(True)
 
-        def accion(titulo, sub, clase, adorno, fn):
+        def accion(titulo, sub, clase, adorno, fn, pastilla=""):
+            """pastilla: el texto va suelto y la acción se ve en una cápsula a la derecha, como el botón
+            principal del resto de la app (antes todo el ancho era un bloque gris)."""
             b = Gtk.Button()
             b.add_css_class("accion-grab")
             b.add_css_class(clase)
             b.set_hexpand(True)
             fila = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(14))
             fila.set_valign(Gtk.Align.CENTER)
-            hueco = Gtk.Box()
-            hueco.set_size_request(px(24), -1)
-            hueco.set_homogeneous(True)
             adorno.set_halign(Gtk.Align.CENTER)
             adorno.set_valign(Gtk.Align.CENTER)
-            hueco.append(adorno)
-            fila.append(hueco)
+            if pastilla:
+                b.add_css_class("accion-pastilla")
+                capsula = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
+                capsula.add_css_class("pastilla-grabar")
+                capsula.set_valign(Gtk.Align.CENTER)
+                capsula.append(adorno)
+                capsula.append(_lab(pastilla, "pastilla-grabar-txt"))
+            else:
+                hueco = Gtk.Box()
+                hueco.set_size_request(px(24), -1)
+                hueco.set_homogeneous(True)
+                hueco.append(adorno)
+                fila.append(hueco)
             col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             col.set_hexpand(True)
             col.set_size_request(0, -1)
@@ -5458,6 +5468,8 @@ class Ventana(Adw.ApplicationWindow):
             col.append(t)
             col.append(d)
             fila.append(col)
+            if pastilla:
+                fila.append(capsula)
             b.set_child(fila)
             b.connect("clicked", lambda *_a: fn())
             _marcar_accion(b, fn)
@@ -5473,7 +5485,8 @@ class Ventana(Adw.ApplicationWindow):
             return caja
         punto = Gtk.Box()
         punto.add_css_class("punto-rojo")
-        b_llamada, _t, _d = accion(tx.GRABAR_TIT, tx.GRABAR_SUB, "accion-llamada", punto, self._al_grabar)
+        b_llamada, _t, _d = accion(tx.GRABAR_TIT, tx.GRABAR_SUB, "accion-llamada", punto, self._al_grabar,
+                                    pastilla=tx.BTN_GRABAR)
         b_llamada.set_tooltip_text(tx.TIP_GRABAR)
         self._acciones_libres = b_llamada
         caja.append(b_llamada)
@@ -10994,6 +11007,10 @@ class Ventana(Adw.ApplicationWindow):
         box.append(self._titulo_ajustes(tx.AJUSTES_CAT_CLAVES, sub))
         if faltan:
             box.append(self._tarjeta_empezar())
+        # Qué es cada cosa, en criollo y antes de pedir nada: Oído, Cerebro y Voz son nombres de Lexa.
+        iconos = ("audio-input-microphone-symbolic", "applications-science-symbolic", "audio-speakers-symbolic")
+        self._grupo_ajustes(box, tx.CON_COMO_TIT, [
+            self._fila_ajustes(t, d, icono=i) for (t, d), i in zip(tx.CON_COMO_PARTES, iconos)])
         self._botones_conexion = {}
         bloques = [self._bloque_conexion(*s, hay[s[0]]) for s in self._servicios()]
         for i in (0, 2):
@@ -11012,6 +11029,9 @@ class Ventana(Adw.ApplicationWindow):
                 GLib.idle_add(lambda: nota.set_visible(True) and False)
         threading.Thread(target=mirar_llavero, daemon=True).start()
         box.append(nota)
+        self._grupo_ajustes(box, "", (self._fila_ajustes(
+            tx.CON_APRENDE_TIT, tx.CON_APRENDE_DET, icono="lexa-aprende-symbolic",
+            control=_boton(tx.CON_VER, "boton-vidrio", lambda: self._ajustes_ir("aprende"))),))
         self._grupo_ajustes(box, tx.CON_NOTAS, (self._fila_obsidian(),))
         self._grupo_ajustes(box, tx.CON_GASTO, (self._fila_presupuesto(),))
         self._grupo_ajustes(box, "", (self._fila_ajustes(
@@ -11839,6 +11859,7 @@ class Ventana(Adw.ApplicationWindow):
         self._grupo_ajustes(box, tx.APRENDE_ENSENAR, (self._fila_ajustes(
             tx.TITULO_PAGINA["diccionario"], tx.DICC_AJ_DET, icono="document-edit-symbolic",
             control=_boton(tx.ABRIR, "boton-vidrio", lambda: self.mostrar("dictado", pestana="diccionario"))),))
+        box.append(_lab(tx.APRENDE_PIE, "meta", wrap=True))
         return box
 
     def _llenar_aprendido(self, caja, titulo, detalle, icono, vacio, filas, control=None):

@@ -4,6 +4,12 @@ All notable changes are listed here. Format based on [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-25
+
+### Changed
+- Conversations: "Record conversation" is no longer a gray block. The text sits on the card and the action is a "● Record" pill, the same as the main button of the app.
+- Settings › Connections explains itself: a "How it works" card (it hears you, it understands you, it answers you) says what each service is for, and a shortcut opens "What Lexa learns". Simpler words on that page and in "What Lexa learns".
+
 ## [1.9.0] - 2026-12-24
 
 ### Added

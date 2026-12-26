@@ -295,7 +295,16 @@ def test_ui_gastos_diario_captura_y_resumir():
     assert resumen.USD_AVISO_TEXTO == 0.03
     from flow_lexa import gasto
     assert gasto.GROQ_USD_HORA == 0.04
-    assert gasto.presupuesto_mes() == 60.0
+    # El tope de fábrica: sin el que otra prueba dejó en el entorno ni el archivo real de la voz.
+    from flow_lexa import presupuesto
+    antes_env, antes_ruta = os.environ.pop("LEXA_BOT_BUDGET_USD", None), presupuesto.voz_env_path
+    presupuesto.voz_env_path = lambda: ROOT / "no-existe" / ".env"
+    try:
+        assert gasto.presupuesto_mes() == 60.0
+    finally:
+        presupuesto.voz_env_path = antes_ruta
+        if antes_env is not None:
+            os.environ["LEXA_BOT_BUDGET_USD"] = antes_env
 
 
 def test_parece_secreto_formatos_modernos():

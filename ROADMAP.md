@@ -8,9 +8,8 @@ Goal: an open-source assistant that anyone on Linux can install and use, later W
 |---|---|---|
 | 1 | **Global shortcuts through the XDG Desktop Portal** (GNOME, KDE, Hyprland), fallback to Hyprland binds | Today: Hyprland binds, GNOME custom shortcuts and KDE global shortcuts are written by the installer; other desktops add them by hand |
 | 2 | **Built-in dictation:** record, transcribe, paste (portal RemoteDesktop, wtype or ydotool) | Removes the hyprwhspr requirement |
-| 3 | **Local transcription** (Whisper on the computer) as an alternative to Groq | Free, private, no account |
-| 4 | **Flatpak** (Flathub), plus AUR | One-click install on any distro |
-| 5 | **More calendars:** CalDAV (Nextcloud, Fastmail, iCloud); read-only iCal links already work | Not everyone uses Google |
+| 3 | **AUR package**; signed apt, rpm and pacman repositories already exist. Flatpak is not planned: its sandbox blocks the global shortcuts | One-command install on Arch-based distros |
+| 4 | **More calendars:** CalDAV (Nextcloud, Fastmail, iCloud); read-only iCal links from any page already work | Not everyone uses Google |
 
 ## Later: Windows and macOS
 
@@ -18,6 +17,7 @@ Split the app into a **core** (agenda, tasks, AI, transcription, storage) and a 
 
 ## Done
 
+- Local transcription (1.9.0): Settings › Connections lets you pick who listens: Groq, OpenAI, ElevenLabs or your computer, offline and with no account. The AI can run locally too, through Ollama.
 - Faster page switching (lazy pages, less work on the GTK thread), opt-in timing log `FLOW_LEXA_PERF=1`.
 - Cleaner visuals: lighter type, one selection marker, readable rows, no emojis.
 - Spanish and English interface with a selector in Settings.

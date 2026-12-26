@@ -3851,6 +3851,36 @@ def _css_fino(modo):
 {q} box.pagina-grab{".pagina-grab" * 6} button.accion-grab.accion-llamada:active {{ {fondo(v["control_activo"])} }}
 {q} box.pagina-grab{".pagina-grab" * 6} button.accion-grab.accion-llamada.activa,
 {q} box.pagina-grab{".pagina-grab" * 6} button.accion-grab.accion-llamada.activa:focus {{ box-shadow: inset 0 0 0 2px #e5352b; }}
+/* Grabar conversación sin bloque gris: el texto va suelto sobre la tarjeta y la acción es una cápsula
+   igual al botón principal de la app. Toda la fila sigue siendo el botón. */
+{q} box.pagina-grab{".pagina-grab" * 6} button.accion-grab.accion-llamada.accion-pastilla,
+{q} box.pagina-grab{".pagina-grab" * 6} button.accion-grab.accion-llamada.accion-pastilla:focus,
+{q} box.pagina-grab{".pagina-grab" * 6} button.accion-grab.accion-llamada.accion-pastilla:hover,
+{q} box.pagina-grab{".pagina-grab" * 6} button.accion-grab.accion-llamada.accion-pastilla:active {{
+    background: transparent;
+    background-image: none;
+    box-shadow: none;
+    padding: {px(6)}px {px(6)}px {px(6)}px {px(4)}px;
+}}
+{q} box.pagina-grab{".pagina-grab" * 6} button.accion-pastilla:focus-visible {{
+    outline: 2px solid {v["foco"]};
+    outline-offset: 2px;
+}}
+{q} button.accion-pastilla box.pastilla-grabar {{
+    background: {v["principal"]};
+    border-radius: 999px;
+    min-height: {px(36)}px;
+    padding: 0 {px(18)}px 0 {px(14)}px;
+    transition: background 140ms ease;
+}}
+{q} button.accion-pastilla:hover box.pastilla-grabar {{ background: {v["principal_hover"]}; }}
+{q} button.accion-pastilla:active box.pastilla-grabar {{ background: {v["principal_activo"]}; }}
+{q} button.accion-pastilla label.pastilla-grabar-txt {{
+    color: {v["principal_tinta"]};
+    font-size: {px(14)}px;
+    font-weight: 600;
+}}
+{q} button.accion-pastilla box.pastilla-grabar box.punto-rojo {{ min-width: {px(10)}px; min-height: {px(10)}px; }}
 /* Lo principal de Conversaciones, igual que en el resto de la app (gana a _css_grab_simple). */
 {q} box.pagina-grab{".pagina-grab" * 6} button.boton-principal, {q} box.pagina-grab{".pagina-grab" * 6} button.boton-principal:focus, {q} box.pagina-grab{".pagina-grab" * 6} button.boton-principal:disabled,
 {q} box.pagina-grab{".pagina-grab" * 6} box.pie-grab button.copiar-resumen, {q} box.pagina-grab{".pagina-grab" * 6} box.pie-grab button.copiar-resumen:focus {{
