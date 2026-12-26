@@ -10,7 +10,7 @@ NOMBRE, ANCHO = "apagar", M.MENUS["apagar"][0]
 ACCIONES = {
     "bloquear": ("lock", "Bloquear", ["hyprlock"], False),
     "suspender": ("luna", "Suspender", ["systemctl", "suspend"], False),
-    "salir": ("salir", "Cerrar sesión", ["hyprctl", "dispatch", "exit"], False),
+    "salir": ("salir", "Cerrar sesión", ["hyprctl", "dispatch", "hl.dsp.exit()"], False),
     "reiniciar": ("reiniciar", "Reiniciar", ["systemctl", "reboot"], True),
     "apagar": ("apagar", "Apagar", ["systemctl", "poweroff"], True),
 }

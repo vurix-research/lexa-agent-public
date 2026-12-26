@@ -19,7 +19,6 @@ MAX_CHARLA = 10          # idas y vueltas que se acumulan en el panel
 T_ORDEN = 25             # s esperando a `voz --texto`
 T_CHARLA = 40            # s esperando a voz-charla
 CIERRE_ORDEN_S = 20      # el panel de una orden se cierra solo
-ANTIREBOTE_S = 2.5       # la burbuja/oído tardan en abrir o cerrar
 ESPERA_CAMBIO_S = 10     # voz-ir-a anota qué cambió hasta ~7 s después de la orden
 REFRESCO_S = 1.2         # estado() lee archivos y pids: no más seguido
 
@@ -147,25 +146,38 @@ def ejecutar_orden(frase, voz=None, leer=None, popen=None, espera_log=1.5, paso=
     return False, tx.BARRA_NO_ENTENDI
 
 
-def charla_escrita(texto, buscar=None, run=None, timeout=T_CHARLA):
+def _sin_charla(hay_ia=None):
+    """Por qué no hubo charla: sin una IA conectada lo dice, con dónde se conecta."""
+    try:
+        if hay_ia is None:
+            from flow_lexa import claves
+            hay_ia = claves.tiene_ia
+        if not hay_ia():
+            return tx.BARRA_SIN_IA
+    except Exception:
+        pass
+    return tx.BARRA_NO_CHARLA
+
+
+def charla_escrita(texto, buscar=None, run=None, timeout=T_CHARLA, hay_ia=None):
     """Charla escrita: corre voz-charla con el texto, sin hablar en voz alta.
 
     Devuelve (estado, respuesta) con estado 'ok' | 'tope' | 'error'."""
     cmd = (buscar or lexa._buscar_cmd)("voz-charla", "FLOW_LEXA_VOZ_CHARLA")
     if cmd is None:
-        return "error", tx.BARRA_NO_CHARLA
+        return "error", _sin_charla(hay_ia)
     env = dict(os.environ)
     env["VOZ_MODO_CLASE"] = "/dev/null"
     try:
         r = (run or subprocess.run)([str(cmd), texto], stdin=subprocess.DEVNULL,
                                     capture_output=True, text=True, timeout=timeout, env=env)
     except (OSError, subprocess.SubprocessError):
-        return "error", tx.BARRA_NO_CHARLA
+        return "error", _sin_charla(hay_ia)
     salida = (r.stdout or "").strip()
     if r.returncode == 3:
         return "tope", salida or tx.BARRA_TOPE
     if r.returncode != 0 or not salida:
-        return "error", tx.BARRA_NO_CHARLA
+        return "error", _sin_charla(hay_ia)
     return "ok", salida
 
 
@@ -178,20 +190,17 @@ def apilar_charla(items, pregunta, respuesta, maximo=MAX_CHARLA):
 # ───────────── widget ─────────────
 
 class BarraLexa:
-    """Controles de Lexa para el recuadro de la página Lexa: `.controles` (Oído, Hablar F12)
-    al lado del estado y `.cuerpo` (campo + Charlar y debajo el panel de respuesta)."""
+    """Controles de Lexa para el recuadro de la página Lexa: `.cuerpo` (campo + micrófono + Charlar y debajo
+    el panel de respuesta). `.controles` quedó vacío y escondido: el interruptor del Oído está en Ajustes."""
 
     def __init__(self, ventana):
         import gi
         gi.require_version("Gtk", "4.0")
         from gi.repository import GLib, Gtk
         from flow_lexa.css import px
-        from flow_lexa.interruptor import Interruptor
         self._Gtk, self._GLib = Gtk, GLib
         self.v = ventana
         self._pensando = False
-        self._sync = False
-        self._oido_cambio = 0.0
         self._ultimo = 0.0
         self._items = []
         self._modo = None          # "orden" | "charla"
@@ -213,36 +222,9 @@ class BarraLexa:
         self.widget = self.cuerpo
         w = self.controles
 
-        oido = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(7))
-        oido.set_valign(Gtk.Align.CENTER)
-        lab_o = Gtk.Label(label=tx.BARRA_OIDO)
-        lab_o.add_css_class("meta")
-        self._sw = Interruptor(active=oido_vivo())
-        self._sw.connect("notify::active", self._al_oido)
-        oido.append(lab_o)
-        oido.append(self._sw)
-        oido.set_tooltip_text(tx.BARRA_OIDO_TIP)
-        self._sw.set_tooltip_text(tx.BARRA_OIDO_TIP)
-        w.append(oido)
-
-        b_h = Gtk.Button()
-        caja_h = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(8))
-        caja_h.append(Gtk.Label(label=tx.HABLAR))
-        chip = Gtk.Label(label=tx.TECLA_F12)
-        chip.add_css_class("barra-chip")
-        chip.set_valign(Gtk.Align.CENTER)
-        chip.set_halign(Gtk.Align.CENTER)
-        caja_h.set_valign(Gtk.Align.CENTER)
-        caja_h.append(chip)
-        b_h.set_child(caja_h)
-        for c in ("boton-principal", "boton-acceso"):
-            b_h.add_css_class(c)
-        b_h.set_valign(Gtk.Align.CENTER)
-        b_h.set_tooltip_text(tx.BARRA_HABLAR_TIP)
-        self._marcar(b_h, ventana._al_hablar_lexa)
-        b_h.connect("clicked", lambda *_: ventana._al_hablar_lexa())
-        w.append(b_h)
-
+        # Una sola forma de hablarle: el campo, con el micrófono (F12) al lado, y «Charlar». El interruptor
+        # «Te escucha» vive en Ajustes > Lexa (pedido de Martín, 2026-12-25): acá eran cuatro controles juntos.
+        self.controles.set_visible(False)
         self._entry = Gtk.Entry()
         self._entry.set_hexpand(True)
         self._entry.set_valign(Gtk.Align.CENTER)
@@ -251,6 +233,21 @@ class BarraLexa:
         self._entry.set_tooltip_text(tx.BARRA_CAMPO_TIP)
         self._entry.connect("activate", self._al_enter)
         self.campo.append(self._entry)
+
+        b_h = Gtk.Button()
+        b_h.set_child(Gtk.Image.new_from_icon_name("audio-input-microphone-symbolic"))
+        for c in ("boton-principal", "boton-acceso"):
+            b_h.add_css_class(c)
+        b_h.set_valign(Gtk.Align.CENTER)
+        b_h.set_tooltip_text(tx.BARRA_HABLAR_TIP)
+        try:
+            b_h.update_property([Gtk.AccessibleProperty.LABEL], [tx.HABLAR])
+        except Exception:
+            pass
+        self._marcar(b_h, ventana._al_hablar_lexa)
+        b_h.connect("clicked", lambda *_: ventana._al_hablar_lexa())
+        self._b_hablar = b_h
+        self.campo.append(b_h)
 
         self._b_charla = Gtk.Button(label=tx.CHARLAR)
         self._b_charla.add_css_class("boton-vidrio")   # un solo botón destacado: Hablar
@@ -327,17 +324,6 @@ class BarraLexa:
         self.panel = rev
 
     # -- oído --
-    def _al_oido(self, sw, *_a):
-        if self._sync:
-            return
-        self._oido_cambio = time.monotonic()
-        ok, aviso, _args = poner_oido(sw.get_active(), _burbuja_viva(), oido_vivo())
-        if not ok:
-            self._sync = True
-            sw.set_active(not sw.get_active())
-            self._sync = False
-            self.v.aviso(aviso)
-
     # -- enviar --
     def enfocar_campo(self):
         self._entry.grab_focus()
@@ -530,12 +516,6 @@ class BarraLexa:
             rot = tx.TERMINAR if est.get("charla") else tx.CHARLAR
             if self._b_charla.get_label() != rot:
                 self._b_charla.set_label(rot)
-        if ahora - self._oido_cambio >= ANTIREBOTE_S:
-            vivo = oido_vivo()
-            if self._sw.get_active() != vivo:
-                self._sync = True
-                self._sw.set_active(vivo)
-                self._sync = False
 
 
 def _burbuja_viva():

@@ -38,7 +38,16 @@ LOG = os.environ.get("VOZ_PALABRAS_LOG") or f"{CASA}/.config/voz/log.txt"
 DICTADOS = os.environ.get("VOZ_PALABRAS_DICTADOS") or f"{CASA}/.local/state/voz/historial.jsonl"
 ESTADO = os.environ.get("VOZ_PALABRAS_ESTADO") or f"{CASA}/.config/voz/palabras-estado.json"
 APPS = (os.environ.get("VOZ_PALABRAS_APPS") or f"/usr/share/applications:{CASA}/.local/share/applications").split(":")
-NOTAS = os.environ.get("VOZ_PALABRAS_NOTAS") or f"{CASA}/cerebro"
+def _notas():
+    """La carpeta de notas que eligió la persona; '' si no tiene ninguna."""
+    try:
+        import voz_memoria
+        return voz_memoria._cerebro()
+    except Exception:
+        return ""
+
+
+NOTAS = os.environ.get("VOZ_PALABRAS_NOTAS") or _notas()
 PROYECTOS = os.environ.get("VOZ_PALABRAS_PROYECTOS") or CASA
 MIN_VECES, MIN_DIAS = 3, 2
 MAX_POR_VEZ = 5
@@ -91,7 +100,7 @@ def escritas():
                 continue
             if s.get("NoDisplay", "").lower() != "true":
                 nombres.append(s.get("Name", ""))
-    for ruta in glob.glob(os.path.join(NOTAS, "**", "*.md"), recursive=True):
+    for ruta in (glob.glob(os.path.join(NOTAS, "**", "*.md"), recursive=True) if NOTAS else ()):
         nombres.append(os.path.basename(ruta)[:-3])
     for ruta in glob.glob(os.path.join(PROYECTOS, "*", ".git")):
         n = os.path.basename(os.path.dirname(ruta))

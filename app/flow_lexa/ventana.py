@@ -4092,7 +4092,8 @@ class Ventana(Adw.ApplicationWindow):
                 faltan = []
             a_sistema = lambda: self.mostrar("ajustes", pestana="sistema")
             if est.get("clave") == "inactivo":
-                args = ("inactivo", est.get("texto") or tx.LEXA_NO_INSTALADA, tx.INICIO_ARREGLAR, a_sistema)
+                args = ("inactivo", est.get("texto") or tx.LEXA_NO_INSTALADA, tx.INICIO_ARREGLAR,
+                        self._arreglar_lexa)
             elif est and not est.get("microfono"):
                 args = ("inactivo", tx.INICIO_SIN_MIC, tx.INICIO_ARREGLAR, a_sistema)
             elif faltan:
@@ -4747,8 +4748,7 @@ class Ventana(Adw.ApplicationWindow):
         for w in (orbe, punto, col_e):
             izq.append(w)
         # Solo aparece si algo falla: lleva a donde se arregla con un botón.
-        b_arr = _boton(tx.LEXA_ARREGLAR, "boton-vidrio",
-                       lambda: self.mostrar("ajustes", pestana="sistema"))
+        b_arr = _boton(tx.LEXA_ARREGLAR, "boton-vidrio", self._arreglar_lexa)
         b_arr.set_valign(Gtk.Align.CENTER)
         b_arr.set_visible(est["clave"] == "inactivo" or not est.get("microfono"))
         self._btn_arreglar_lexa = b_arr
@@ -5153,7 +5153,18 @@ class Ventana(Adw.ApplicationWindow):
 
         dlg.choose(self, None, done)
 
+    def _arreglar_lexa(self):
+        """Botón «Arreglar» del estado de Lexa: si falta el agente de voz ofrece instalarlo; si no, va a Sistema."""
+        if lexa.voz_cmd() is None:
+            falta = instalar.pendiente("voz")
+            if falta:
+                return self._dialogo_instalar(falta, self._refrescar_estado_lexa)
+        self.mostrar("ajustes", pestana="sistema")
+
     def _al_hablar_lexa(self):
+        if lexa.voz_cmd() is not None and not lexa.microfono_disponible():
+            self.aviso(tx.INICIO_SIN_MIC)   # sin micrófono no hay nada que escuchar: no decir que escucha
+            return
         ok, motivo = lexa.iniciar_escucha()
         if ok:
             self.aviso(tx.LEXA_HABLAR, check=True)
@@ -10783,6 +10794,22 @@ class Ventana(Adw.ApplicationWindow):
         if len(con) == 1:      # sin ninguna, «Natural» ya abre los pasos
             control_voz.append(_boton(tx.VOZ_OTRA_CON, "boton-vidrio", lambda: self._abrir_conectar("xai")))
         self._btn_probar_voz = _boton(tx.VOZ_ESCUCHAR, "boton-vidrio", self._probar_voz)
+        volviendo = [False]
+
+        def al_oido(sw, *_a):
+            if volviendo[0]:
+                return
+            ok, aviso, _args = barra_lexa.poner_oido(sw.get_active(), _burbuja_abierta(), barra_lexa.oido_vivo())
+            if not ok:
+                volviendo[0] = True
+                sw.set_active(not sw.get_active())
+                volviendo[0] = False
+                self.aviso(aviso)
+
+        fila_oido, self._sw_oido = self._fila_sw(
+            tx.BARRA_OIDO, tx.BARRA_OIDO_TIP, barra_lexa.oido_vivo(), al_oido,
+            icono="audio-input-microphone-symbolic")
+        self._grupo_ajustes(box, "", (fila_oido,))
         self._grupo_ajustes(box, "", (
             self._fila_ajustes(
                 tx.VOZ_CUAL, tx.VOZ_CUAL_DET, icono="audio-speakers-symbolic",

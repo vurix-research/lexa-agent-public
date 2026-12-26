@@ -34,7 +34,7 @@ def _con_ventana(prueba):
                 time.sleep(0.005)
         assert listo(), "no terminó a tiempo"
 
-    with tempfile.TemporaryDirectory(prefix="flow-lexa.") as tmp:
+    with tempfile.TemporaryDirectory(prefix="flow-lexa.", ignore_cleanup_errors=True) as tmp:  # un hilo de la ventana anterior puede escribir tarde
         _entorno(tmp)
         os.environ["FLOW_LEXA_ARRANQUE"] = "0"
         app = Adw.Application(application_id="ar.lexa.flow.conexiones")
@@ -164,7 +164,7 @@ def test_segmento_num_no_pierde_un_valor_propio():
 
 
 def test_desconectar_borra_solo_lo_suyo():
-    with tempfile.TemporaryDirectory(prefix="flow-lexa.") as tmp:
+    with tempfile.TemporaryDirectory(prefix="flow-lexa.", ignore_cleanup_errors=True) as tmp:  # un hilo de la ventana anterior puede escribir tarde
         p = _entorno(tmp)
         from flow_lexa import claves
         from flow_lexa.paths import hyprwhspr_credentials, voz_env_path
@@ -196,7 +196,7 @@ def test_velocidad_idioma_y_animaciones(tmp_path):
     for mal in (lambda: claves.guardar_velocidad_voz(9, cfg), lambda: claves.guardar_idioma_dictado("fr", cfg)):
         with pytest.raises(ValueError):
             mal()
-    with tempfile.TemporaryDirectory(prefix="flow-lexa.") as tmp:
+    with tempfile.TemporaryDirectory(prefix="flow-lexa.", ignore_cleanup_errors=True) as tmp:  # un hilo de la ventana anterior puede escribir tarde
         _entorno(tmp)
         os.environ.pop("FLOW_LEXA_REDUCIR_MOVIMIENTO", None)
         assert ajustes.animaciones() == "todas"

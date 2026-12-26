@@ -129,8 +129,12 @@ def test_charla_escrita_con_ejecutable_falso():
         est, txt = bl.charla_escrita("hola", buscar=con(ok))
         assert est == "ok" and txt == "respuesta a: hola clase=/dev/null"
         assert bl.charla_escrita("hola", buscar=con(tope)) == ("tope", "tope de gasto")
-        assert bl.charla_escrita("hola", buscar=con(mal)) == ("error", tx.BARRA_NO_CHARLA)
-        assert bl.charla_escrita("hola", buscar=lambda *_: None) == ("error", tx.BARRA_NO_CHARLA)
+        si = lambda: True
+        assert bl.charla_escrita("hola", buscar=con(mal), hay_ia=si) == ("error", tx.BARRA_NO_CHARLA)
+        assert bl.charla_escrita("hola", buscar=lambda *_: None, hay_ia=si) == ("error", tx.BARRA_NO_CHARLA)
+        # Sin una IA conectada dice qué falta y dónde, no un «no pude» a secas.
+        assert bl.charla_escrita("hola", buscar=con(mal), hay_ia=lambda: False) == ("error", tx.BARRA_SIN_IA)
+        assert "Conexiones" in tx.BARRA_SIN_IA
 
 
 def test_apilar_charla_maximo_10():

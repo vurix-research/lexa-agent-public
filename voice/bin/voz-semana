@@ -39,7 +39,19 @@ TAREAS = {
     "escritorio": os.environ.get("VOZ_SEMANA_ESCRITORIO") or os.path.expanduser("~/.local/share/lexa-escritorio/tareas.jsonl"),
 }
 MEDIDAS = os.path.expanduser("~/.cache/voz/medidas.jsonl")
-NOTA = os.environ.get("VOZ_SEMANA_NOTA") or os.path.expanduser("~/cerebro/Lexa/Para mejorar.md")
+def _nota():
+    """La nota va a la carpeta de notas que eligió la persona; sin ninguna, queda con los datos de Lexa."""
+    try:
+        import voz_memoria
+        base = voz_memoria._cerebro()
+    except Exception:
+        base = ""
+    if base:
+        return os.path.join(base, "Lexa", "Para mejorar.md")
+    return os.path.expanduser("~/.local/share/voz/para-mejorar.md")
+
+
+NOTA = os.environ.get("VOZ_SEMANA_NOTA") or _nota()
 _LINEA = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \| (.*?) \| ([A-Z][A-Z-]*(?: \([a-z-]+\))?)(?::\s*(.*))?$")
 _PRIVADO = re.compile(r"mail|correo|contrase|clave|password|token|tarjeta|@", re.I)
 REPITE_SEG = 60    # pedir casi lo mismo antes de un minuto: la primera vez no salió, aunque el registro diga OK

@@ -47,6 +47,10 @@ for arg in "$@"; do
 done
 
 if [ -z "${HOME:-}" ]; then echo "$(t "HOME no está definido" "HOME is not set")" >&2; exit 1; fi
+if command -v python3 >/dev/null 2>&1 && ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+  echo "$(t "Lexa necesita Python 3.11 o más nuevo y esta compu tiene $(python3 -V 2>&1). Actualizá el sistema (por ejemplo Ubuntu 24.04) y volvé a probar." "Lexa needs Python 3.11 or newer and this computer has $(python3 -V 2>&1). Update your system (for example Ubuntu 24.04) and try again.")" >&2
+  exit 1
+fi
 
 PAQUETES=(python python-gobject python-cairo gtk4 libadwaita libsecret gtk4-layer-shell
   pipewire pipewire-audio pipewire-pulse wireplumber libpulse wtype wl-clipboard jq libnotify zenity
@@ -133,7 +137,7 @@ comprobar_deps() {
   if [ -w /dev/uinput ] || id -nG 2>/dev/null | tr ' ' '\n' | grep -qx input; then
     echo "   $(t "OK permiso para simular teclas" "OK permission to simulate keys")"
   else
-    echo "   $(t "AVISO: falta el permiso para simular teclas (lo usa ydotool). En Lexa: Ajustes > Sistema > Escribir y pegar por vos > Arreglar" "WARNING: missing permission to simulate keys (ydotool uses it). In Lexa: Settings > System > Type and paste for you > Fix")"
+    echo "   $(t "AVISO: falta el permiso para simular teclas (lo usa ydotool). En Lexa: Ajustes › Avanzado › Escribir y pegar por vos › Arreglar" "WARNING: missing permission to simulate keys (ydotool uses it). In Lexa: Settings › Advanced › Type and paste for you › Fix")"
   fi
 }
 
@@ -265,7 +269,7 @@ elif dry; then
 else
   mkdir -p "$CFG"; chmod 700 "$CFG"
   cp "$ROOT/.env.example" "$CFG/.env"; chmod 600 "$CFG/.env"
-  echo "   $(t "Creé $CFG/.env: elegí tu proveedor de IA en la app (Ajustes › Claves; sugerido: Google Gemini, tiene nivel gratis; también Claude, OpenAI, OpenRouter u Ollama) o completá LEXA_IA_PROVEEDOR y LEXA_IA_KEY en ese archivo. Nunca ANTHROPIC_API_KEY." "Created $CFG/.env: pick your AI provider in the app (Settings > Keys; suggested: Google Gemini, free tier; also Claude, OpenAI, OpenRouter or Ollama) or set LEXA_IA_PROVEEDOR and LEXA_IA_KEY in that file. Never ANTHROPIC_API_KEY.")"
+  echo "   $(t "Creé $CFG/.env: elegí tu proveedor de IA en la app (Ajustes › Conexiones; sugerido: Google Gemini, tiene nivel gratis; también Claude, OpenAI, OpenRouter u Ollama) o completá LEXA_IA_PROVEEDOR y LEXA_IA_KEY en ese archivo. Nunca ANTHROPIC_API_KEY." "Created $CFG/.env: pick your AI provider in the app (Settings › Connections; suggested: Google Gemini, free tier; also Claude, OpenAI, OpenRouter or Ollama) or set LEXA_IA_PROVEEDOR and LEXA_IA_KEY in that file. Never ANTHROPIC_API_KEY.")"
 fi
 # Atajos según el escritorio. Hyprland: escriben ~/.config/hypr/flow-lexa-binds.(lua|conf) y AGREGAN UNA LÍNEA
 # al final de tu hyprland.lua / hyprland.conf (con un respaldo .bak al lado). GNOME: atajos personalizados con
@@ -372,7 +376,7 @@ cat <<MSG
 
 $(t "Listo" "Done")$( dry && echo " ($(t "dry-run: no se escribió nada" "dry-run: nothing was written"))" ).
 $(t "Falta, a mano:" "Still to do, by hand:")
-  1. $(t "Elegir tu proveedor de IA y su clave en la app (Ajustes > Claves; sugerido: Google Gemini, tiene nivel gratis) o editar $CFG/.env." "Pick your AI provider and its key in the app (Settings > Keys; suggested: Google Gemini, free tier) or edit $CFG/.env.")
+  1. $(t "Elegir tu proveedor de IA y su clave en la app (Ajustes › Conexiones; sugerido: Google Gemini, tiene nivel gratis) o editar $CFG/.env." "Pick your AI provider and its key in the app (Settings › Connections; suggested: Google Gemini, free tier) or edit $CFG/.env.")
   2. $(t "hyprwhspr si querés dictado: $(hw_cmd)  y después  hyprwhspr setup" "hyprwhspr if you want dictation: $(hw_cmd)  and then  hyprwhspr setup")
   3. $(t 'Abrir "Lexa Agent" desde el buscador de aplicaciones.' 'Open "Lexa Agent" from your application launcher.')
   4. $(case "$ESCRITORIO" in

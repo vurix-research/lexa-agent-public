@@ -153,3 +153,18 @@ def test_fondo_solido_sin_hyprland():
     assert fondo_solido({"XDG_CURRENT_DESKTOP": "ubuntu:GNOME"})
     assert not fondo_solido({"HYPRLAND_INSTANCE_SIGNATURE": "x"})
     assert "fondo-solido:not(.tema-liquido)" in css._css_ventana()     # el tema transparente sigue transparente
+
+
+def test_falta_el_agente_de_voz(tmp=None):
+    """Sin `voz` (instalación lite): con el repo a mano corre su instalador; sin repo, manda a la página."""
+    import tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "voice").mkdir()
+        for n in ("install.sh", "voice/install.sh"):
+            (Path(d) / n).write_text("#!/bin/sh\n")
+        p = instalar.pendiente("voz", repo_fn=lambda: d)
+        assert p["comando"] == f"bash {d}/install.sh" and not p["url"] and not p["sigue"]
+        assert p["titulo"] == tx.INST_LEXA_VOZ
+    p = instalar.pendiente("voz", repo_fn=lambda: None)
+    assert p["url"] == instalar.URL_LEXA and not p["comando"]

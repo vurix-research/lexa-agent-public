@@ -233,6 +233,19 @@ prueba("hypr: createworkspacev2 7 amplía a 7; destroyworkspacev2 vuelve a 5",
 prueba("hypr: destroyworkspacev2 limpia sus ventanas", w.aplicar("destroyworkspacev2", ["1"]) and 1 not in w.estado()["ocupados"])
 prueba("hypr: movewindowv2 mueve la ventana de ws", w.aplicar("movewindowv2", ["bbb", "5", "5"]) and w.estado()["ocupados"] == [5])
 prueba("hypr: focusedmon por nombre y focusedmonv2 por id", w.aplicar("focusedmon", ["eDP-1", "3"]) and w.estado()["activo"] == 3 and w.aplicar("focusedmonv2", ["eDP-1", "1"]) and w.estado()["activo"] == 1)
+# 2026-12-25: la barra solo cuenta los escritorios de su monitor (los del HDMI o una pantalla virtual no van)
+w2 = hypr.EstadoWS()
+w2.cargar([{"id": 1, "name": "1", "monitor": "eDP-1"}, {"id": 5, "name": "5", "monitor": "eDP-1"}, {"id": 12, "name": "12", "monitor": "HDMI-A-1"}], 5,
+          [{"address": "0xa", "workspace": {"id": 1}}, {"address": "0xb", "workspace": {"id": 12}}], monitor="eDP-1", mon_foco="eDP-1")
+prueba("hypr: el escritorio de otro monitor no cuenta (ni ocupado ni en n)", w2.estado() == {"n": 5, "activo": 5, "ocupados": [1]})
+prueba("hypr: foco en el otro monitor no mueve el activo de la barra", not w2.aplicar("focusedmonv2", ["HDMI-A-1", "12"]) and w2.estado()["activo"] == 5)
+w2.aplicar("createworkspacev2", ["13", "13"]); w2.aplicar("workspacev2", ["13", "13"]); w2.aplicar("openwindow", ["ddd", "13", "kitty", "t"])
+prueba("hypr: escritorio nuevo abierto en el otro monitor tampoco cuenta", w2.estado() == {"n": 5, "activo": 5, "ocupados": [1]})
+prueba("hypr: al volver el foco, workspacev2 sí mueve el activo", w2.aplicar("focusedmonv2", ["eDP-1", "5"]) is False and w2.aplicar("workspacev2", ["7", "7"]) and w2.estado()["activo"] == 7)
+w2.fijar_monitores([{"id": 12, "name": "12", "monitor": "eDP-1"}])
+prueba("hypr: si el escritorio pasa a la pantalla de la barra, vuelve a contar", 12 in w2.estado()["ocupados"])
+prueba("hypr: monitor de la barra = LEXA_MONITOR o eDP*", hypr.monitor_de_barra([{"name": "HDMI-A-1"}, {"name": "eDP-1"}], {}) == "eDP-1"
+       and hypr.monitor_de_barra([{"name": "HDMI-A-1"}, {"name": "eDP-1"}], {"LEXA_MONITOR": "HDMI-A-1"}) == "HDMI-A-1" and hypr.monitor_de_barra([{"name": "DP-1"}], {}) is None)
 prueba("hypr: eventos ajenos (activewindow) no cambian nada", not w.aplicar("activewindow", ["kitty", "x"]))
 prueba("hypr: ws > 5 activo amplía n", hypr.EstadoWS().aplicar("workspacev2", ["8", "8"]))
 prueba("hypr: ruta de socket2 desde el entorno", hypr.ruta_socket2({"XDG_RUNTIME_DIR": "/r", "HYPRLAND_INSTANCE_SIGNATURE": "abc"}) == "/r/hypr/abc/.socket2.sock" and hypr.ruta_socket2({}) is None)
@@ -310,6 +323,13 @@ B = dibujo.Barra(prueba=True)
 its = B.items(est_p)
 ids = [i["id"] for i in its]
 prueba("disposición: orden izq->der: buscar, hora, fecha, ws 1..6 siempre, ... apagar", ids[:3] == ["buscar", "hora", "fecha"] and ids[3:9] == [f"ws{i}" for i in range(1, 7)])
+# 2026-12-25: del 7 en adelante no se saltean vacíos (si no, del 7 al 8 la pastilla quedaba en el mismo lugar)
+_e9 = est_p; _ws0 = dict(_e9["ws"]); _e9["ws"] = {"n": 11, "activo": 9, "ocupados": [2]}
+_ids9 = [i["id"] for i in dibujo.Barra(prueba=True).items(_e9) if i["tipo"] == "ws"]
+_e9["ws"] = {"n": 11, "activo": 3, "ocupados": [2]}
+_ids3 = [i["id"] for i in dibujo.Barra(prueba=True).items(_e9) if i["tipo"] == "ws"]
+_e9["ws"] = _ws0
+prueba("disposición: activo 9 -> puntos 1..9 seguidos; activo 3 con n=11 -> solo 1..6", _ids9 == [f"ws{i}" for i in range(1, 10)] and _ids3 == [f"ws{i}" for i in range(1, 7)])
 prueba("disposición: cápsula con ram, bat, wifi, vpn, vol; campana y apagar",
        all(i in ids for i in ("cap", "ram", "bat", "wifi", "vpn", "vol", "campana", "apagar")))
 btns = [i for i in its if i["tipo"] in ("btn", "ws")]

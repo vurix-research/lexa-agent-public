@@ -1109,9 +1109,11 @@ def mostrar(a):
     def ir_a_workspace(n):
         from .fuentes import registrar_lanza
         import subprocess
-        registrar_lanza(["hyprctl", "dispatch", "workspace", str(n)])
+        # 2026-12-25: Hyprland con config en Lua no acepta "dispatch workspace N" (daba error y el clic no hacía nada)
+        orden = ["hyprctl", "dispatch", f"hl.dsp.focus({{ workspace = {int(n)} }})"]
+        registrar_lanza(orden)
         try:
-            subprocess.Popen(["hyprctl", "dispatch", "workspace", str(n)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen(orden, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             pass
 

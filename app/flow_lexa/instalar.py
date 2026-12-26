@@ -16,6 +16,7 @@ from flow_lexa import textos as tx
 from flow_lexa.paths import es_test
 
 URL_DICTADO = "https://hyprwhspr.com"
+URL_LEXA = "https://github.com/vurix-research/lexa-agent-public#readme"
 
 # Permiso para simular teclas: solo escribir en uinput y solo para quien tiene la sesión abierta. No usa el grupo
 # input, que además deja leer el teclado a cualquier programa y obliga a volver a entrar a la sesión.
@@ -84,6 +85,13 @@ def pendiente(arreglo_id, which=None, run=None, grupos_fn=None, repo_fn=None, ui
         repo = (repo_fn or _repo_voz)()
         if repo and (Path(repo) / "voice" / "install.sh").is_file():
             return paso(tx.INST_VOZ, tx.INST_VOZ_DET, tx.SIST_CMD_PIPER.split("   #")[0])
+    elif arreglo_id == "voz":
+        # Instalación «lite» o a medias: falta el agente de voz entero (`voz`). Lo pone el instalador del repo.
+        repo = (repo_fn or _repo_voz)()
+        guion = Path(repo) / "install.sh" if repo else None
+        if guion and guion.is_file() and (Path(repo) / "voice" / "install.sh").is_file():
+            return paso(tx.INST_LEXA_VOZ, tx.INST_LEXA_VOZ_DET, f"bash {shlex.quote(str(guion))}", sigue=False)
+        return paso(tx.INST_LEXA_VOZ, tx.INST_LEXA_VOZ_WEB, url=URL_LEXA, sigue=False)
     return None
 
 

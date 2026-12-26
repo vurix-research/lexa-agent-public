@@ -80,6 +80,9 @@ def lanzar(m, argv):
     if m.prueba():
         m.anotar(" ".join(argv))
         return
+    if not shutil.which("claude"):
+        m.avisar("No encuentro Claude Code en esta compu. Instalalo y probá de nuevo")
+        return
     # Sin la clave de la API: así usa tu plan.
     env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "ANTHROPIC_API_KEY", "LD_PRELOAD")}
     subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=env)

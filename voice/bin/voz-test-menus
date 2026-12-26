@@ -385,7 +385,7 @@ prueba("apagar: reiniciar con segundo toque → systemctl reboot", io.lanzados[-
 d5 = apagar.reducir({"confirma": "apagar"}, {"id": "cancelar", "tipo": "cancelar"}, io)
 prueba("apagar: Esc (cancelar) borra la confirmación sin ejecutar", d5["confirma"] is None and len(io.lanzados) == 2)
 io = IOFalso()
-for i, cmd in (("bloquear", ["hyprlock"]), ("suspender", ["systemctl", "suspend"]), ("salir", ["hyprctl", "dispatch", "exit"])):
+for i, cmd in (("bloquear", ["hyprlock"]), ("suspender", ["systemctl", "suspend"]), ("salir", ["hyprctl", "dispatch", "hl.dsp.exit()"])):
     r_ = apagar.reducir(apagar.fixture(), {"id": i, "tipo": "fila"}, io)
     prueba(f"apagar: {i} ejecuta {' '.join(cmd)} de una y cierra el menú", io.lanzados[-1] == cmd and r_["cerrar"])
 r_ = apagar.reducir({"confirma": "apagar"}, {"id": "bloquear", "tipo": "fila"}, io)

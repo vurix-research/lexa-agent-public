@@ -64,7 +64,7 @@ Packages are built and tested in CI on Arch, Debian/Ubuntu, Fedora and openSUSE.
 
 ## Usage
 
-Open **Lexa Agent**, add your keys in **Settings → API keys**, then hold the dictation key to type by voice or press <kbd>F12</kbd> to give a command.
+Open **Lexa Agent**, add your keys in **Settings → Connections**, then hold the dictation key to type by voice or press <kbd>F12</kbd> to give a command.
 
 ```bash
 lexa                 # open the app

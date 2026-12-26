@@ -766,7 +766,8 @@ def reuniones(datos, cr=None):
 # ------------------------------------------------------------------ tanda 9: charla, clima, recordatorios, notas, música, capacidades
 def _con_tira(L, datos, activa):
     """Pie de pestañas del v4 (cfg.tira): `activa` es la pestaña resaltada ('' = ninguna)."""
-    _pestanas(L, dict(datos, pestana=activa))
+    if not datos.get("sin_tira"):      # la app dibuja su propia tira de pestañas
+        _pestanas(L, dict(datos, pestana=activa))
 
 
 def _filete(L, gap=None):

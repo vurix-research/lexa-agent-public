@@ -10,6 +10,7 @@ if HAY_PANGO:
     from gi.repository import Pango, PangoCairo
 
 _FUENTE_LEXA = os.path.expanduser("~/.local/share/fonts/lexa")
+TRADUCIR = None      # la app en inglés pone acá su traductor (la barra no lo usa)
 
 
 def familia(mono=False):
@@ -29,6 +30,8 @@ def faltan_fuentes():
 
 def layout(cr, s, px, peso=400, mono=False, tnum=False, ancho=None, elipsis=False, marca=False):
     """Una sola letra, Figtree, en la barra, los menús y los paneles (2026-12-24). `marca` ya no cambia nada."""
+    if TRADUCIR is not None:
+        s = TRADUCIR(s)
     lo = _isla.layout(cr, s, px, peso, mono, ancho)
     if lo is None:
         return None

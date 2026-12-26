@@ -179,3 +179,54 @@ def test_salud_dice_que_falla():
         return
     assert "error" not in res, res
     assert tx.INICIO_SIN_MIC in res["textos"] and res["boton"]
+
+
+def test_hablar_sin_microfono_no_dice_que_escucha():
+    def probar(win, res):
+        avisos, llamadas = [], []
+        orig = (lexa.voz_cmd, lexa.microfono_disponible, lexa.iniciar_escucha, win.aviso)
+        lexa.voz_cmd = lambda: "/usr/bin/voz"
+        lexa.microfono_disponible = lambda: False
+        lexa.iniciar_escucha = lambda: llamadas.append(1) or (True, "")
+        win.aviso = lambda t, **k: avisos.append(t)
+        try:
+            win._al_hablar_lexa()
+            res["sin_mic"] = (list(avisos), list(llamadas))
+            lexa.microfono_disponible = lambda: True
+            win._al_hablar_lexa()
+            res["con_mic"] = len(llamadas)
+        finally:
+            lexa.voz_cmd, lexa.microfono_disponible, lexa.iniciar_escucha, win.aviso = orig
+
+    res = _con_ventana(probar, "inicio-hablar")
+    if res is None:
+        return
+    assert "error" not in res, res
+    assert res["sin_mic"] == ([tx.INICIO_SIN_MIC], []) and res["con_mic"] == 1
+
+
+def test_arreglar_sin_la_voz_ofrece_instalarla():
+    from flow_lexa import instalar
+
+    def probar(win, res):
+        dialogos, paginas = [], []
+        orig = (lexa.voz_cmd, instalar.pendiente, win._dialogo_instalar, win.mostrar)
+        lexa.voz_cmd = lambda: None
+        instalar.pendiente = lambda i, **k: {"id": i, "titulo": "t", "detalle": "d", "comando": "c", "url": None}
+        win._dialogo_instalar = lambda falta, al_fin: dialogos.append(falta["id"])
+        win.mostrar = lambda *a, **k: paginas.append((a, k))
+        try:
+            win._arreglar_lexa()
+            res["sin_voz"] = (list(dialogos), list(paginas))
+            lexa.voz_cmd = lambda: "/usr/bin/voz"
+            win._arreglar_lexa()
+            res["con_voz"] = (list(dialogos), list(paginas))
+        finally:
+            lexa.voz_cmd, instalar.pendiente, win._dialogo_instalar, win.mostrar = orig
+
+    res = _con_ventana(probar, "inicio-arreglar")
+    if res is None:
+        return
+    assert "error" not in res, res
+    assert res["sin_voz"] == (["voz"], [])
+    assert res["con_voz"] == (["voz"], [(("ajustes",), {"pestana": "sistema"})])

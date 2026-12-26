@@ -4,6 +4,17 @@ All notable changes are listed here. Format based on [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-25
+
+### Changed
+- One way to talk to Lexa: the "Talk F12" button is now a microphone next to the text field, with "Chat" beside it. The "Listening" switch moved to Settings › Lexa.
+
+### Fixed
+- "Talk" with no microphone now says "I can't hear the microphone" instead of saying Lexa is listening.
+- "Fix" when the voice part is not installed now offers to install it, instead of opening a page where nothing could.
+- "Chat" with no AI connected says what is missing and where to connect it.
+- First-time setup: without Hyprland the focus no longer breaks, Lexa warns when Claude Code is missing, notes go to the folder you chose, and the installer checks for Python 3.11.
+
 ## [1.9.2] - 2026-12-25
 
 ### Changed

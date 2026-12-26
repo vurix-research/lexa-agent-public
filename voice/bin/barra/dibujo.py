@@ -55,9 +55,9 @@ def disposicion(est, medir):
     wf = medir(t["fecha"])
     x = btn("fecha", "calendario", x, 2 * M.BB_PAD + wf, texto=t["fecha"]) + M.GAP_IZQ + M.Si(2)
     ws = est["ws"]
-    for i in range(1, max(ws["n"], M.WS_FIJOS) + 1):
-        if i > M.WS_FIJOS and i != ws["activo"] and i not in ws["ocupados"]:
-            continue                       # 1..6 siempre (uso real, 2026-12-20); del 7 en adelante solo si tienen ventanas
+    # 1..6 siempre (uso real, 2026-12-20); del 7 en adelante, todos hasta el último activo u ocupado, sin saltear
+    # (2026-12-25: al saltear los vacíos, pasar del 7 al 8 dejaba la pastilla en el mismo lugar: "no avanza")
+    for i in range(1, max([M.WS_FIJOS, ws["activo"]] + list(ws["ocupados"])) + 1):
         w = M.WS_CELDA_ACT if i == ws["activo"] else M.WS_CELDA
         items.append(dict(id=f"ws{i}", tipo="ws", n=i, x=x, y=cy - M.BB_H / 2, w=w, h=M.BB_H,
                           activo=(i == ws["activo"]), ocupado=(i in ws["ocupados"])))
