@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+# Lexa se mira a sí misma: lo que no entendió, lo que pasó por la IA una y otra vez y las tareas repetidas o lentas
+# de los últimos 7 días. Escribe «Para mejorar.md» en tu carpeta de notas, con lo que conviene convertir en órdenes
+# locales, recetas o scripts. Sin IA, sin red, solo lectura de los logs.
+#   voz-semana            escribe la nota
+#   voz-semana --ver      la muestra sin escribir
+#   voz-semana --json     los datos crudos
+# Fuentes: ~/.config/voz/log.txt (órdenes), ~/.local/share/lexa-{piloto,escritorio}/tareas.jsonl, ~/.cache/voz/medidas.jsonl
+# y ~/.cache/voz/tiempos.jsonl (demora). Al escribir la nota crea solas las rutinas que cumplen (voz_rutinas.py).
+# Nada de trabajo, mails, claves ni contraseñas (los mismos filtros que voz-aprender y voz-repaso).
+import collections
+import datetime
+import difflib
+import json
+import math
+import os
+import re
+import statistics
+import sys
+import unicodedata
+from importlib.machinery import SourceFileLoader
+import importlib.util
+
+AQUI = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, AQUI)
+
+
+def _cargar(nombre, ruta):
+    c = SourceFileLoader(nombre, ruta)
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader(nombre, c))
+    c.exec_module(m)
+    return m
+
+
+ap = _cargar("voz_aprender", os.path.join(AQUI, "voz-aprender"))
+
+DIAS = int(os.environ.get("VOZ_SEMANA_DIAS") or 7)
+LOG = os.environ.get("VOZ_SEMANA_LOG") or os.path.expanduser("~/.config/voz/log.txt")
+TAREAS = {
+    "web": os.environ.get("VOZ_SEMANA_WEB") or os.path.expanduser("~/.local/share/lexa-piloto/tareas.jsonl"),
+    "escritorio": os.environ.get("VOZ_SEMANA_ESCRITORIO") or os.path.expanduser("~/.local/share/lexa-escritorio/tareas.jsonl"),
+}
+MEDIDAS = os.path.expanduser("~/.cache/voz/medidas.jsonl")
+TIEMPOS = os.environ.get("VOZ_TIEMPOS") or os.path.expanduser("~/.cache/voz/tiempos.jsonl")
+
+
+def _nota():
+    """La nota va a la carpeta de notas que eligió la persona; sin ninguna, queda con los datos de Lexa."""
+    try:
+        import voz_memoria
+        base = voz_memoria._cerebro()
+    except Exception:
+        base = ""
+    if base:
+        return os.path.join(base, "Lexa", "Para mejorar.md")
+    return os.path.expanduser("~/.local/share/voz/para-mejorar.md")
+
+
+NOTA = os.environ.get("VOZ_SEMANA_NOTA") or _nota()
+_LINEA = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \| (.*?) \| ([A-Z][A-Z-]*(?: \([a-z-]+\))?)(?::\s*(.*))?$")
+_PRIVADO = re.compile(r"mail|correo|contrase|clave|password|token|tarjeta|@", re.I)
+REPITE_SEG = 60    # pedir casi lo mismo antes de un minuto: la primera vez no salió, aunque el registro diga OK
+# Repetir esto es normal (otro poco de volumen, bajar más la página), no una queja.
+_SE_REPITE = re.compile(r"voz-|\b(?:volumen|brillo|subi\w*|baja\w*|mas|menos|siguiente|proxim[oa]|next|anterior|atras|adelant\w*|retroced\w*|pagina|"
+                        r"play|pausa\w*|para|segui|scroll|arriba|abajo|copia\w*|pega\w*|deshace\w*|workspace|escritorio|segundos?|minutos?)\b")
+_CORRIGE = re.compile(r"^(?:no|nono|no no|eso no|asi no|no eso|te dije|dije|no te dije|no era eso|no es eso|mal|otra vez no)\b(?! (?:hay|se|importa|pasa|problem)\b)")
+LOTE_SEG = 15      # órdenes de un mismo pedido, hechas una atrás de la otra
+MIN_REPETIDA = 3   # una tarea pedida 3 veces en la semana ya merece receta o script
+
+
+def normal(t):
+    t = unicodedata.normalize("NFKD", (t or "").lower())
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    t = re.sub(r"^\s*(?:ok\s+|oye\s+|hey\s+)?lexa[\s,.:!¡¿?]*", "", t)
+    t = re.sub(r"[^\w\s]", " ", t)
+    return " ".join(t.split())
+
+
+def privado(*textos):
+    return any(_PRIVADO.search(t or "") for t in textos) or ap.es_trabajo(*[t or "" for t in textos])
+
+
+def es_ia(o):
+    """La resolvió la IA: suelta (OK-IA) o dentro de la charla (OK-CHARLA (ia))."""
+    return o["res"].startswith("OK-IA") or o["res"] == "OK-CHARLA (ia)"
+
+
+def parecida(t):
+    """Para agrupar: "andá al workspace 2" y "andá al workspace 4" son el mismo pedido."""
+    return re.sub(r"\b\d+\b", "{n}", normal(t))
+
+
+def ordenes(desde):
+    out = []
+    try:
+        with open(LOG, encoding="utf-8", errors="replace") as f:
+            for linea in f:
+                m = _LINEA.match(linea.rstrip("\n"))
+                if not m or m.group(1) < desde:
+                    continue
+                fecha, frase, res, detalle = m.group(1), m.group(2).strip(), m.group(3), (m.group(4) or "").strip()
+                if not frase or privado(frase, detalle):
+                    continue
+                o = {"fecha": fecha, "frase": frase, "res": res, "detalle": detalle}
+                # Un pedido que la IA partió en varias órdenes deja un renglón por orden: es un solo pedido.
+                a = out[-1] if out else None
+                if a and es_ia(o) and es_ia(a) and a["frase"] == frase and (
+                        datetime.datetime.fromisoformat(fecha) - datetime.datetime.fromisoformat(a["fecha"])).total_seconds() <= LOTE_SEG:
+                    a["detalle"] += " · " + detalle
+                    continue
+                out.append(o)
+    except OSError:
+        pass
+    return out
+
+
+def tareas(desde):
+    out = []
+    for quien, ruta in TAREAS.items():
+        try:
+            with open(ruta, encoding="utf-8") as f:
+                for linea in f:
+                    try:
+                        t = json.loads(linea)
+                    except ValueError:
+                        continue
+                    if (t.get("fecha") or "") < desde or privado(t.get("pedido")):
+                        continue
+                    t["quien"] = quien
+                    out.append(t)
+        except OSError:
+            pass
+    return out
+
+
+def dudosas(ords):
+    """Órdenes anotadas como OK que seguro no salieron: la persona pidió casi lo mismo enseguida o la corrigió."""
+    out, contadas = {}, set()
+    for i, (a, b) in enumerate(zip(ords, ords[1:])):
+        if not a["res"].startswith("OK"):
+            continue
+        seg = (datetime.datetime.fromisoformat(b["fecha"]) - datetime.datetime.fromisoformat(a["fecha"])).total_seconds()
+        x, y = normal(a["frase"]), normal(b["frase"])
+        if not 1 < seg <= REPITE_SEG or not x or not y:     # 0 o 1 s: es la misma frase anotada dos veces o una prueba
+            continue
+        corrige = bool(_CORRIGE.match(y))
+        # "abrí YouTube" y "abrí YouTube y buscá X" también cuenta: la segunda completa a la primera
+        repite = len(x.split()) >= 2 and not _SE_REPITE.search(x) and difflib.SequenceMatcher(None, x, y).ratio() >= 0.7
+        if corrige or repite:
+            d = out.setdefault(x, {"frase": a["frase"], "hizo": a["detalle"][:100], "veces": 0, "despues": b["frase"][:140]})
+            d["veces"] += 1
+            contadas.add(i)
+    return sorted(out.values(), key=lambda d: -d["veces"])[:25], len(contadas)
+
+
+def medianas():
+    campos = {"texto_compu_s": "texto en la burbuja", "primer_texto_s": "primer texto de la IA", "primer_audio_s": "primera palabra hablada"}
+    vals = collections.defaultdict(list)
+    try:
+        with open(MEDIDAS, encoding="utf-8") as f:
+            for linea in f:
+                try:
+                    d = json.loads(linea)
+                except ValueError:
+                    continue
+                for k in campos:
+                    if isinstance(d.get(k), (int, float)):
+                        vals[k].append(d[k])
+    except OSError:
+        pass
+    return {campos[k]: round(statistics.median(v), 2) for k, v in vals.items() if v}
+
+
+def demora(desde):
+    """Cuánto tardaron las órdenes y la charla desde `desde` (tiempos.jsonl). {} si no hay datos."""
+    ordenes_s, audio = [], []
+    try:
+        with open(TIEMPOS, encoding="utf-8", errors="replace") as f:
+            for linea in f:
+                try:
+                    d = json.loads(linea)
+                    if str(d["hora"]).replace("T", " ") < desde:
+                        continue
+                    if d.get("tipo") == "ORDEN" and isinstance(d.get("total_s"), (int, float)):
+                        ordenes_s.append(d)
+                    elif d.get("tipo") == "CHARLA" and isinstance(d.get("primer_audio_s"), (int, float)):
+                        audio.append(d["primer_audio_s"])
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+    except OSError:
+        pass
+    out = {}
+    if ordenes_s:
+        v = sorted(d["total_s"] for d in ordenes_s)
+        lentas_ = sorted((d for d in ordenes_s if not privado(str(d.get("frase") or ""))), key=lambda d: -d["total_s"])[:3]
+        out.update(ordenes=len(v), mediana_s=round(statistics.median(v), 2), p90_s=round(v[math.ceil(0.9 * len(v)) - 1], 2),
+                   lentas=[{"frase": str(d.get("frase") or "?")[:100], "total_s": round(d["total_s"], 2)} for d in lentas_])
+    if audio:
+        out.update(charlas=len(audio), primer_audio_s=round(statistics.median(audio), 2))
+    return out
+
+
+def _lineas_log():
+    try:
+        with open(LOG, encoding="utf-8", errors="replace") as f:
+            return f.readlines()
+    except OSError:
+        return []
+
+
+def rutinas(hoy, desde):
+    """Las rutinas que hay y lo que va camino a serlo. Nada de trabajo ni mails: la nota se guarda en Obsidian."""
+    try:
+        import voz_rutinas
+        hay = voz_rutinas.listar()
+        llave = voz_rutinas._con_cache(None)
+        todas = voz_rutinas.detectar(_lineas_log(), hoy, llave, todas=True)
+    except Exception:
+        return {}
+    lista = [{"nombre": n, "pasos": r["pasos"], "usos": r.get("usos") or 0} for n, r in hay.items() if not privado(n, *r["pasos"])]
+    casi = [{"pasos": c["pasos"], "veces": c["veces"]} for c in todas
+            if not c["cumple"] and c["veces"] >= 2 and c["ultima"] >= desde[:16] and not privado(*c["pasos"])][:8]
+    return {"rutinas": lista, "ocultas": len(hay) - len(lista), "casi": casi}
+
+
+def crear_rutinas(hoy):
+    """Las que se repiten lo suficiente quedan guardadas solas. Que falle no frena la nota."""
+    try:
+        import voz_rutinas
+        return voz_rutinas.crear_automaticas(_lineas_log(), hoy)
+    except Exception as e:
+        print(f"No pude armar rutinas: {e}", file=sys.stderr)
+        return []
+
+
+def analizar(hoy=None):
+    hoy = hoy or datetime.datetime.now()
+    desde = (hoy - datetime.timedelta(days=DIAS)).strftime("%Y-%m-%d %H:%M:%S")
+    ords, tars = ordenes(desde), tareas(desde)
+    # OK-CHARLA la resolvió el match local dentro de la charla (0 USD); OK-CHARLA (ia), Claude.
+    # Hasta el 2026-12-24 las dos se anotaban igual: en esos días "local" está inflado.
+    tipos = collections.Counter("ia" if es_ia(o) else
+                                "no" if "NOMATCH" in o["res"] or "nomatch" in o["res"] else
+                                "local" if o["res"] in ("OK", "OK-APR", "OK-CHARLA", "CORTESIA") else "otro" for o in ords)
+
+    def agrupar(filtro):
+        g = collections.defaultdict(list)
+        for o in ords:
+            if filtro(o) and len(normal(o["frase"]).split()) >= 1:
+                g[parecida(o["frase"])].append(o)
+        return sorted(([k, v] for k, v in g.items()), key=lambda kv: (-len(kv[1]), kv[0]))
+
+    no_entendio = [{"frase": v[-1]["frase"], "veces": len(v), "ultima": v[-1]["fecha"]}
+                   for k, v in agrupar(lambda o: "NOMATCH" in o["res"] or "nomatch" in o["res"])][:25]
+    por_ia = [{"frase": v[-1]["frase"], "veces": len(v), "hizo": v[-1]["detalle"][:120]}
+              for k, v in agrupar(es_ia) if len(v) >= 2][:25]
+    pedidas = [{"frase": k, "veces": len(v), "ia": sum(map(es_ia, v))}
+               for k, v in agrupar(lambda o: o["res"].startswith("OK")) if len(v) >= MIN_REPETIDA][:10]
+    reps = collections.defaultdict(list)
+    for t in tars:
+        reps[(t["quien"], normal(t.get("pedido")))].append(t)
+    repetidas = []
+    for (quien, _), v in sorted(reps.items(), key=lambda kv: -len(kv[1])):
+        if len(v) >= MIN_REPETIDA:
+            segs = [t.get("segundos") or 0 for t in v]
+            repetidas.append({"pedido": v[-1].get("pedido", "")[:160], "quien": quien, "veces": len(v),
+                              "listas": sum(t.get("estado") == "listo" for t in v), "mediana_s": round(statistics.median(segs), 1),
+                              "usd": round(sum(t.get("usd") or 0 for t in v), 4)})
+    fallas = [{"pedido": t.get("pedido", "")[:140], "quien": t["quien"], "estado": t.get("estado"), "texto": (t.get("texto") or "")[:140],
+               "fecha": t.get("fecha")} for t in tars if t.get("estado") in ("tope", "error")][-15:]
+    lentas = sorted(({"pedido": t.get("pedido", "")[:140], "quien": t["quien"], "segundos": t.get("segundos"), "turnos": t.get("turnos")}
+                     for t in tars if t.get("estado") == "listo" and (t.get("segundos") or 0) > 15), key=lambda d: -d["segundos"])[:10]
+    pil = {q: {"tareas": sum(t["quien"] == q for t in tars), "listas": sum(t["quien"] == q and t.get("estado") == "listo" for t in tars),
+               "mediana_s": round(statistics.median([t.get("segundos") or 0 for t in tars if t["quien"] == q]), 1)
+               if any(t["quien"] == q for t in tars) else None,
+               "usd": round(sum(t.get("usd") or 0 for t in tars if t["quien"] == q), 4)} for q in TAREAS}
+    sospechosas, n_dudosas = dudosas(ords)
+    return {"dudosas": sospechosas, "n_dudosas": n_dudosas, "desde": desde[:10], "hasta": hoy.strftime("%Y-%m-%d"), "ordenes": len(ords), "tipos": dict(tipos),
+            "latencia": medianas(), "pilotos": pil, "no_entendio": no_entendio, "por_ia": por_ia, "pedidas": pedidas,
+            "repetidas": repetidas, "fallas": fallas, "lentas": lentas, "demora": demora(desde), "rutinas": rutinas(hoy, desde)}
+
+
+def _pct(n, total):
+    return f"{round(100 * n / total)} %" if total else "-"
+
+
+def nota(d):
+    t, n = d["tipos"], d["ordenes"]
+    L = ["---", "type: lexa", f"actualizado: {d['hasta']}",
+         'resumen: "Lo que Lexa no entendió, lo que pasó por la IA y las tareas repetidas o lentas de la semana. Lo escribe voz-semana"',
+         "---", f"# Lexa — para mejorar ({d['desde']} a {d['hasta']})", "",
+         "Lo escribe `voz-semana` solo, cada noche, sin IA. Lo repetido conviene convertirlo",
+         "en órdenes locales, recetas o scripts. Sin trabajo, mails ni claves.", "",
+         "## Números", f"- Órdenes: {n}. Locales (0 USD, al instante): {_pct(t.get('local', 0), n)} · por la IA: {_pct(t.get('ia', 0), n)}"
+         f" · no entendidas: {_pct(t.get('no', 0), n)} · dudosas (dicen OK pero las repetiste o corregiste): {_pct(d['n_dudosas'], n)}."]
+    if d["latencia"]:
+        L.append("- Latencia mediana: " + " · ".join(f"{k} {v} s" for k, v in d["latencia"].items()) + ".")
+    for q, p in d["pilotos"].items():
+        if p["tareas"]:
+            L.append(f"- Piloto {q}: {p['tareas']} tareas, {p['listas']} salieron bien, mediana {p['mediana_s']} s, USD {p['usd']}.")
+    secciones = [
+        ("Dijo OK pero parece que no hizo lo pedido (lo primero para arreglar)", d["dudosas"],
+         lambda x: f"- «{x['frase']}» ×{x['veces']} → hizo: {x['hizo'] or '?'}; enseguida dijiste «{x['despues']}»"),
+        ("No entendió (enseñarle la frase o arreglar el oído)", d["no_entendio"], lambda x: f"- «{x['frase']}» ×{x['veces']} (última {x['ultima'][:16]})"),
+        ("Pasó por la IA más de una vez (convertir en orden local: 0 USD y al instante)", d["por_ia"],
+         lambda x: f"- «{x['frase']}» ×{x['veces']} → {x['hizo'] or '(charla)'}"),
+        (f"Lo que más pedís ({MIN_REPETIDA} veces o más)", d["pedidas"],
+         lambda x: f"- «{x['frase']}» ×{x['veces']}, {x['ia']} por la IA"),
+        (f"Tareas repetidas del piloto, {MIN_REPETIDA} veces o más (convertir en receta o script)", d["repetidas"],
+         lambda x: f"- [{x['quien']}] «{x['pedido']}» ×{x['veces']}, {x['listas']} bien, mediana {x['mediana_s']} s, USD {x['usd']}"),
+        ("Tareas que fallaron", d["fallas"], lambda x: f"- [{x['quien']}] «{x['pedido']}» → {x['estado']}: {x['texto']}"),
+        ("Tareas lentas (más de 15 s)", d["lentas"], lambda x: f"- [{x['quien']}] «{x['pedido']}» {x['segundos']} s, {x['turnos']} miradas"),
+    ]
+    for titulo, items, fmt in secciones:
+        L += ["", f"## {titulo}"] + ([fmt(x) for x in items] or ["- nada esta semana"])
+    r, m = d.get("rutinas") or {}, d.get("demora") or {}
+    L += ["", "## Rutinas (lo que hacés seguido en varios pasos)"]
+    L += [f"- «rutina {x['nombre']}» → {' · '.join(x['pasos'])} (usada {x['usos']} veces)" for x in r.get("rutinas", [])]
+    if r.get("ocultas"):
+        L.append(f"- y {r['ocultas']} con cosas de trabajo o mail, que acá no se listan (`voz-rutinas listar`).")
+    L += [f"- todavía no llega: {' · '.join(x['pasos'])} ({x['veces']} veces)" for x in r.get("casi", [])]
+    if not (r.get("rutinas") or r.get("ocultas") or r.get("casi")):
+        L.append("- nada esta semana")
+    L += ["", "## Demora de las órdenes"]
+    if "mediana_s" in m:
+        L.append(f"- {m['ordenes']} órdenes: mediana {m['mediana_s']} s, el 90 % en {m['p90_s']} s o menos.")
+        L += [f"- lenta: «{x['frase']}» {x['total_s']} s" for x in m["lentas"]]
+    if "primer_audio_s" in m:
+        L.append(f"- Charla: primera palabra hablada, mediana {m['primer_audio_s']} s ({m['charlas']} turnos).")
+    if not m:
+        L.append("- sin datos todavía")
+    return "\n".join(L) + "\n"
+
+
+def main():
+    hoy = datetime.datetime.now()
+    creadas = [] if "--json" in sys.argv or "--ver" in sys.argv else crear_rutinas(hoy)
+    d = analizar(hoy)
+    if "--json" in sys.argv:
+        print(json.dumps(d, ensure_ascii=False, indent=1))
+        return 0
+    texto = nota(d)
+    if "--ver" in sys.argv:
+        print(texto)
+        return 0
+    os.makedirs(os.path.dirname(NOTA), exist_ok=True)
+    with open(NOTA + ".tmp", "w", encoding="utf-8") as f:
+        f.write(texto)
+    os.replace(NOTA + ".tmp", NOTA)
+    print(f"Escribí {NOTA}: {len(d['no_entendio'])} sin entender, {len(d['por_ia'])} por la IA, {len(d['repetidas'])} repetidas, "
+          f"{len(d['fallas'])} fallas, {len(creadas)} rutinas nuevas.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

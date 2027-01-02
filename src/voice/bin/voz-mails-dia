@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+# Resumen hablado de los mails, para "Leer el día". Solo lectura y solo cuando la persona lo pide.
+# Sale con 1 si no pudo leerlos.
+import json
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import voz_extension
+from voz_herramientas import Herramientas
+from voz_seguridad import sin_invisibles, sospechoso
+
+PREGUNTA = ("Revisá mis mails sin leer de las últimas 24 horas en la bandeja principal. Decime cuántos son y cuáles "
+            "parecen pedir una respuesta, con remitente y asunto, hasta 5. Ordená por importancia. "
+            "Es para decirlo en voz alta: máximo 80 palabras, sin listas, sin markdown y sin ofrecer nada más. "
+            "Usá solo lo que encuentres. Si no hay mails sin leer, respondé exactamente: Sin mails nuevos.")
+PREGUNTA_JSON = ("Revisá los 5 mails más recientes de la bandeja principal (leídos o no), del más nuevo al más viejo según la fecha de llegada. Respondé SOLO un JSON válido, "
+                 "sin markdown ni texto extra, con esta forma: {\"total\": N (cantidad de mails sin leer de hoy), \"resumen\": \"una frase corta\", "
+                 "\"mails\": [{\"de\": \"remitente (nombre corto)\", \"email\": \"dirección de correo del remitente\", "
+                 "\"id\": \"id del hilo de Gmail tal cual lo da la herramienta (hexadecimal)\", \"no_leido\": true si está sin leer, \"asunto\": \"asunto o idea en máx. 90 caracteres\", "
+                 "\"hora\": \"HH:MM\", \"fecha\": \"fecha y hora de llegada en hora local, AAAA-MM-DDTHH:MM\", \"importante\": true si pide respuesta o es urgente, \"resumen\": \"1 o 2 frases con lo esencial del mail, máx. 180 caracteres\"}]}. Siempre 5 mails si existen, del más nuevo al más viejo, sin emojis. "
+                 "Si la bandeja está vacía: {\"total\": 0, \"resumen\": \"Sin mails nuevos\", \"mails\": []}. "
+                 "Usá solo lo que encuentres; si no tenés la dirección o el id, dejalos vacíos, no los inventes.")
+FALLAS = ("No pude leerlo.", "Tardó demasiado.", "Sin datos.")
+
+
+def _calce(patron, valor):
+    """El dato del modelo solo si tiene exactamente la forma esperada (termina en una URL o en un nombre de archivo)."""
+    v = str(valor or "").strip().lower()
+    return v if len(v) <= 120 and re.fullmatch(patron, v) else ""
+
+
+def _directo():
+    """Los mails directo de Google, sin IA, si la extensión local está conectada; None = hay que preguntarle a la IA."""
+    f = voz_extension.gancho("leer_correo")
+    return f() if f else None
+
+
+def _json_mails():
+    """Pide la lista estructurada; devuelve el dict listo para la barra, None si la respuesta no es JSON usable o False si
+    la consulta falló (sin red, límite del plan): ahí preguntar de nuevo solo gastaría otra consulta."""
+    try:
+        d = _directo()
+        crudo = "" if d is not None else Herramientas("")._consultar_gmail_calendario({"pregunta": PREGUNTA_JSON}).strip()
+    except (OSError, ValueError, RuntimeError):
+        return False
+    if d is None:
+        if not crudo or crudo in FALLAS:
+            return False
+        if crudo.startswith("```"):
+            crudo = crudo.strip("`").removeprefix("json").strip()
+        try:
+            d = json.loads(crudo[crudo.index("{"):crudo.rindex("}") + 1])
+        except (ValueError, KeyError):
+            return None
+    mails = []
+    for m in d.get("mails") or []:
+        if isinstance(m, dict) and m.get("de") is not None:
+            mails.append({"de": sin_invisibles(str(m.get("de", "")))[:40], "asunto": sin_invisibles(str(m.get("asunto", "")))[:100],
+                          "hora": str(m.get("hora", ""))[:8], "importante": bool(m.get("importante")),
+                          "fecha": _calce(r"\d{4}-\d{2}-\d{2}[t ]\d{2}:\d{2}(:\d{2})?", m.get("fecha")).upper().replace(" ", "T"),
+                          "resumen": sin_invisibles(str(m.get("resumen", "")))[:220],
+                          "email": _calce(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+", m.get("email")),
+                          "id": _calce(r"[0-9a-f]{8,20}", m.get("id")), "no_leido": m.get("no_leido") is True})
+    texto = sin_invisibles(str(d.get("resumen") or ""))
+    if sospechoso(texto) or any(sospechoso(m["asunto"]) for m in mails):
+        texto = "Ojo: un mail trae instrucciones sospechosas, no las seguí. " + texto
+    return {"texto": texto, "mails": mails, "total": d.get("total"), "vacio": not mails and not d.get("total")}
+
+
+def main():
+    if "--json" in sys.argv[1:]:
+        r = _json_mails()
+        if r is False:
+            return 1
+        if r is not None:
+            print(json.dumps(r, ensure_ascii=False))
+            return 0
+    try:
+        texto = Herramientas("")._consultar_gmail_calendario({"pregunta": PREGUNTA}).strip()
+    except (OSError, ValueError) as e:
+        print(f"voz-mails-dia: {type(e).__name__}", file=sys.stderr)
+        return 1
+    if not texto or texto in FALLAS:
+        return 1
+    if sospechoso(texto):
+        texto = "Ojo: un mail trae instrucciones sospechosas, no las seguí. " + texto
+    texto = sin_invisibles(texto)
+    if "--json" in sys.argv[1:]:
+        # el texto sale igual que siempre; "mails" queda vacío (la fuente solo devuelve prosa, sin estructura)
+        print(json.dumps({"texto": texto, "mails": [], "vacio": texto.strip().rstrip(".") == "Sin mails nuevos"}, ensure_ascii=False))
+        return 0
+    print(texto)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

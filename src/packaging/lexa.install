@@ -1,0 +1,24 @@
+# Hooks de pacman para Lexa: confía en la clave del repo y deja el repo [lexa] en pacman.conf,
+# así las versiones nuevas llegan con `pacman -Syu` (igual que el .deb y el .rpm traen su repo).
+HUELLA=62B776C648B78D4FD892C2A25B6505C18F40D566
+
+_lexa_repo() {
+  if ! pacman-key --list-keys "$HUELLA" >/dev/null 2>&1; then
+    pacman-key --add /usr/share/lexa/lexa-firma.asc >/dev/null 2>&1 || true
+  fi
+  pacman-key --lsign-key "$HUELLA" >/dev/null 2>&1 || true
+  if ! grep -q '^\[lexa\]' /etc/pacman.conf 2>/dev/null; then
+    printf '\n[lexa]\nSigLevel = Required DatabaseRequired\nServer = https://vurix-research.github.io/lexa-linux/pacman\n' >> /etc/pacman.conf
+  fi
+  # el repo público se llamó lexa-publico, lexa-agent-public y ahora lexa-linux, y github.io no redirige
+  sed -i -E 's#^Server = https://[A-Za-z0-9-]+\.github\.io/lexa-(publico|agent-public|linux)/pacman$#Server = https://vurix-research.github.io/lexa-linux/pacman#' /etc/pacman.conf 2>/dev/null || true
+}
+
+post_install() { _lexa_repo; echo "Lexa: abrí «Lexa Agent» desde el menú; la primera vez te guía."; }
+post_upgrade() { _lexa_repo; }
+post_remove() {
+  # saca el bloque [lexa] (solo ese) de pacman.conf
+  if grep -q '^\[lexa\]' /etc/pacman.conf 2>/dev/null; then
+    sed -i -E '/^\[lexa\]$/,/^Server = https:\/\/[A-Za-z0-9-]+\.github\.io\/lexa-(publico|agent-public|linux)\/pacman$/d' /etc/pacman.conf
+  fi
+}

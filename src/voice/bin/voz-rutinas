@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+# Rutinas de Lexa: varias órdenes con un solo nombre, sin IA. Reglas y formato: voz_rutinas.py.
+#   voz-rutinas detectar [--crear]   lo que pedís seguido en varios pasos (con --crear, lo guarda)
+#   voz-rutinas guardar NOMBRE       la última tanda de órdenes ("Lexa, guardá lo último como rutina X")
+#   voz-rutinas listar | borrar NOMBRE | pasos NOMBRE
+# NOMBRE puede venir como b64:... (desde la voz). VOZ_RUTINAS_MUDO=1: solo texto (pruebas). VOZ_LOG: otro registro.
+import base64
+import os
+import subprocess
+import sys
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+try:
+    import voz_path  # noqa: F401,E402
+except ImportError:
+    pass
+import voz_rutinas as rutinas  # noqa: E402
+
+MUDO = os.environ.get("VOZ_RUTINAS_MUDO") == "1"
+LOG = os.environ.get("VOZ_LOG") or os.path.expanduser("~/.config/voz/log.txt")
+
+
+def decir(texto):
+    """Lexa lo dice y lo muestra, cortito."""
+    print(texto, flush=True)
+    if MUDO:
+        return
+    try:
+        import voz_aviso
+        voz_aviso.aviso("Lexa", texto, segundos=8, id="lexa-rutina")
+    except ImportError:
+        pass
+    try:
+        subprocess.Popen([os.path.join(BIN, "voz-hablar"), texto], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass
+
+
+def registro():
+    try:
+        with open(LOG, encoding="utf-8", errors="replace") as f:
+            return f.readlines()
+    except OSError:
+        return []
+
+
+def main(a):
+    cmd, resto = (a[0] if a else ""), [x for x in a[1:] if x != "--crear"]
+    nombre = " ".join(resto).strip()
+    if nombre.startswith("b64:"):
+        nombre = base64.urlsafe_b64decode(nombre[4:].encode("ascii")).decode("utf-8").strip()
+    if cmd == "detectar":
+        lineas = registro()
+        encontradas = rutinas.detectar(lineas)
+        for c in encontradas:
+            print(f"{' · '.join(c['pasos'])}  ({c['veces']} veces, {c['dias']} días, última {c['ultima']})")
+        if not encontradas:
+            print("Todavía no hay nada que se repita.")
+        if "--crear" in a:
+            for n, pasos in rutinas.crear_automaticas(lineas):
+                print(f"Creé la rutina «{n}»: {' · '.join(pasos)}")
+        return 0
+    if cmd == "guardar" and nombre:
+        pasos = rutinas.ultimas(registro())
+        if not pasos:
+            decir("No tengo dos órdenes seguidas recientes para guardar.")
+            return 1
+        ok, por_que = rutinas.guardar(nombre, pasos, "voz")
+        decir(f"Guardé la rutina {nombre}, {len(pasos)} pasos." if ok else por_que)
+        return 0 if ok else 1
+    if cmd == "listar":
+        d = rutinas.listar()
+        decir("Tenés: " + ", ".join(d) + "." if d else "Todavía no hay rutinas.")
+        return 0
+    if cmd == "borrar" and nombre:
+        borrada = rutinas.borrar(nombre)
+        decir(f"Borré la rutina {borrada}." if borrada else f"No tengo la rutina {nombre}.")
+        return 0 if borrada else 1
+    if cmd == "pasos" and nombre:
+        r = rutinas.buscar(nombre)
+        if not r:
+            print(f"No tengo la rutina {nombre}.", file=sys.stderr)
+            return 1
+        print("\n".join(r[1]["pasos"]))
+        return 0
+    print("uso: voz-rutinas detectar [--crear] | guardar NOMBRE | listar | borrar NOMBRE | pasos NOMBRE", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+# Lanzador de la barra Lexa (paquete bin/barra/). --prueba, --menu, --sin-animacion, --nombre-dbus, --png.
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+# El servicio arranca sin ~/.local/bin: sin esto los scripts no encuentran flow-lexa.
+os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + os.path.expanduser("~/.local/bin")
+# Hyprland marca lo que arranca con el escritorio de ese momento. Heredada, la primera ventana que abre la barra (Gmail recién
+# iniciada la sesión) iría a parar ahí, en silencio, y no al escritorio que se está mirando.
+os.environ.pop("HL_INITIAL_WORKSPACE_TOKEN", None)
+from barra.app import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+# Notas por app de Lexa (solo entran al sistema cuando esa app está en primer plano).
+#   voz-notas-app lista                      muestra todo
+#   voz-notas-app agregar APP TEXTO          agrega una nota a APP (máx. 5 por app, 200 caracteres)
+#   voz-notas-app borrar APP N               borra la nota N de APP (1 = la primera)
+#   voz-notas-app borrar APP                 borra todas las notas de APP
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import voz_notas_app
+
+
+def main(args):
+    if not args or args == ["lista"]:
+        apps = voz_notas_app.listar()
+        if not apps:
+            print(f"No hay notas por app. Archivo: {voz_notas_app.archivo()}")
+        for app, notas in apps.items():
+            print(f"[{app}]")
+            for i, n in enumerate(notas, 1):
+                print(f"  {i}. {n}")
+        return 0
+    orden, resto = args[0], args[1:]
+    try:
+        if orden == "agregar" and len(resto) >= 2:
+            app = voz_notas_app.agregar(resto[0], " ".join(resto[1:]))
+            print(f"Anotado en {app}.")
+        elif orden == "borrar" and len(resto) in (1, 2):
+            app = voz_notas_app.borrar(resto[0], resto[1] if len(resto) == 2 else None)
+            print(f"Borrado en {app}.")
+        else:
+            print("uso: voz-notas-app lista | agregar APP TEXTO | borrar APP [N]", file=sys.stderr)
+            return 2
+    except voz_notas_app.NotasError as e:
+        print(f"voz-notas-app: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

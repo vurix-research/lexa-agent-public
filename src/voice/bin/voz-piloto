@@ -1,0 +1,650 @@
+#!/usr/bin/env python3
+# Piloto web de Lexa: hace un pedido en un navegador propio, paso a paso, y cuenta el resultado. Reglas: voz_piloto.py.
+#   voz-piloto web [--personal|--trabajo|--propio] PEDIDO    hace el pedido (en texto, o b64:... desde la voz)
+#   voz-piloto seguir          retoma el último pedido (después de que inicies sesión vos)
+#   voz-piloto receta NOMBRE   repite una receta guardada (voz-receta) sin IA; si un paso no sale, sigue con la IA
+#   voz-piloto parar           frena: no hace ninguna acción más
+#   voz-piloto abrir [URL]     abre la ventana sin IA, para que inicies sesión
+#   voz-piloto cerrar          cierra la ventana
+#   voz-piloto gasto           las últimas tareas, con su costo
+#   voz-piloto prender|apagar  si las órdenes de voz llegan al piloto (viene apagado)
+#   voz-piloto navegador personal|trabajo|propio    dónde trabaja si no lo decís
+#   voz-piloto perfil personal|trabajo CARPETA      qué perfil de Chrome es cada uno ("Default", "Profile 2"...)
+#   voz-piloto permiso personal|trabajo             guarda el código de la extensión, para no tocar Allow cada vez
+#   voz-piloto estado | instalar
+# propio: Chromium de Playwright con perfil en ~/.local/share/lexa-piloto. personal y trabajo: tu Chrome, con tus cuentas, por
+# la extensión Playwright Extension instalada en ese perfil. Lexa ve solo las pestañas de su grupo «Lexa», no las otras,
+# y no lee los archivos de Chrome ni tus contraseñas.
+# La ventana (o la conexión a tu Chrome) queda abierta 15 minutos para el próximo pedido; un solo proceso la maneja (piloto.lock).
+# A la IA va el texto de la página (sin lo escrito en campos de contraseña o tarjeta), nunca capturas.
+# Pruebas: VOZ_PILOTO_PRUEBA=1 (oculto y con acceso a localhost), VOZ_PILOTO_DIR, VOZ_PILOTO_GUION=archivo JSON con las
+# respuestas de la IA, una lista de acciones por turno (0 USD), VOZ_PILOTO_CONFIRMA=si|no.
+import base64
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import time
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+import voz_path  # noqa: F401,E402
+import voz_aviso  # noqa: E402
+import voz_fila  # noqa: E402
+import voz_piloto as reglas  # noqa: E402
+
+DIR = os.environ.get("VOZ_PILOTO_DIR") or os.path.expanduser("~/.local/share/lexa-piloto")
+VENV = os.path.join(os.environ.get("VOZ_PILOTO_VENV") or os.path.join(DIR, "venv"), "bin", "python")
+PERFIL = os.path.join(DIR, "perfil")
+PRENDIDO = os.path.join(DIR, "prendido")
+TAREAS = os.path.join(DIR, "tareas.jsonl")
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache/voz/run"), "voz")
+LOCK, FRENO, OCUPADO, PEDIDO, ULTIMO = (os.path.join(RUN, "piloto" + x) for x in
+                                        (".lock", "-freno", "-ocupado", "-pedido.json", "-ultimo.json"))
+NAVEGADOR = os.path.join(DIR, "navegador.json")
+PLAYWRIGHT = "playwright==1.66.0"      # desde esta versión se conecta al Chrome abierto, por la extensión
+CUALES = ("personal", "trabajo", "propio")
+EXTENSION = "https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm"
+ESPERA_ALLOW = 90       # segundos para que toques Allow
+QUIETA = 15 * 60        # segundos con la ventana abierta sin usarla
+PRUEBA = os.environ.get("VOZ_PILOTO_PRUEBA") == "1"
+SECRETOS = ", ".join(['input[type=password]', 'input[autocomplete*="cc-"]', 'input[autocomplete="one-time-code"]'] + [
+    f'input[{donde}*="{que}" i]' for donde in ("name", "id")
+    for que in ("cvv", "cvc", "cardnumber", "card-number", "card_number", "passw")])
+
+# Datos del elemento real, para decidir si se pregunta. El nombre junta lo que se ve y lo que dice la etiqueta.
+JS_INFO = r"""el => {
+  el = el.closest('button,a[href],input,select,textarea,label,[role=button],[role=link],[role=menuitem],[contenteditable=""],[contenteditable=true]') || el;
+  if (el.tagName === 'LABEL' && el.control) el = el.control;
+  const t = x => (x || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  const a = n => t(el.getAttribute(n));
+  const tag = el.tagName.toLowerCase(), tipo = (el.type || '').toLowerCase(), rol = a('role');
+  const esBoton = tag === 'button' || rol === 'button' || (tag === 'input' && ['submit', 'button', 'image', 'reset'].includes(tipo));
+  const campo = !esBoton && (tag === 'textarea' || el.isContentEditable || (tag === 'input' && !['checkbox', 'radio', 'file', 'range', 'color'].includes(tipo)));
+  const por = (a('aria-labelledby') || '').split(' ').map(i => i && document.getElementById(i)).filter(Boolean).map(e => e.innerText).join(' ');
+  const img = [...el.querySelectorAll('img[alt],svg title')].map(e => e.getAttribute('alt') || e.textContent).join(' ');
+  const partes = [campo ? '' : el.innerText, esBoton && tag === 'input' ? el.value : '', a('aria-label'), por,
+                  el.labels ? [...el.labels].map(l => l.innerText).join(' ') : '', img, a('title'), campo ? a('placeholder') : ''].map(t).filter(Boolean);
+  const f = el.form || el.closest('form');
+  const buscar = /\b(search|buscar|busca|buscador|query)\b/i;
+  const busqueda = campo && (tipo === 'search' || rol === 'searchbox' || ['q', 'query', 'search', 's'].includes(a('name').toLowerCase())
+    || buscar.test([a('aria-label'), a('placeholder'), a('name')].join(' ')) || !!el.closest('[role=search],search'));
+  let form = '';
+  if (f) {
+    const deBuscar = f.getAttribute('role') === 'search' || !!f.closest('[role=search],search') || !!f.querySelector('input[type=search],[role=searchbox],[name=q]');
+    const deDatos = (f.method || '').toLowerCase() === 'post' || !!f.querySelector('textarea,input[type=password],input[type=email],input[type=tel]');
+    form = deBuscar ? 'consulta' : deDatos ? 'datos' : 'consulta';
+  }
+  // El cartel donde está el botón: su título y, si es corto, el texto. Uno largo (cookies, condiciones) nombra de todo.
+  const c = campo ? null : el.closest('dialog,[role=dialog],[role=alertdialog],[aria-modal=true]');
+  let cartel = '';
+  if (c) {
+    const ids = (c.getAttribute('aria-labelledby') || '').split(' ').map(i => i && document.getElementById(i)).filter(Boolean).map(e => e.innerText);
+    const copia = c.cloneNode(true);
+    copia.querySelectorAll('button,[role=button],input,select,textarea,script,style').forEach(e => e.remove());
+    const texto = (copia.textContent || '').replace(/\s+/g, ' ').trim();
+    const cabeza = c.querySelector('h1,h2,h3,[role=heading]');
+    cartel = t([c.getAttribute('aria-label'), ...ids, cabeza && cabeza.innerText].filter(Boolean).join(' ')) + (texto.length <= 300 ? ' ' + texto : '');
+  }
+  return {tag, tipo, rol, cartel: cartel.trim(), nombre: [...new Set(partes)].join(' / ').slice(0, 240), name: a('name'), id: t(el.id), placeholder: a('placeholder'),
+          autocomplete: a('autocomplete'), href: tag === 'a' ? el.href : '', campo, busqueda, boton: esBoton || rol === 'button',
+          multilinea: tag === 'textarea' || el.isContentEditable, envia: esBoton && (tipo === 'submit' || tipo === 'image') && !!f, form,
+          archivo: tipo === 'file', url: location.href};
+}"""
+
+
+def avisar(texto, segundos=6):
+    print(texto)
+    if not PRUEBA:
+        voz_aviso.aviso("Lexa", texto, segundos=segundos, id="lexa")
+
+
+def hablar(texto):
+    if not PRUEBA:
+        subprocess.Popen([os.path.join(BIN, "voz-hablar"), texto], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def confirmar(pregunta, detalle):
+    if PRUEBA:
+        print(f"[pregunta] {pregunta} | {detalle}")
+        return os.environ.get("VOZ_PILOTO_CONFIRMA") == "si"
+    hablar(pregunta)
+    return voz_aviso.pregunta(pregunta, detalle=detalle, si="Sí", no="No", segundos=30, id="lexa-piloto")
+
+
+def escribir_json(ruta, dato):
+    fd = os.open(ruta + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(dato, f, ensure_ascii=False)
+    os.replace(ruta + ".tmp", ruta)
+
+
+def leer_json(ruta, borrar=False):
+    try:
+        with open(ruta, encoding="utf-8") as f:
+            dato = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    finally:
+        if borrar:
+            quitar(ruta)
+    return dato if isinstance(dato, dict) else {}
+
+
+def quitar(ruta):
+    try:
+        os.remove(ruta)
+    except OSError:
+        pass
+
+
+def ocupado():
+    """True si hay una tarea en marcha (y su proceso vive)."""
+    try:
+        with open(OCUPADO, encoding="utf-8") as f:
+            os.kill(int(f.read()), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+# ------------------------------------------------------------------ la IA
+
+def ia_real(mensaje):
+    import voz_llm
+    if not voz_llm.permitir("piloto"):
+        raise reglas.FallaIA(voz_llm.MSG_SIN_MEDIR if voz_llm.medicion_fallo else voz_llm.MSG_TOPE)
+    try:
+        r = voz_llm.consultar(reglas.SISTEMA, [{"role": "user", "content": mensaje}], tools=[reglas.HERRAMIENTA],
+                              max_tokens=1500, sin_pensar=True, timeout=30, nivel=2)
+    except voz_llm.FaltaKey as e:
+        raise reglas.FallaIA(str(e))
+    except voz_llm.ErrorCuenta as e:      # clave, saldo o límite: que la persona sepa qué hacer
+        raise reglas.FallaIA(str(e), reglas.espera_de(str(e)))
+    except (voz_llm.ErrorRed, voz_llm.ErrorAPI) as e:
+        print(f"[ia] {e}", file=sys.stderr)
+        raise reglas.FallaIA("La IA no respondió, así que frené.", reglas.espera_de(str(e), isinstance(e, voz_llm.ErrorRed)))
+    u = r["uso"]
+    usd = 0.0
+    if voz_llm.proveedor_activo() != "ollama":
+        usd = voz_llm._gasto_mod().calcular_usd(
+            r["modelo"], u["input_tokens"], u["output_tokens"], u["cache_write_tokens"], u["cache_read_tokens"],
+            estimar_si_falta=True) or 0.0
+    for b in r["raw"].get("content") or []:
+        if b.get("type") == "tool_use" and isinstance(b.get("input"), dict):
+            acciones = b["input"].get("acciones")
+            if isinstance(acciones, list):
+                return [a for a in reglas.sin_cortar(acciones, r["raw"].get("stop_reason")) if isinstance(a, dict)], usd
+    return None, usd
+
+
+def ia_guion(ruta):
+    with open(ruta, encoding="utf-8") as f:
+        turnos = iter(json.load(f))
+
+    def ia(mensaje):
+        """Cada acción puede traer "marca": se busca esa marca en la línea de la página que contenga ese texto."""
+        import re
+        if os.environ.get("VOZ_PILOTO_MENSAJES"):
+            with open(os.environ["VOZ_PILOTO_MENSAJES"], "a", encoding="utf-8") as f:
+                f.write(mensaje + "\n=====\n")
+        acciones = next(turnos, [])
+        for a in acciones:
+            if "marca" in a:
+                linea = next((l for l in mensaje.splitlines() if a["marca"] in l and "[ref=" in l), "")
+                a["ref"] = (re.search(r"\[ref=(\w+)\]", linea) or [None, ""])[1]
+        return acciones, 0.0
+    return ia
+
+
+# ------------------------------------------------------------------ el navegador
+
+class Navegador:
+    def __init__(self, pw):
+        os.makedirs(PERFIL, mode=0o700, exist_ok=True)
+        self.cual, self.notas, self.cerrado = "propio", [], False
+        self.ctx = pw.chromium.launch_persistent_context(
+            PERFIL, headless=PRUEBA, chromium_sandbox=not PRUEBA, accept_downloads=False,
+            args=[] if PRUEBA else ["--class=lexa-piloto", "--ozone-platform-hint=auto"],
+            **({} if PRUEBA else {"no_viewport": True}))
+        self._arrancar()
+
+    def _arrancar(self):
+        self.ctx.set_default_timeout(5000)
+        self.ctx.on("close", lambda *_: setattr(self, "cerrado", True))
+        self.ctx.on("page", self._nueva)
+        for p in self.ctx.pages:
+            self._preparar(p)
+        if not self.ctx.pages:
+            self.ctx.new_page()
+
+    def soltar(self):
+        self.ctx.close()
+
+    def _preparar(self, p):
+        p.on("dialog", self._cartel)
+        p.on("download", lambda d: (d.cancel(), self.notas.append("la página quiso bajar un archivo y no lo bajé")))
+
+    def _nueva(self, p):
+        self._preparar(p)
+        self.notas.append("se abrió otra pestaña; ahora ves esa")
+
+    def _cartel(self, d):
+        """alert/confirm de la página: nunca se acepta solo (puede ser "¿seguro que querés borrar?")."""
+        self.notas.append(f"la página mostró un cartel y lo cancelé: «{d.message[:120]}»")
+        d.dismiss()
+
+    @property
+    def p(self):
+        if self.cerrado or not self.ctx.pages:
+            raise reglas.Frenado("Cerraste la ventana, así que frené.")
+        return self.ctx.pages[-1]
+
+    def novedades(self):
+        n, self.notas = self.notas, []
+        return n
+
+    def _texto(self):
+        p = self.p
+        texto = p.aria_snapshot(mode="ai", timeout=8000)
+        for f in p.frames:  # lo que haya en un campo secreto no sale de la compu
+            try:
+                for v in f.locator(SECRETOS).evaluate_all("els => els.map(e => e.value)"):
+                    if v:
+                        texto = texto.replace(json.dumps(v, ensure_ascii=False)[1:-1], "[oculto]").replace(v, "[oculto]")
+            except Exception:
+                if f == p.main_frame:
+                    raise
+        return texto
+
+    def leer(self):
+        """La página cuando deja de cambiar (espera hasta ~3 s)."""
+        from playwright.sync_api import Error
+        previo = None
+        for intento in range(6):
+            p = self.p
+            try:
+                p.wait_for_load_state("domcontentloaded", timeout=8000)
+                texto = self._texto()
+                if texto == previo and (len(texto) > 80 or intento >= 3):
+                    break
+                previo = texto
+                p.wait_for_timeout(350)
+            except Error:
+                if intento == 5:
+                    raise
+                self.esperar(0.5)
+        return {"url": self.p.url, "titulo": self.p.title()[:200], "texto": previo or ""}
+
+    def _el(self, ref):
+        return self.p.locator(f"aria-ref={ref}")
+
+    def info(self, ref):
+        return self._el(ref).evaluate(JS_INFO, timeout=3000)
+
+    def info_foco(self):
+        return self.p.locator(":focus").first.evaluate(JS_INFO, timeout=2000)
+
+    def clic(self, ref):
+        self._el(ref).click(timeout=5000)
+        self.esperar(0.25)
+
+    def escribir(self, ref, texto):
+        self._el(ref).fill(texto, timeout=5000)
+
+    def elegir(self, ref, texto):
+        self._el(ref).select_option(label=texto, timeout=3000)
+
+    def tecla(self, t):
+        self.p.keyboard.press(t)
+        self.esperar(0.25)
+
+    def ir(self, url):
+        self.p.goto(url, wait_until="domcontentloaded", timeout=20000)
+
+    def atras(self):
+        self.p.go_back(wait_until="domcontentloaded", timeout=10000)
+
+    def esperar(self, s):
+        self.p.wait_for_timeout(s * 1000)
+
+    def links(self):
+        return set(self.p.locator("a[href]").evaluate_all("els => els.slice(0, 3000).map(e => e.href)"))
+
+
+class TuChrome(Navegador):
+    """Tu Chrome abierto, con tus cuentas. Al terminar se desconecta y deja las pestañas como están."""
+
+    def __init__(self, pw, cual):
+        self.cual, self.notas, self.cerrado = cual, [], False
+        perfil, codigo = leer_json(NAVEGADOR).get("perfiles", {}).get(cual, "Default"), leer_codigo(cual)
+        prueba = os.environ.get("VOZ_PILOTO_CDP") if PRUEBA else None
+        if not codigo and not prueba:
+            avisar("Tocá Allow en Chrome para dejarme entrar.", ESPERA_ALLOW)
+        self.nav = pw.chromium.connect_over_cdp(
+            prueba or f"extension://chrome/{perfil}", no_defaults=True, timeout=1000 * (30 if codigo else ESPERA_ALLOW),
+            headers={"x-playwright-extension-client-name": "Lexa", "x-playwright-extension-tab-group-title": "Lexa",
+                     "x-playwright-extension-tab-group-color": "purple", **({"x-playwright-extension-token": codigo} if codigo else {})})
+        self.nav.on("disconnected", lambda *_: setattr(self, "cerrado", True))
+        self.ctx = self.nav.contexts[0]
+        self._arrancar()
+
+    def soltar(self):
+        self.nav.close()  # en una conexión solo desconecta
+
+
+def abrir_navegador(pw, cual):
+    return Navegador(pw) if cual == "propio" else TuChrome(pw, cual)
+
+
+def ruta_codigo(cual):
+    return os.path.join(DIR, f"permiso-{cual}")
+
+
+def leer_codigo(cual):
+    try:
+        with open(ruta_codigo(cual), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def cual_usar(a):
+    """(navegador, el resto de los argumentos): el que dice la orden o, si no dice, el elegido."""
+    for c in CUALES:
+        if f"--{c}" in a:
+            return c, [x for x in a if x != f"--{c}"]
+    usa = leer_json(NAVEGADOR).get("usa")
+    return usa if usa in CUALES else "propio", a
+
+
+# ------------------------------------------------------------------ tareas
+
+def marcar_ocupado(si_libre=False):
+    """Deja el pid para que «Lexa, pará» llegue acá. si_libre: solo si no hay otra tarea viva marcada."""
+    if si_libre and ocupado():
+        return
+    with open(OCUPADO, "w", encoding="utf-8") as f:
+        f.write(str(os.getpid()))
+
+
+def soltar_ocupado():
+    try:
+        with open(OCUPADO, encoding="utf-8") as f:
+            if int(f.read()) != os.getpid():
+                return
+    except (OSError, ValueError):
+        pass
+    quitar(OCUPADO)
+
+
+def tarea(nav, pedido, receta=None):
+    """Espera su turno en la fila de las manos (voz_fila: si el piloto de escritorio trabaja, va después) y hace el pedido."""
+    quitar(FRENO)
+    marcar_ocupado(si_libre=True)
+    try:
+        with voz_fila.turno("web", pedido, avisar, frenado=lambda: os.path.exists(FRENO)):
+            return _tarea(nav, pedido, receta)
+    except voz_fila.Cancelado as e:
+        avisar(str(e))
+        return {"estado": "frenado", "texto": str(e), "usd": 0.0, "turnos": 0, "pasos": []}
+    finally:
+        soltar_ocupado()
+
+
+def _tarea(nav, pedido, receta=None):
+    """receta: {"pedido", "pasos", ...} para repetirla sin IA; si se rompe, el mismo pedido sigue con la IA."""
+    quitar(FRENO)
+    marcar_ocupado()
+    escribir_json(ULTIMO, {"pedido": pedido, "en": nav.cual})
+    avisar("Voy. Decí «Lexa, pará» para frenarme.")
+    t0 = time.monotonic()
+    try:
+        nav.novedades()
+        nav.p.bring_to_front()
+        guion = os.environ.get("VOZ_PILOTO_GUION")
+        ia = ia_guion(guion) if guion else ia_real
+        correr = lambda ia: reglas.correr(pedido, nav, ia, confirmar, hoy=time.strftime("%Y-%m-%d %H:%M"),
+                                          frenado=lambda: os.path.exists(FRENO), privados=PRUEBA)
+        if receta:
+            r = correr(reglas.repetidor(receta, f"Listo, hice «{receta.get('nombre', 'la receta')}»."
+                                        + (f" Dice: «{receta['evidencia'][:90]}»." if 0 < len(receta.get("evidencia") or "") <= 90 else "")))
+            if r["estado"] == "error" and r["texto"].startswith(reglas.ROTA):
+                print(f"[receta] {r['texto']}", file=sys.stderr)
+                avisar("La receta no salió como antes. Sigo con la IA.")
+                r = correr(ia)
+                r["receta_rota"] = True
+        else:
+            r = correr(ia)
+    except reglas.Frenado as e:
+        r = {"estado": "frenado", "texto": str(e), "usd": 0.0, "turnos": 0, "pasos": []}
+    except Exception as e:
+        print(f"[piloto] {type(e).__name__}: {e}", file=sys.stderr)
+        r = {"estado": "error", "texto": "Algo falló en el navegador y frené.", "usd": 0.0, "turnos": 0, "pasos": []}
+    finally:
+        soltar_ocupado()
+    r["segundos"] = round(time.monotonic() - t0, 1)
+    fd = os.open(TAREAS, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"fecha": time.strftime("%F %T"), "pedido": pedido, "en": nav.cual, **r}, ensure_ascii=False) + "\n")
+    escribir_json(ULTIMO, {"pedido": pedido, "en": nav.cual, "espera": r["estado"] == "necesito", "t": time.time()})  # "Lexa, seguí"
+    avisar(r["texto"], 15)
+    hablar(r["texto"])
+    print(f"[{r['estado']}] {r['turnos']} consultas, {r['segundos']} s, USD {r['usd']:.5f}")
+    return r
+
+
+def servir(orden):
+    """Abre el navegador, hace el pedido y queda atento a otros hasta que cierres la ventana o pasen 15 minutos."""
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        nav = abrir_navegador(pw, orden.get("en", "propio"))
+        try:
+            hasta, url = time.monotonic() + QUIETA, ""
+            while True:
+                if orden.get("orden") == "cerrar":
+                    return 0
+                if orden and (orden.get("en", nav.cual) != nav.cual or nav.cerrado):  # pediste el otro Chrome
+                    nav.cerrado or nav.soltar()
+                    nav = abrir_navegador(pw, orden["en"])
+                if orden.get("orden") == "abrir" and orden.get("url"):
+                    try:
+                        nav.ir(orden["url"])
+                    except Exception as e:
+                        print(f"[piloto] {e}", file=sys.stderr)
+                        avisar("No pude abrir esa página.")
+                elif orden.get("orden") in ("web", "receta"):
+                    r = tarea(nav, orden["pedido"], orden.get("receta"))
+                    if PRUEBA:
+                        return 0 if r["estado"] == "listo" else 1
+                if orden:
+                    hasta = time.monotonic() + QUIETA
+                nav.esperar(0.2)  # también deja que el navegador atienda sus eventos
+                if nav.p.url != url:
+                    url, hasta = nav.p.url, time.monotonic() + QUIETA
+                if time.monotonic() > hasta:
+                    return 0
+                orden = leer_json(PEDIDO, borrar=True) if os.path.exists(PEDIDO) else {}
+        except reglas.Frenado:
+            return 0  # cerraste la ventana
+        finally:
+            if not nav.cerrado:
+                nav.soltar()
+
+
+def mandar(orden):
+    """Le pasa la orden al piloto abierto; si no hay, este proceso pasa a ser el piloto."""
+    os.makedirs(RUN, mode=0o700, exist_ok=True)
+    os.makedirs(DIR, mode=0o700, exist_ok=True)
+    lock = open(LOCK, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        if ocupado() and orden["orden"] in ("web", "receta"):  # el piloto trabaja: este pedido espera su turno en la fila
+            try:
+                voz_fila.esperar_turno("web", orden.get("pedido", ""), avisar,
+                                       listo=lambda: not ocupado() and not os.path.exists(PEDIDO))
+            except voz_fila.Cancelado as e:
+                avisar(str(e))
+                return 1
+            try:  # el piloto pudo cerrarse mientras esperaba: entonces este proceso pasa a ser el piloto
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                escribir_json(PEDIDO, orden)
+                return 0
+        else:
+            escribir_json(PEDIDO, orden)
+            return 0
+    if orden["orden"] == "cerrar":
+        return 0
+    quitar(PEDIDO)
+    if orden["orden"] in ("web", "receta", "abrir") and (voz_fila.trabajando() or voz_fila.lista()):
+        try:  # el piloto de escritorio trabaja: abrir el navegador ahora le robaría la pantalla
+            voz_fila.esperar_turno("web", orden.get("pedido") or orden.get("url") or "", avisar)
+        except voz_fila.Cancelado as e:
+            avisar(str(e))
+            return 1
+    try:
+        return servir(orden)
+    except ImportError:
+        avisar("Falta instalar el navegador del piloto: voz-piloto instalar")
+    except Exception as e:
+        print(f"[piloto] {type(e).__name__}: {e}", file=sys.stderr)
+        if type(e).__name__ == "TargetClosedError":
+            return 0  # cerraste la pestaña o Chrome: no es un error ni un permiso negado
+        falta = "Extension not found" in str(e)
+        avisar(f"A ese Chrome le falta la extensión: {EXTENSION}" if falta else "No me diste el permiso en Chrome, así que no hice nada."
+               if orden.get("en") in ("personal", "trabajo") and "did not connect" in str(e) else "No pude abrir el navegador del piloto.", 15)
+        if falta:
+            hablar("A ese Chrome le falta la extensión.")
+    return 1
+
+
+def instalar():
+    os.makedirs(DIR, mode=0o700, exist_ok=True)
+    if not os.path.exists(VENV):  # con los paquetes del sistema: la clave de la IA puede estar en el llavero (gi)
+        subprocess.run([sys.executable, "-m", "venv", "--system-site-packages", os.path.dirname(os.path.dirname(VENV))], check=True)
+    subprocess.run([VENV, "-m", "pip", "install", "-q", PLAYWRIGHT], check=True)
+    subprocess.run([VENV, "-m", "playwright", "install", "chromium"], check=True)
+    print("Piloto instalado. Las órdenes de voz vienen apagadas: voz-piloto prender")
+    return 0
+
+
+def gasto():
+    try:
+        with open(TAREAS, encoding="utf-8") as f:
+            filas = [json.loads(l) for l in f if l.strip()]
+    except OSError:
+        filas = []
+    for t in filas[-10:]:
+        print(f"{t['fecha']}  {t['estado']:<13} USD {t['usd']:.5f}  {t['turnos']:>2} consultas  {t['segundos']:>5} s  {t['pedido'][:60]}")
+    print(f"Total: {len(filas)} tareas, USD {sum(t['usd'] for t in filas):.4f}")
+    return 0
+
+
+def elegir_navegador(a):
+    d = leer_json(NAVEGADOR)
+    if a[0] == "navegador" and a[1:] and a[1] in CUALES:
+        d["usa"] = a[1]
+    elif a[0] == "perfil" and len(a) > 2 and a[1] in CUALES[:2] and "/" not in "".join(a[2:]):
+        d.setdefault("perfiles", {})[a[1]] = " ".join(a[2:])
+    else:
+        print("uso: voz-piloto navegador personal|trabajo|propio  |  voz-piloto perfil personal|trabajo CARPETA", file=sys.stderr)
+        return 2
+    os.makedirs(DIR, mode=0o700, exist_ok=True)
+    escribir_json(NAVEGADOR, d)
+    print("Listo:", json.dumps(d, ensure_ascii=False))
+    return 0
+
+
+def guardar_permiso(cual):
+    if cual not in CUALES[:2]:
+        print("uso: voz-piloto permiso personal|trabajo", file=sys.stderr)
+        return 2
+    if sys.stdin.isatty():
+        import getpass
+        codigo = getpass.getpass("Pegá el código de la extensión (no se ve; vacío lo borra): ")
+    else:  # sin terminal (por voz o con «!»): ventanita de zenity, el código no pasa por la línea de comandos
+        try:
+            r = subprocess.run(["zenity", "--password", "--title", f"Lexa: permiso del Chrome {cual}"],
+                               capture_output=True, text=True, timeout=300)
+        except (OSError, subprocess.SubprocessError):
+            print("No pude abrir la ventanita (falta zenity). Corrélo en una terminal.", file=sys.stderr)
+            return 1
+        if r.returncode != 0:
+            print("No cambié nada.")
+            return 1
+        codigo = r.stdout
+    codigo = codigo.strip().split("=")[-1]
+    os.makedirs(DIR, mode=0o700, exist_ok=True)
+    quitar(ruta_codigo(cual))
+    if codigo:
+        with os.fdopen(os.open(ruta_codigo(cual), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+            f.write(codigo)
+    print("Guardado." if codigo else "Borrado.")
+    return 0
+
+
+def main(a):
+    if a and a[0] in ("navegador", "perfil"):
+        return elegir_navegador(a)
+    if a and a[0] == "permiso":
+        return guardar_permiso(a[1] if len(a) > 1 else "")
+    en, a = cual_usar(a)
+    cmd, resto = (a[0] if a else ""), " ".join(a[1:]).strip()
+    if resto.startswith("b64:"):
+        resto = base64.urlsafe_b64decode(resto[4:].encode("ascii")).decode("utf-8").strip()
+    if cmd == "parar":  # frena todo: esta tarea, la de la compu y la fila
+        habia = voz_fila.frenar_todo()
+        if habia:
+            voz_aviso.cerrar("lexa-piloto")
+        avisar("Freno." if habia else "No estaba haciendo nada en la web.")
+        return 0
+    if cmd in ("prender", "apagar"):
+        os.makedirs(DIR, mode=0o700, exist_ok=True)
+        open(PRENDIDO, "w").close() if cmd == "prender" else quitar(PRENDIDO)
+        print("Piloto por voz prendido." if cmd == "prender" else "Piloto por voz apagado.")
+        return 0
+    if cmd == "estado":
+        print("Instalado:", "sí" if os.path.exists(VENV) else "no (voz-piloto instalar)")
+        print("Por voz:", "prendido" if os.path.exists(PRENDIDO) else "apagado")
+        print("Ahora:", "trabajando" if ocupado() else "quieto")
+        print("Navegador:", {"propio": "propio"}.get(en, f"Chrome {en}"), "" if en == "propio" else "(con código)" if leer_codigo(en) else "(pide Allow al conectarse)")
+        return 0
+    if cmd == "gasto":
+        return gasto()
+    if cmd == "instalar":
+        return instalar()
+    if cmd == "receta":
+        import voz_recetas
+        receta = voz_recetas.buscar(resto)
+        if not receta or receta.get("tipo") != "web":
+            avisar("No tengo esa receta.")
+            return 1
+        en = receta.get("en") if receta.get("en") in CUALES and not any(f"--{c}" in a for c in CUALES) else en
+        if os.path.exists(VENV) and sys.prefix != os.path.dirname(os.path.dirname(VENV)):
+            os.execv(VENV, [VENV, os.path.realpath(__file__), f"--{en}", *a])
+        return mandar({"orden": "receta", "pedido": receta.get("pedido") or resto, "receta": receta, "en": en})
+    if cmd not in ("web", "seguir", "abrir", "cerrar") or (cmd == "web" and not resto):
+        print(__doc__ or "uso: voz-piloto web PEDIDO | seguir | parar | abrir [URL] | cerrar | gasto | prender | apagar | estado | instalar",
+              file=sys.stderr)
+        return 2
+    if os.path.exists(VENV) and sys.prefix != os.path.dirname(os.path.dirname(VENV)):
+        os.execv(VENV, [VENV, os.path.realpath(__file__), f"--{en}", *a])
+    if cmd == "seguir":
+        pedido = leer_json(ULTIMO).get("pedido")
+        if not pedido:
+            avisar("No tengo ningún pedido para seguir.")
+            return 1
+        return mandar({"orden": "web", "pedido": pedido, "en": leer_json(ULTIMO).get("en") or en})
+    if cmd == "abrir":
+        if resto and "://" not in resto:
+            resto = "https://" + resto
+        return mandar({"orden": "abrir", "url": resto, "en": en})
+    return mandar({"orden": cmd, "pedido": resto, "en": en})
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

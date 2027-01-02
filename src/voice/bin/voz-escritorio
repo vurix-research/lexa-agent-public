@@ -1,0 +1,1409 @@
+#!/usr/bin/env python3
+# Piloto de escritorio de Lexa: maneja la compu para cumplir un pedido de varios pasos. Mira, hace un paso, comprueba y
+# sigue. Reglas y bucle: voz_escritorio.py.
+#   voz-escritorio hacer PEDIDO   hace el pedido (en texto, o b64:... desde la voz)
+#   voz-escritorio seguir         retoma el último pedido
+#   voz-escritorio receta NOMBRE  repite una receta guardada (voz-receta) sin IA; si un paso no sale, sigue con la IA
+#   voz-escritorio parar          frena: no hace ningún paso más
+#   voz-escritorio gasto          las últimas tareas, con su costo
+#   voz-escritorio prender|apagar si las órdenes de voz llegan acá (viene apagado)
+#   voz-escritorio estado
+#   voz-escritorio ia deepseek|normal|borrar   qué IA mira la pantalla (de fábrica, la normal de Lexa). deepseek: pide la
+#                                 clave la primera vez y manda las capturas a DeepSeek; si falla, sigue la normal
+#   voz-escritorio modo rapido|clasico   rapido (de fábrica): más pasos por mirada.
+#                                 clasico: una mirada por cada cosa (para comparar o volver atrás)
+# A la IA va una captura del monitor donde estás (reducida) en cada paso; no se guarda ninguna. No mira si hay a la
+# vista un gestor de contraseñas o Chrome (VOZ_OJOS_CHROME=1 lo permite, como en voz-ojos).
+# Si tocás el teclado o el mouse hace una pausa («Te espero.»): sigue con una mirada nueva cuando pasan 2,5 s sin que toques nada
+# (hasta 60 s). Esc o «Lexa, pará» frenan del todo. Del teclado solo mira que haya una tecla apretada y si es Esc; nunca guarda cuál.
+# Una tarea que ya salió bien 2 veces igual se repite sin IA (receta automática); si falla, sigue con la IA.
+# Pruebas: VOZ_ESCRITORIO_DIR, VOZ_ESCRITORIO_GUION=archivo JSON con las respuestas de la IA, una lista de pasos por
+# turno (0 USD), VOZ_ESCRITORIO_CONFIRMA=si|no, VOZ_ESCRITORIO_MUDO=1 (sin voz ni carteles).
+import base64
+import contextlib
+import fcntl
+import glob
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import queue
+import re
+import select
+import shlex
+import shutil
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, BIN)
+import voz_path  # noqa: F401,E402
+import voz_apps  # noqa: E402
+import voz_botones  # noqa: E402
+import voz_fila  # noqa: E402
+import voz_aviso  # noqa: E402
+import voz_escritorio as reglas  # noqa: E402
+import voz_escritorio_lineas as lineas  # noqa: E402
+import voz_ventanas as vv  # noqa: E402
+
+
+def cargar(nombre):
+    """Un script sin .py de esta carpeta, como módulo."""
+    c = importlib.machinery.SourceFileLoader(nombre.replace("-", "_"), os.path.join(BIN, nombre))
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader(c.name, c))
+    sin_pyc, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        c.exec_module(m)
+    finally:
+        sys.dont_write_bytecode = sin_pyc
+    return m
+
+
+ojos = cargar("voz-ojos")
+
+DIR = os.environ.get("VOZ_ESCRITORIO_DIR") or os.path.expanduser("~/.local/share/lexa-escritorio")
+PRENDIDO, TAREAS = os.path.join(DIR, "prendido"), os.path.join(DIR, "tareas.jsonl")
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache/voz/run"), "voz")
+LOCK, FRENO, OCUPADO, ULTIMO = (os.path.join(RUN, "escritorio" + x) for x in (".lock", "-freno", "-ocupado", "-ultimo.json"))
+MUDO = os.environ.get("VOZ_ESCRITORIO_MUDO") == "1"
+CON_DEEPSEEK = os.path.join(DIR, "con-deepseek")  # la marca de «voz-escritorio ia deepseek»
+CLAVE_DEEPSEEK = os.environ.get("VOZ_DEEPSEEK_CLAVE") or os.path.expanduser("~/.config/voz/.env.deepseek")
+CLASICO = os.path.join(DIR, "clasico")            # la marca de «voz-escritorio modo clasico»
+UNICAS = os.path.join(DIR, "apps-unicas.json")    # apps que no abren una segunda ventana (se aprende solo)
+UNICA_DIAS = 30         # la nota de una app de una sola ventana vale tanto; después se vuelve a medir
+LADO_MAX = 1568         # lado largo de la captura que se manda (como la IA la achica); la IA contesta en píxeles de esa imagen
+MOUSE_TUYO = 40         # píxeles que se tiene que mover el mouse para pensar que lo agarraste
+# Teclas que corren la página de a poco, y para qué lado. "final" y "principio" saltan más que lo visible: no quedan
+# renglones en común para comparar y un salto que sí funcionó se contaba como fallido.
+SCROLL = {"abajo": 1, "arriba": -1}
+SIN_FOCO = "no hay ninguna ventana en foco; no escribí nada"   # el piloto no teclea al aire (ni en la que aparezca justo después)
+ESPERA_QUIETA = 0.12     # entre las dos capturas que dicen si la pantalla está quieta
+VUELTAS = 7              # capturas como mucho por mirada, esperando a que se quede quieta
+PISTA_S = 1.0            # lo último que se vio al comprobar un paso sirve de primera muestra solo si es así de reciente
+# Hasta ~1,5 s para que la app responda antes de decir que no cambió nada. La primera mirada va enseguida: lo escrito se ve
+# en uno o dos cuadros, y antes cada paso de teclado esperaba 0,15 s aunque ya se viera.
+ESPERA_RESPUESTA = (0.06, 0.12, 0.25, 0.5, 0.6)
+MSG_TUYO = "Tocaste el {}, así que frené. La compu es tuya."
+QUIETO_S = 2.5          # sin teclado ni mouse tanto tiempo y Lexa sigue
+ESPERA_OTRA_VENTANA = 1.5  # ABRIR de una app que ya estaba: tanto se espera a ver si abre otra ventana (modo rápido; en clásico siguen los 2,5 s)
+MAX_PAUSA_S = 60.0      # si no te quedás quieto en tanto, frena como antes
+ARRANQUE_QUIETO_S = 0.15  # al arrancar: tanto sin mover el mouse ni tocar teclas y empieza
+ARRANQUE_MAX_S = 1.2      # si venías usando la compu espera hasta tanto (antes esperaba esto siempre)
+MODO_CLASICO = False    # lo pone _hacer según la marca: reglas y mensaje a la IA de antes
+CARGAN = {"enter", "recargar", "atras", "adelante"}  # teclas que pueden traer otra página desde la red
+RE_MILES = re.compile(r"(?<![\d.,])\d{1,3}(?:[.,]\d{3})+(?![\d.,]*\d)")  # 9.315, 1,234,567 (no 3.14159 ni 192.168.1.1)
+RE_CALC = re.compile(r"calc|qalc|galc|speedcrunch", re.I)  # calculadoras: ahí «1,125» puede ser un decimal
+
+
+def unir_miles(crudo, calc=False):
+    """Agrega junto cada número con separador de miles («9.315» → «9 9315»). En una calculadora un solo
+    separador («1,125») es decimal o miles según el idioma: no se junta, así un «1125» no se confirma con un «1,125»."""
+    def unir(m):
+        if calc and len(re.findall(r"[.,]", m.group())) == 1:
+            return m.group()
+        return f"{m.group()} {re.sub('[.,]', '', m.group())}"
+    return RE_MILES.sub(unir, crudo)
+
+
+def avisar(texto, segundos=6):
+    print(texto)
+    if not MUDO:
+        voz_aviso.aviso("Lexa", texto, segundos=segundos, id="lexa")
+
+
+def hablar(texto):
+    if not MUDO:
+        subprocess.Popen([os.path.join(BIN, "voz-hablar"), texto], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def confirmar(pregunta, detalle):
+    if os.environ.get("VOZ_ESCRITORIO_CONFIRMA"):
+        print(f"[pregunta] {pregunta} | {detalle}")
+        return os.environ["VOZ_ESCRITORIO_CONFIRMA"] == "si"
+    hablar(pregunta)
+    si = voz_aviso.pregunta(pregunta, detalle=detalle, si="Sí", no="No", segundos=30, id="lexa-escritorio")
+    time.sleep(0.4)  # que el cartel termine de cerrarse
+    return si
+
+
+def quitar(ruta):
+    with contextlib.suppress(OSError):
+        os.remove(ruta)
+
+
+def escribir_json(ruta, dato):
+    with os.fdopen(os.open(ruta + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        json.dump(dato, f, ensure_ascii=False)
+    os.replace(ruta + ".tmp", ruta)
+
+
+def ocupado():
+    try:
+        with open(OCUPADO, encoding="utf-8") as f:
+            os.kill(int(f.read()), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+# ------------------------------------------------------------------ la persona
+
+class Vigia:
+    """Avisa si la persona toca el teclado o un botón del mouse. Lee los aparatos reales (grupo input); lo que escribe
+    Lexa no pasa por ahí (wtype) o va por el aparato de ydotool, que se saltea. No guarda qué tecla fue."""
+    EVENTO = struct.Struct("llHHi")
+
+    def __init__(self):
+        self.toco, self.pausado, self.aparatos = "", False, []
+        self.esc, self.ultima = False, 0.0  # se apretó Esc; cuándo fue lo último que tocaste (solo la hora)
+        for ruta in glob.glob("/dev/input/event*"):
+            try:
+                with open(f"/sys/class/input/{os.path.basename(ruta)}/device/name", encoding="utf-8") as f:
+                    if "ydotool" in f.read().lower():
+                        continue
+                self.aparatos.append(os.open(ruta, os.O_RDONLY | os.O_NONBLOCK))
+            except OSError:
+                pass
+        if self.aparatos:
+            threading.Thread(target=self._mirar, daemon=True).start()
+
+    @classmethod
+    def que_toco(cls, datos):
+        """"teclado", "mouse" o "" según los eventos crudos. Soltar y repetir no cuentan; volumen y brillo tampoco."""
+        for i in range(0, len(datos) - cls.EVENTO.size + 1, cls.EVENTO.size):
+            _, _, tipo, codigo, valor = cls.EVENTO.unpack_from(datos, i)
+            if tipo == 1 and valor == 1:
+                if 1 <= codigo <= 111:
+                    return "teclado"
+                if 0x110 <= codigo <= 0x117:
+                    return "mouse"
+        return ""
+
+    @classmethod
+    def hay_esc(cls, datos):
+        """True si entre los eventos hay Esc apretada. De las demás teclas no se mira cuál es."""
+        for i in range(0, len(datos) - cls.EVENTO.size + 1, cls.EVENTO.size):
+            _, _, tipo, codigo, valor = cls.EVENTO.unpack_from(datos, i)
+            if tipo == 1 and codigo == 1 and valor == 1:
+                return True
+        return False
+
+    @classmethod
+    def hay_actividad(cls, datos):
+        """True si hubo algo de teclado (apretar, soltar, repetir) o de mouse (moverse); no se mira qué."""
+        return any(cls.EVENTO.unpack_from(datos, i)[2] in (1, 2) for i in range(0, len(datos) - cls.EVENTO.size + 1, cls.EVENTO.size))
+
+    def _mirar(self):
+        while self.aparatos:
+            for fd in select.select(self.aparatos, [], [])[0]:
+                try:
+                    datos = os.read(fd, self.EVENTO.size * 64)
+                except OSError:
+                    self.aparatos.remove(fd)  # desenchufado
+                    continue
+                que = self.que_toco(datos)
+                if not self.pausado:
+                    self.esc = self.esc or self.hay_esc(datos)
+                    if self.hay_actividad(datos):
+                        self.ultima = time.monotonic()
+                if que and not self.pausado and not self.toco:
+                    self.toco = que
+                    with contextlib.suppress(OSError):  # qué aparato fue (nunca qué tecla), para saber si fue la persona
+                        nombre = os.readlink(f"/proc/self/fd/{fd}")
+                        with open(f"/sys/class/input/{os.path.basename(nombre)}/device/name", encoding="utf-8") as f:
+                            print(f"[vigía] {que} desde «{f.read().strip()}»", file=sys.stderr)
+
+
+# ------------------------------------------------------------------ la compu
+
+def _aparte(f):
+    """Corre f en otro hilo y devuelve cómo pedirle el resultado (o el error, en el hilo que lo pide)."""
+    caja = {}
+
+    def correr_f():
+        try:
+            caja["r"] = f()
+        except Exception as e:
+            caja["e"] = e
+    hilo = threading.Thread(target=correr_f, daemon=True)
+    hilo.start()
+
+    def resultado():
+        hilo.join()
+        if "e" in caja:
+            raise caja["e"]
+        return caja["r"]
+    return resultado
+
+
+def _misma_ventana(a, b):
+    """La misma ventana, en el mismo lugar: si no, la imagen y los botones pedidos antes ya no sirven."""
+    a, b = a or {}, b or {}
+    return all(a.get(k) == b.get(k) for k in ("address", "at", "size"))
+
+
+def lectura_rapida():
+    """En el piloto, el estado de Hyprland (ventanas, foco, cursor) se pide por su socket y no lanzando hyprctl: ~0,1 ms
+    contra ~4 ms, y una mirada pregunta unas 20 veces. Si el socket no contesta, cada pedido cae a hyprctl como antes."""
+    if vv.RAPIDO:
+        return
+    vv.RAPIDO, lento = True, ojos.hypr_json
+
+    def rapido(*args):
+        r = vv.por_socket(args)
+        return lento(*args) if r is None else r
+    ojos.hypr_json = rapido
+
+
+_PIL = []
+
+
+def _pil():
+    """Pillow si está instalado (opcional): achica la captura acá mismo. Sin Pillow todo sigue con grim, más lento."""
+    if not _PIL:
+        try:
+            from PIL import Image
+            _PIL.append(Image)
+        except Exception:  # no está, o está roto: no es motivo para frenar
+            _PIL.append(None)
+    return _PIL[0]
+
+
+class Compu:
+    RELOJ, DORMIR = staticmethod(time.monotonic), staticmethod(time.sleep)  # las pruebas los cambian
+    avisado, cartel, nuevas = False, False, ()  # ya dijo «Te espero.»; hay un cartel de Lexa en pantalla; ventanas que abrió Lexa
+    ultima = None       # (cuándo, monitor, captura) de lo último que se vio al comprobar un paso: primera muestra de ver()
+    abiertas = None     # {app: ventana} que abrió Lexa en esta tarea: un segundo ABRIR vuelve a ella y no abre otra
+    candidata = None    # (app, clase, ventanas que había): se lanzó estando abierta y no abrió otra ventana
+    recien = None       # la ventana que el último ABRIR creó (None si fue a una que ya existía)
+    nacio = None        # cuándo empezó a mirar el teclado y el mouse
+    _ocr_hechas, _ocr_candado = (), threading.Lock()  # las dos últimas capturas leídas con OCR y su texto
+
+    def __init__(self):
+        self.vigia = Vigia()
+        self.mouse = self._mouse()
+        self.nacio = self.RELOJ()
+        self.apps = voz_apps.indice()
+
+    # --- la persona
+    def _mouse(self):
+        p = ojos.hypr_json("cursorpos") or {}
+        return (p["x"], p["y"]) if "x" in p and "y" in p else None
+
+    def soltar(self):
+        """Al arrancar: si venías moviendo el mouse o escribiendo al dar la orden, espera a que sueltes (hasta
+        ARRANQUE_MAX_S); si no, sigue en el acto. Antes se esperaba 1,2 s siempre. Lo que tocaste en ese rato no cuenta
+        como tomar el control, salvo Esc."""
+        t0 = self.nacio if self.nacio is not None else self.RELOJ()
+        movio, donde = t0, self.mouse
+        while True:
+            ahora = self.RELOJ()
+            p = self._mouse()
+            if p != donde:
+                movio, donde = ahora, p
+            if ahora - max(movio, self.vigia.ultima) >= ARRANQUE_QUIETO_S or ahora - t0 >= ARRANQUE_MAX_S:
+                break
+            self.DORMIR(0.03)
+        self.mouse = donde
+        if not self.vigia.esc:
+            self.vigia.toco = ""
+
+    def persona(self):
+        if self.vigia.toco:
+            return MSG_TUYO.format(self.vigia.toco)
+        p = self._mouse()
+        if p and self.mouse and max(abs(p[0] - self.mouse[0]), abs(p[1] - self.mouse[1])) > MOUSE_TUYO:
+            return MSG_TUYO.format("mouse")
+        return ""
+
+    def esperar_persona(self, motivo):
+        """Tocaste algo: espera a que teclado y mouse estén quietos QUIETO_S seguidos. True si ya podemos seguir (mirando de
+        nuevo); False si hay que frenar: Esc, «Lexa, pará» o pasaron MAX_PAUSA_S."""
+        if self.vigia.esc or os.path.exists(FRENO):
+            return False
+        if not self.avisado:  # una vez por tarea
+            self.avisado = True
+            self.avisar_cartel("Te espero.", 4)
+        t0 = self.RELOJ()
+        movio, donde = t0, self._mouse()
+        while True:
+            ahora = self.RELOJ()
+            if self.vigia.esc or os.path.exists(FRENO) or ahora - t0 > MAX_PAUSA_S:
+                return False
+            p = self._mouse()
+            if p and (not donde or max(abs(p[0] - donde[0]), abs(p[1] - donde[1])) > 2):
+                movio, donde = ahora, p
+            if ahora - max(movio, self.vigia.ultima) >= QUIETO_S:
+                break
+            self.DORMIR(0.1)
+        self.volver()
+        self.vigia.toco, self.mouse = "", self._mouse()  # el cursor de ahora es el tuyo: no frenar por el viejo
+        return True
+
+    def volver(self):
+        """Después de la pausa: si la ventana en la que Lexa trabajaba sigue abierta pero quedó atrás, vuelve a ella."""
+        dir_ = getattr(self, "trabajo", "")
+        if not dir_ or MUDO:
+            return
+        activa = ojos.hypr_json("activewindow")
+        if isinstance(activa, dict) and activa.get("address") == dir_:
+            return
+        if any(c.get("address") == dir_ for c in vv.clientes()):
+            ojos.accion(["hyprctl", "dispatch", f'hl.dsp.focus({{ window = "address:{dir_}" }})'])
+            time.sleep(0.4)
+
+    def avisar_cartel(self, texto, segundos=4):
+        avisar(texto, segundos)
+        hablar(texto)
+        self.cartel = True
+
+    def progreso(self, texto):
+        self.avisar_cartel(texto, 3)
+
+    @contextlib.contextmanager
+    def pausa(self):
+        self.vigia.pausado = True
+        try:
+            yield
+        finally:
+            time.sleep(0.15)  # lo último que tocaste para contestar
+            self.vigia.pausado, self.mouse = False, self._mouse()
+
+    def esperar(self, s):
+        time.sleep(s)
+
+    # --- mirar
+    def _privado(self, monitores):
+        """Motivo para no mirar, o "". Cuenta cualquier ventana a la vista, no solo la que está en foco."""
+        if ojos.ventana_privada():
+            return ojos.MSG_PRIVADA
+        m = next((m for m in monitores if m.get("focused")), {})
+        for c in self._visibles(m):
+            if any(p in f"{c.get('class')} {c.get('title')}".lower() for p in ojos.PRIVADAS):
+                return ojos.MSG_PRIVADA
+        if ojos.leer_config().get("VOZ_OJOS_CHROME") != "1" and ojos.visibles_chrome(monitores):
+            return ojos.MSG_CHROME
+        return ""
+
+    @staticmethod
+    def _visibles(m):
+        ws = {(m.get("activeWorkspace") or {}).get("id"), (m.get("specialWorkspace") or {}).get("id")} - {None, 0}
+        return [c for c in vv.clientes() if c.get("monitor") == m.get("id") and (c.get("workspace") or {}).get("id") in ws]
+
+    @staticmethod
+    def _monitor(monitores, activa):
+        """El monitor de la ventana en foco (con dos monitores, el cursor puede estar en el otro); sin ventana, el que tiene
+        el foco."""
+        mon = (activa or {}).get("monitor")
+        m = next((m for m in monitores or [] if isinstance(m, dict) and mon is not None and m.get("id") == mon), None)
+        return m or ojos.monitor_activo(monitores)
+
+    def ver(self):
+        """La pantalla cuando deja de cambiar (espera hasta ~2 s; un video no frena)."""
+        # Los avisos de Lexa («Te espero», el progreso) no dibujan tarjeta: van al panel de charla. Acá se cerraba una y se
+        # esperaba 0,3 s a que se fuera; no había nada que cerrar.
+        self.cartel = False
+        for intento in range(3):
+            vista = self._mirar(ultimo=intento == 2)
+            if vista is not None:
+                return vista
+        raise reglas.Frenado("No pude ver la pantalla.")
+
+    def _pedir(self, m, foto, activa):
+        """La imagen para la IA y los botones de esa captura, en otros hilos: se arman mientras se espera a ver si la
+        pantalla está quieta (en fila eran ~0,3 s más por mirada). Valen solo si la captura siguiente da igual."""
+        return {"jpeg": _aparte(lambda: self._jpeg(m, foto)), "leidos": _aparte(lambda: (activa, voz_botones.botones(activa or {})))}
+
+    def _mirar(self, ultimo=False):
+        """Una mirada, o None si la ventana en foco cambió a último momento: hay que mirar de nuevo (con el control de
+        ventanas privadas otra vez). ultimo: ya es el tercer intento; lo que se ve ahora, en fila."""
+        pista, self.ultima = self.ultima, None
+        if pista and time.monotonic() - pista[0] > PISTA_S:
+            pista = None
+        previa = base = juntos = None
+        cuando = 0.0
+        for vuelta in range(VUELTAS):
+            monitores = ojos.hypr_json("monitors")
+            activa = ojos.hypr_json("activewindow")
+            if isinstance(activa, dict) and activa.get("address") and not vv.es_lexa(activa) and not vv.es_terminal(activa):
+                self.trabajo = activa["address"]  # la ventana en la que está trabajando, para volver después de una pausa
+            m = self._monitor(monitores, activa if isinstance(activa, dict) else {})
+            if not isinstance(m, dict):
+                raise reglas.Frenado("No pude ver la pantalla.")
+            privado = self._privado(monitores)
+            if privado:
+                raise reglas.Frenado(privado)
+            con_pista = vuelta == 0 and bool(pista) and pista[1] == m.get("name")
+            if con_pista:
+                # Lo último que se vio al comprobar el paso anterior hace de primera muestra: si la captura de ahora da igual
+                # en toda la pantalla, ya estaba quieta y alcanza con una captura (idea de Opensky: el cuadro de la
+                # verificación sirve de mirada siguiente). La imagen y los botones se van armando desde ya.
+                cuando, base, juntos = pista[0], pista[2], self._pedir(m, pista[2], activa)
+                falta = ESPERA_QUIETA - (time.monotonic() - pista[0])
+                if falta > 0:
+                    time.sleep(falta)
+            ahora_t = time.monotonic()
+            foto = ojos.pantalla(m, "base")
+            if foto is None:
+                raise reglas.Frenado("No pude ver la pantalla.")
+            if con_pista and base[:2] == foto[:2] and not lineas.hubo_cambio(lineas.miniatura(base[2], base[0], base[1]),
+                                                                              lineas.miniatura(foto[2], foto[0], foto[1])):
+                break
+            # comparar en miniatura (barato, no cuenta el reloj ni la barra) y solo la ventana en foco: si al lado hay una
+            # terminal escribiendo, la pantalla nunca "se queda quieta" y cada mirada esperaba ~2 s de más.
+            mini = lineas.miniatura(foto[2], foto[0], foto[1], zona=self._zona(activa, m, foto))
+            if previa is not None and not lineas.hubo_cambio(previa, mini):
+                break
+            if vuelta >= 2 and lineas.solo_animacion(previa, mini):  # algo chico que gira o parpadea no va a parar nunca
+                break
+            # La imagen sale de esta misma captura (no de otra sacada aparte): lo que ve la IA es exactamente lo que
+            # después se compara antes de cada clic.
+            previa, cuando, base, juntos = mini, ahora_t, foto, self._pedir(m, foto, activa)
+            if vuelta < VUELTAS - 1:  # si nunca se queda quieta (un video) va lo último que se vio
+                time.sleep(ESPERA_QUIETA)
+        if foto is not base and (base[:2] != foto[:2] or base[2] != foto[2]):
+            # Quieta, pero no idéntica a la captura de la que salió la imagen (el cursor que parpadea, las últimas letras
+            # que se terminaron de dibujar): la IA ve la más nueva.
+            cuando, base, juntos = ahora_t, foto, {**juntos, "jpeg": _aparte(lambda: self._jpeg(m, foto))}
+        ahora = ojos.hypr_json("activewindow") or {}
+        imagen, ancho, alto = juntos["jpeg"]()
+        de, leidos = juntos["leidos"]()  # los botones como texto, si la app los muestra: el lugar exacto, sin adivinar
+        if not _misma_ventana(de, ahora):
+            if not ultimo:
+                return None
+            monitores = ojos.hypr_json("monitors")
+            privado = self._privado(monitores) if isinstance(monitores, list) else "No pude ver la pantalla."
+            if privado:
+                raise reglas.Frenado(privado)
+            cuando, base = time.monotonic(), ojos.pantalla(m, "base")
+            if base is None:
+                raise reglas.Frenado("No pude ver la pantalla.")
+            (imagen, ancho, alto), leidos = self._jpeg(m, base), voz_botones.botones(ahora)
+        return {"imagen": imagen, "ancho": ancho, "alto": alto, "foto": base, "monitor": m, "cuando": cuando,
+                "foco": str(ahora.get("address") or ""), "clase": str(ahora.get("class") or ""),
+                "titulo": str(ahora.get("title") or ""), "mensajes": vv.es_mensajes(ahora), "ventanas": self._lista(m, ahora),
+                "leidos": leidos, "botones": voz_botones.para_ia(leidos, m, ancho, alto), "detalle": self._detalle(m),
+                "dialogo": self._es_dialogo(ahora)}
+
+    @staticmethod
+    def _es_dialogo(activa):
+        """True si la ventana en foco parece un cartel o diálogo de su app y no su ventana principal: flotante, y la app
+        tiene otra ventana más. Ahí lo que se escribe es otra cosa (un nombre de archivo en «Guardar como») y Enter acepta.
+        Una app que el usuario deja flotando (una calculadora) con una sola ventana no cuenta."""
+        if not activa.get("floating"):
+            return False
+        pid = activa.get("pid")
+        return not pid or any(c.get("pid") == pid and c.get("address") != activa.get("address") for c in vv.clientes())
+
+    def acercar(self, caja, vista):
+        """Deja pedida la zona para la próxima mirada. "" si se puede."""
+        x0, y0, x1, y1 = caja
+        # Ni un puntito ni media pantalla: lo que se ve de cerca tiene que tener algo alrededor.
+        ancho, alto = max(x1 - x0, vista["ancho"] * 0.15), max(y1 - y0, vista["alto"] * 0.15)
+        if ancho > vista["ancho"] * 0.6 and alto > vista["alto"] * 0.6:
+            return "esa zona es casi toda la pantalla: elegí una más chica"
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        x0, y0 = min(max(0, cx - ancho / 2), vista["ancho"] - ancho), min(max(0, cy - alto / 2), vista["alto"] - alto)
+        self.zoom = {"zona": [x0, y0, x0 + ancho, y0 + alto], "monitor": vista["monitor"]["name"], "vista": (vista["ancho"], vista["alto"])}
+        return ""
+
+    def _detalle(self, m):
+        """El acercamiento pedido, a resolución completa, o None. Se usa una sola vez."""
+        z, self.zoom = getattr(self, "zoom", None), None
+        if not z or z["monitor"] != m["name"]:
+            return None
+        v = {"ancho": z["vista"][0], "alto": z["vista"][1], "monitor": m}
+        x0, y0, x1, y1 = z["zona"]
+        a, b = self._esquina(x0, y0, v), self._esquina(x1, y1, v)
+        if not a or not b or b[0] - a[0] < 10 or b[1] - a[1] < 10:
+            return None
+        esc = float(m.get("scale") or 1)
+        esc = min(esc, LADO_MAX / max(b[0] - a[0], b[1] - a[1]))
+        r = subprocess.run(["grim", "-g", f"{a[0]},{a[1]} {b[0] - a[0]}x{b[1] - a[1]}", "-s", f"{esc:.4f}", "-t", "jpeg", "-q", "85", "-"],
+                           capture_output=True, timeout=5)
+        medida = medida_jpeg(r.stdout) if r.returncode == 0 else None
+        return {"imagen": r.stdout, "ancho": medida[0], "alto": medida[1], "zona": z["zona"]} if medida else None
+
+    @staticmethod
+    def _zona(activa, m, foto):
+        """La ventana en foco en píxeles de la captura, o None (toda la pantalla) si no hay una ventana de trabajo."""
+        if not isinstance(activa, dict) or vv.es_lexa(activa) or vv.es_terminal(activa):
+            return None
+        try:
+            esc = foto[0] / (m["width"] / float(m.get("scale") or 1))  # píxeles de la captura por punto lógico
+            x0, y0 = (activa["at"][0] - m["x"]) * esc, (activa["at"][1] - m["y"]) * esc
+            x1, y1 = x0 + activa["size"][0] * esc, y0 + activa["size"][1] * esc
+        except (KeyError, IndexError, TypeError, ZeroDivisionError):
+            return None
+        x0, y0, x1, y1 = max(0, int(x0)), max(0, int(y0)), min(foto[0], int(x1)), min(foto[1], int(y1))
+        return (x0, y0, x1, y1) if (x1 - x0) * (y1 - y0) >= 0.05 * foto[0] * foto[1] else None
+
+    @staticmethod
+    def _jpeg(m, foto=None):
+        """La imagen que ve la IA (JPEG, lado largo hasta LADO_MAX) con su ancho y alto. Con Pillow sale de la captura cruda que
+        ya se tiene (~0,04 s y es el mismo cuadro que se comparó); sin Pillow o sin captura la saca grim aparte (~0,19 s)."""
+        esc_monitor = float(m.get("scale") or 1)
+        escala = min(1.0, LADO_MAX / (max(m["width"], m["height"]) / esc_monitor))
+        pil = _pil() if foto is not None else None
+        if pil is not None:
+            try:
+                f = escala / esc_monitor  # de píxeles de la captura a píxeles de la imagen
+                ancho, alto = max(1, round(foto[0] * f)), max(1, round(foto[1] * f))
+                im = pil.frombuffer("RGB", (foto[0], foto[1]), foto[2], "raw", "RGB", 0, 1)
+                if (ancho, alto) != im.size:
+                    im = im.resize((ancho, alto), pil.LANCZOS)
+                salida = io.BytesIO()
+                im.save(salida, "JPEG", quality=80)
+                return salida.getvalue(), ancho, alto
+            except Exception as e:  # una captura rara: que la saque grim como siempre
+                print(f"[escritorio] imagen con Pillow: {type(e).__name__}: {e}", file=sys.stderr)
+        r = subprocess.run(["grim", "-o", m["name"], "-s", f"{escala:.4f}", "-t", "jpeg", "-q", "80", "-"],
+                           capture_output=True, timeout=5)
+        medida = medida_jpeg(r.stdout) if r.returncode == 0 else None
+        if not medida:
+            raise reglas.Frenado("No pude ver la pantalla.")
+        return r.stdout, *medida
+
+    def _lista(self, m, activa):
+        """Ventanas para la IA. De las que no se ven va solo el nombre de la app, sin el título."""
+        visibles = {c["address"] for c in self._visibles(m)}
+        filas = []
+        for c in vv.clientes()[:20]:
+            fila = f"- {vv.nombre(c, self.apps)}"
+            if c["address"] in visibles:
+                fila += f" «{str(c.get('title') or '')[:80]}»" + (" (en foco)" if c["address"] == activa.get("address") else " (a la vista)")
+            else:
+                fila += f" (en el workspace {(c.get('workspace') or {}).get('name')})"
+            filas.append(fila)
+        return "\n".join(filas) or "- ninguna"
+
+    @staticmethod
+    def _palabras(evidencia):
+        return [p for p in reglas.web.normal(evidencia if isinstance(evidencia, str) else "").split() if len(p) > 2 or p.isdigit()]
+
+    @staticmethod
+    def _a_la_vista(vista):
+        """Las palabras del título de la ventana y de los nombres de sus botones: lo que se lee sin OCR."""
+        return set(reglas.web.normal(vista["titulo"]).split()) | {p for b in vista.get("leidos") or ()
+                                                                  for p in reglas.web.normal(b["nombre"]).split()}
+
+    @staticmethod
+    def _faltan(palabras, leido, texto=""):
+        """Cuántas de las palabras no se leen. leido: palabras sueltas (el título, los botones). texto: lo que leyó el OCR,
+        de corrido; ahí vale la palabra entera y además tres cosas que la palabra suelta no cubre:
+        - un número, si no es parte de otro más largo («345» en «345x27»). Antes «345×27 = 9315» no se encontraba y cada
+          final así pagaba una mirada del modelo caro. El que está con separador de miles («9.315» por 9315) lo deja junto
+          _ocr, que todavía ve el punto: acá dos números sueltos («12 345») ya no valen por uno;
+        - palabras de la evidencia que el OCR pegó («Guardarcomo»): solo si el pedazo leído se arma entero con palabras de
+          la evidencia («holanda» no es «hola»);
+        - una palabra de 6 letras o más que el OCR partió en dos o tres pedazos seguidos («Docu mentos»)."""
+        trozos = texto.split()
+        sueltas = set(leido) | set(trozos)
+        evidencia = {p for p in palabras if not p.isdigit()}
+
+        def partes(t):
+            """Las palabras de la evidencia que, pegadas, forman t entero; () si no se arma."""
+            llega = {0: None}
+            for i in range(1, len(t) + 1):
+                for j in list(llega):
+                    if t[j:i] in evidencia:
+                        llega[i] = j
+                        break
+            if len(t) not in llega:
+                return ()
+            fuera, i = [], len(t)
+            while i:
+                fuera.append(t[llega[i]:i])
+                i = llega[i]
+            return fuera
+        pegadas = {p for t in set(trozos) - evidencia if len(t) >= 6 for p in partes(t)}
+        juntas = {a + b for a, b in zip(trozos, trozos[1:])} | {a + b + c for a, b, c in zip(trozos, trozos[1:], trozos[2:])}
+
+        def esta(p):
+            if p in sueltas:
+                return True
+            if not texto:
+                return False
+            if p.isdigit():
+                return bool(re.search(rf"(?<!\d){p}(?!\d)", texto))
+            return p in pegadas or len(p) >= 6 and p in juntas
+        return sum(not esta(p) for p in palabras)
+
+    def _ocr(self, vista, limite=8):
+        """Lo que se lee en la ventana en foco de esa mirada (tesseract, en la compu: ~0,2 s con poco texto, ~0,9 s con la
+        ventana llena), sin tildes ni signos; None si no se pudo leer (no hay tesseract, falló o tardó más que limite). Se
+        guarda por captura: si se pregunta dos veces por la misma mirada, se lee una sola."""
+        foto = vista["foto"]
+        for f, texto in self._ocr_hechas:
+            if f is foto:
+                return texto
+        texto = None
+        if shutil.which("tesseract"):
+            ancho, alto, pix = foto
+            x0, y0, x1, y1 = ojos.zona_ventana(vista["monitor"], foto)
+            datos, pil = None, _pil()
+            if pil is not None:  # en gris tesseract tarda la mitad y lee lo mismo (medido: 0,47 → 0,23 s)
+                with contextlib.suppress(Exception):
+                    salida = io.BytesIO()
+                    pil.frombuffer("RGB", (ancho, alto), pix, "raw", "RGB", 0, 1).crop((x0, y0, x1, y1)).convert("L").save(salida, "PPM")
+                    datos = salida.getvalue()
+            if datos is None:
+                filas = b"".join(bytes(pix[(y * ancho + x0) * 3:(y * ancho + x1) * 3]) for y in range(y0, y1))
+                datos = b"P6\n%d %d\n255\n" % (x1 - x0, y1 - y0) + filas
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                r = subprocess.run(["tesseract", "-", "-", "--psm", "11"], input=datos, capture_output=True, timeout=limite)
+                if r.returncode == 0:
+                    crudo = r.stdout.decode("utf-8", "replace")
+                    if not MODO_CLASICO:
+                        # Un número con separador de miles se agrega también junto («9.315» → 9315), mientras se ve el punto
+                        # o la coma: después de normalizar es «9 315», igual que dos números sueltos.
+                        crudo = unir_miles(crudo, bool(RE_CALC.search(vista.get("clase") or "")))
+                    texto = reglas.web.normal(crudo)
+        if texto is None:  # no se guarda: otra vez puede salir
+            return None
+        with self._ocr_candado:
+            self._ocr_hechas = [*self._ocr_hechas[-1:], (foto, texto)]
+        return texto
+
+    def _se_lee(self, palabras, vista):
+        """True si casi todas las palabras (3 de cada 4) están en el título, en los botones o en lo que lee el OCR.
+        En modo clásico, palabra por palabra como siempre; lo que _faltan perdona de más (un número dentro de otro texto,
+        palabras que el OCR pegó o partió) es solo del modo rápido."""
+        leido, tope = self._a_la_vista(vista), len(palabras) * 0.25
+        if self._faltan(palabras, leido) <= tope:
+            return True
+        texto = self._ocr(vista)
+        return bool(texto) and self._faltan(palabras, leido | set(texto.split()), "" if MODO_CLASICO else texto) <= tope
+
+    def comprobar(self, evidencia, vista):
+        """True si la evidencia está en el título o se lee en la ventana (tesseract, en la compu)."""
+        palabras = self._palabras(evidencia)
+        return bool(palabras) and self._se_lee(palabras, vista)
+
+    def numeros_en_pantalla(self, evidencia, vista):
+        """True si todos los números de la evidencia están en el título, en los botones o en lo que lee el OCR, aunque estén
+        pegados a letras o signos («345x27»); no vale un número dentro de otro más largo. «Hay 14 carpetas» con una pantalla sin ningún 14 no es
+        prueba. Vale también cuando mira el modelo caro."""
+        nums = {p for p in self._palabras(evidencia) if p.isdigit()}
+        if not nums:
+            return True
+        leido = self._a_la_vista(vista)
+        if nums <= leido:
+            return True
+        junto = " ".join([self._ocr(vista) or "", *leido])
+        return all(re.search(rf"(?<!\d){n}(?!\d)", junto) for n in nums)
+
+    def misma_pantalla(self, a, b):
+        """True si dos miradas muestran lo mismo en toda la pantalla (en miniatura: un reloj o un cursor que parpadea no
+        cuentan). Si no se pueden comparar, False."""
+        fa, fb = a.get("foto"), b.get("foto")
+        if not fa or not fb or fa[:2] != fb[:2]:
+            return False
+        return not lineas.hubo_cambio(lineas.miniatura(fa[2], fa[0], fa[1]), lineas.miniatura(fb[2], fb[0], fb[1]))
+
+    # --- pasos
+    def _mismo_foco(self, vista):
+        return ojos.ventana_foco()[0] == vista["foco"]
+
+    def _cambio(self, previa, vista, foto_antes=None, hacia=0, zona=None):
+        """True si la ventana o la pantalla cambiaron después del paso, False si siguen igual (espera hasta ~1,5 s),
+        None si no se pudo comprobar. previa: la miniatura de antes del paso. hacia: 1 o -1 si el paso era bajar o subir la
+        página; ahí un video que se mueve no alcanza, la página tiene que haberse corrido."""
+        for espera in ESPERA_RESPUESTA:
+            time.sleep(espera)
+            if ojos.ventana_foco()[0] != vista["foco"] or ojos.ventana_privada():
+                return True
+            foto = ojos.pantalla(vista["monitor"], "despues")
+            if previa is None or foto is None:
+                return None
+            self.ultima = (time.monotonic(), vista["monitor"].get("name"), foto)  # primera muestra de la próxima mirada
+            if lineas.hubo_cambio(previa, lineas.miniatura(foto[2], foto[0], foto[1], zona=zona)):  # un paso de teclado puede mover poco
+                if hacia and lineas.se_movio(foto_antes, foto, ojos.zona_ventana(vista["monitor"], foto), hacia) is False:
+                    continue
+                return True
+        return False
+
+    def app_exacta(self, nombre):
+        a = voz_apps.buscar(nombre, self.apps)
+        return a if a and voz_apps._puntaje(a, voz_apps._consulta(nombre)) >= 95 else None
+
+    def id_de_app(self, nombre):
+        """El id de la app que ABRIR lanzaría con ese nombre, o "" si no hay ninguna."""
+        if voz_apps.es_navegador(nombre):
+            return voz_apps.navegador_id() or ""
+        return (voz_apps.buscar(nombre, self.apps) or {}).get("id") or ""
+
+    def clase_de_ventana(self, nombre):
+        """La clase de la ventana a la que VENTANA iría con ese nombre, o "" si no iría a ninguna (no hay, o hay dos y
+        duda). Es la misma cuenta que hace `voz-ventana enfocar`: sirve para saber ANTES de mover el foco si esa ventana
+        es de la app que se nombró o de otra que la lleva en el título."""
+        try:
+            c = vv.elegir(nombre, vv.clientes(), self.apps, activa=(vv.hypr("activewindow") or {}).get("address"))
+        except vv.Dudoso:
+            return ""
+        return str((c or {}).get("class") or "")
+
+    def abrir(self, nombre):
+        id_ = self.id_de_app(nombre)
+        if not id_:
+            return f"no hay ninguna app que se llame {nombre[:40]}"
+        self.ultima = self.recien = None
+        todas = vv.clientes()
+        antes = {c["address"] for c in todas}
+        # Modo rápido: sin lanzar nada si ya se sabe a qué ventana ir. En modo clásico se lanza siempre, como antes.
+        ya = None if MODO_CLASICO else self._ya_abierta(id_, nombre, [c for c in todas if not vv.es_lexa(c)])
+        if ya:  # no hace falta lanzar nada ni esperar a ver si aparece otra ventana
+            return self._al_frente(ya, nueva=False)
+        if not voz_apps.lanzar(id_):
+            return "no se pudo abrir"
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 10:
+            time.sleep(0.1)
+            ahora = [c for c in vv.clientes() if not vv.es_lexa(c)]
+            c = next((c for c in ahora if c["address"] not in antes), None)
+            if c:  # la abrió Lexa en esta tarea: es la única clase de ventana que puede cerrar al terminar
+                self.nuevas = [*self.nuevas, c["address"]]
+                self.abiertas = {**(self.abiertas or {}), id_: c["address"]}
+                return self._al_frente(c, nueva=True)
+            if time.monotonic() - t0 > (2.5 if MODO_CLASICO else ESPERA_OTRA_VENTANA):  # ya estaba abierta y no abrió otra
+                with contextlib.suppress(vv.Dudoso):
+                    c = vv.elegir(nombre, ahora, self.apps, por_titulo=False)
+                if c:  # si al terminar la tarea sigue sin abrir otra, queda anotada y la próxima vez no se espera
+                    self.candidata = (id_, str(c.get("class") or ""), {x["address"] for x in ahora})
+                    return self._al_frente(c, nueva=False)
+        return "no apareció la ventana"
+
+    def _al_frente(self, c, nueva):
+        ojos.accion(["hyprctl", "dispatch", f'hl.dsp.focus({{ window = "address:{c["address"]}" }})'])
+        # Una ventana recién abierta todavía se está dibujando: ver() ya espera a que la pantalla se quede quieta antes de
+        # mirar, así que alcanza con una pausa corta (era 0,5 s para las nuevas).
+        time.sleep(0.15)
+        self.mouse = self._mouse()  # Hyprland lleva el cursor a la ventana: ese movimiento es nuestro
+        self.recien = str(c["address"]) if nueva else None  # en una que ya existía puede haber trabajo tuyo: que mire la IA
+        return ""
+
+    def llego(self, vista):
+        """True si la ventana en foco de esa mirada es una que ABRIR acaba de crear en esta tarea. Solo así los pasos de
+        teclado que venían en el mismo turno se pueden hacer sin consultar otra vez a la IA (y además tiene que ser un
+        lugar vacío y conocido: reglas.a_ciegas). Una ventana que ya existía nunca: puede tener trabajo de la persona."""
+        # Si hay que consultar a la IA igual, esta mirada sirve de primera muestra de la próxima.
+        self.ultima = (vista.get("cuando") or time.monotonic(), vista["monitor"].get("name"), vista["foto"])
+        return bool(self.recien) and vista.get("foco") == self.recien and self.recien in self.nuevas
+
+    @staticmethod
+    def _unicas():
+        """{app: clase de su ventana} de las apps anotadas como de una sola ventana, sin las notas viejas."""
+        try:
+            with open(UNICAS, encoding="utf-8") as f:
+                datos = json.load(f)
+        except (OSError, ValueError):
+            return {}
+        limite = time.time() - UNICA_DIAS * 86400
+        return {k: str(v["clase"]) for k, v in datos.items() if isinstance(v, dict) and v.get("clase") and v.get("t", 0) > limite} \
+            if isinstance(datos, dict) else {}
+
+    def _ya_abierta(self, id_, nombre, ventanas):
+        """La ventana a la que ABRIR puede ir sin lanzar nada, o None: la que Lexa abrió para esa app en esta misma tarea (un
+        segundo ABRIR quiere volver a ella, no otra ventana), o la de una app anotada como de una sola ventana."""
+        mia = (self.abiertas or {}).get(id_)
+        c = next((c for c in ventanas if mia and c["address"] == mia), None)
+        if c:
+            return c
+        clase = self._unicas().get(id_)
+        if not clase or not any(str(c.get("class") or "") == clase for c in ventanas):
+            return None
+        try:
+            c = vv.elegir(nombre, ventanas, self.apps, por_titulo=False)
+        except vv.Dudoso:
+            return None
+        return c if c and str(c.get("class") or "") == clase else None
+
+    def anotar_unicas(self):
+        """Al terminar la tarea: si la app que se lanzó estando ya abierta siguió sin abrir otra ventana, se anota como de una
+        sola ventana (la próxima vez ABRIR va directo, sin esa espera). Si abrió otra más tarde, se borra la nota."""
+        if not self.candidata:
+            return
+        (id_, clase, habia), self.candidata = self.candidata, None
+        otra = any(str(c.get("class") or "") == clase and c["address"] not in habia for c in vv.clientes())
+        try:
+            with open(UNICAS, encoding="utf-8") as f:
+                datos = json.load(f)
+        except (OSError, ValueError):
+            datos = {}
+        datos = datos if isinstance(datos, dict) else {}
+        if otra:
+            datos.pop(id_, None)
+        else:
+            datos[id_] = {"clase": clase, "t": int(time.time())}
+        escribir_json(UNICAS, datos)
+
+    def cerrar_nuevas(self):
+        """Cierra las ventanas que Lexa abrió en esta tarea, salvo terminales y las que muestren cambios sin guardar.
+        Una ventana que ya estaba abierta antes nunca está en la lista."""
+        for c in vv.clientes():
+            titulo = str(c.get("title") or "")
+            if (c["address"] in self.nuevas and re.fullmatch(r"0x[0-9a-f]+", c["address"]) and not vv.es_lexa(c) and not vv.es_terminal(c)
+                    and not vv.sin_guardar(c) and not any(x in titulo for x in ("*", "•", "●"))):
+                ojos.accion(["hyprctl", "dispatch", f'hl.dsp.window.close({{ window = "address:{c["address"]}" }})'])
+        self.nuevas = ()
+
+    def _correr(self, *argv, entorno=None):
+        """Un comando de Lexa, callado. (salió bien, lo que dijo). Si mueve el cursor (Hyprland lo lleva a la ventana que
+        enfoca), ese movimiento es de Lexa; lo que la persona movió antes se sigue viendo. entorno: variables de más."""
+        tuyo = self.persona()
+        try:
+            r = subprocess.run([os.path.join(BIN, argv[0]), *argv[1:]], capture_output=True, text=True, timeout=40,
+                               env={**os.environ, "VOZ_VENTANA_PRUEBA": "1", **(entorno or {})})
+        except (OSError, subprocess.SubprocessError):
+            return False, "no se pudo"
+        finally:
+            if not tuyo:
+                self.mouse = self._mouse()
+        return r.returncode == 0, " ".join(r.stdout.split())[:160] or "no se pudo"
+
+    def ventana(self, nombre):
+        self.ultima = self.recien = None
+        bien, dijo = self._correr("voz-ventana", "enfocar", "b64:" + b64(nombre))
+        return "" if bien else dijo
+
+    def en_ventana(self, caja, vista):
+        xy = self._punto(caja, vista)
+        return bool(xy) and any(c["at"][0] <= xy[0] < c["at"][0] + c["size"][0] and c["at"][1] <= xy[1] < c["at"][1] + c["size"][1]
+                                for c in self._visibles(vista["monitor"]))
+
+    @staticmethod
+    def _caja_mil(caja, vista):
+        x0, y0, x1, y1 = caja
+        return [y0 * 1000 / vista["alto"], x0 * 1000 / vista["ancho"], y1 * 1000 / vista["alto"], x1 * 1000 / vista["ancho"]]
+
+    def _punto(self, caja, vista):
+        return ojos.punto(self._caja_mil(caja, vista), vista["monitor"])
+
+    def _esquina(self, x, y, vista):
+        """Un punto de la captura (en sus píxeles) en coordenadas de Hyprland. _punto da el centro de una caja y no acepta
+        una de ancho cero: por eso el acercamiento no salía nunca (pedía sus dos esquinas así y las dos daban None)."""
+        x0, x1 = max(0.0, x - 0.5), min(float(vista["ancho"]), x + 0.5)
+        y0, y1 = max(0.0, y - 0.5), min(float(vista["alto"]), y + 0.5)
+        return self._punto((x0, y0, x1, y1), vista)
+
+    def clic(self, caja, vista, doble=False, preguntar=None):
+        """Clic comprobado, como en voz-ojos: si el botón cambió desde la captura, no toca."""
+        m, mil, xy = vista["monitor"], self._caja_mil(caja, vista), self._punto(caja, vista)
+        if not xy:
+            return "ese lugar está fuera de la pantalla", None
+        antes = ojos.pantalla(m, "antes")
+        if antes is None or ojos.boton_cambio(vista["foto"], antes, mil):
+            return "la pantalla cambió antes de tocar; no toqué nada", None
+        mover = ["hyprctl", "dispatch", f"hl.dsp.cursor.move({{ x = {xy[0]}, y = {xy[1]} }})"]
+        if ojos.accion(mover) != 0:
+            return "no pude mover el mouse", None
+        self.mouse = xy
+        time.sleep(ojos.ASENTAR)
+        if preguntar:
+            apoyado = ojos.pantalla(m, "apoyado")
+            preguntar()
+            ojos.accion(mover)
+            self.mouse = xy
+            time.sleep(ojos.ASENTAR)
+            ahora = ojos.pantalla(m, "confirmado")
+            if apoyado is None or ahora is None or ojos.boton_cambio(apoyado, ahora, mil) and ojos.boton_cambio(vista["foto"], ahora, mil):
+                return "la pantalla cambió mientras preguntaba; no toqué nada", None
+        previa = ojos.pantalla(m, "previa")
+        self.ultima = None
+        zona = ojos.zona_ventana(m, previa) if previa else None
+        foco = ojos.ventana_foco()[0]
+        if self.vigia.toco or not ojos.mouse_en(xy):  # lo último antes de tocar
+            motivo = MSG_TUYO.format(self.vigia.toco or "mouse")
+            if self.esperar_persona(motivo):
+                raise reglas.Retomar()
+            raise reglas.Frenado(motivo)
+        if ojos.accion(["ydotool", "click"] + (["--repeat", "2", "--next-delay", "80"] if doble else []) + ["0xC0"]) != 0:
+            return "no pude hacer el clic (¿está prendido ydotoold?)", None
+        return "", ojos.hizo_algo(previa, m, zona, foco, mil) if previa else None
+
+    def _teclado(self, vista, *argv):
+        if not self._mismo_foco(vista):
+            return "cambió la ventana; no escribí nada", None
+        if not vista["foco"]:  # sin ventana en foco no hay dónde teclear, y si aparece una en este rato no es la que vio la IA
+            return SIN_FOCO, None
+        foto = ojos.pantalla(vista["monitor"], "previa")
+        self.ultima = None
+        # A ciegas (la IA todavía no vio esta ventana) el paso tiene que notarse EN la ventana: un video o una terminal
+        # que escribe al lado no prueban que la tecla hizo algo.
+        zona = ojos.zona_ventana(vista["monitor"], foto) if foto and vista.get("ciego") else None
+        previa = lineas.miniatura(foto[2], foto[0], foto[1], zona=zona) if foto else None
+        # voz-manos vuelve a comprobar la ventana justo antes de teclear (VOZ_MANOS_FOCO): entre el control de arriba y su
+        # primera tecla pasan la captura y su arranque, y en ese rato otra ventana puede quedar al frente (una que se abre
+        # sola, un cartel). Sin eso el texto o el Enter caían ahí.
+        bien, dijo = self._correr("voz-manos", *argv, entorno={"VOZ_MANOS_FOCO": vista["foco"]})
+        if not bien:
+            return dijo, None
+        hacia = SCROLL.get(argv[1], 0) if argv[0] == "tecla" else 0
+        cambio = self._cambio(previa, vista, foto, hacia, zona)
+        if argv[0] == "tecla" and argv[1] in CARGAN and not (reglas.es_editor(vista) or reglas.RE_ENTER_SEGURO.search(vista.get("clase") or "")):
+            # Puede venir otra página desde la red (un navegador, una app web): la próxima mirada no arranca de esta
+            # muestra, espera de cero a que la pantalla se quede quieta. En un editor, una calculadora o Archivos no hace falta.
+            self.ultima = None
+        return "", cambio
+
+    def escribir(self, texto, vista):
+        return self._teclado(vista, "escribir", b64(texto))
+
+    def tecla(self, nombre, vista):
+        if nombre == "enter" and vista["mensajes"]:  # voz-manos muestra el mensaje y pregunta
+            with self.pausa():
+                motivo, cambio = self._teclado(vista, "tecla", nombre)
+            if motivo:
+                raise reglas.Frenado("No mandé nada.")
+            return motivo, cambio
+        motivo, cambio = self._teclado(vista, "tecla", nombre)
+        return motivo, None if nombre in ("copiar", "guardar") and cambio is False else cambio  # no siempre se ven
+
+
+def b64(texto):
+    return base64.urlsafe_b64encode(texto.encode("utf-8")).decode("ascii")
+
+
+def medida_jpeg(datos):
+    """(ancho, alto) de un JPEG, o None."""
+    i = 2
+    while datos[:2] == b"\xff\xd8" and i + 9 < len(datos) and datos[i] == 0xFF:
+        if 0xC0 <= datos[i + 1] <= 0xC3:
+            return int.from_bytes(datos[i + 7:i + 9], "big"), int.from_bytes(datos[i + 5:i + 7], "big")
+        i += 2 + int.from_bytes(datos[i + 2:i + 4], "big")
+    return None
+
+
+# ------------------------------------------------------------------ la IA
+
+class Flujo:
+    """Los pasos de un turno según llegan: cada línea completa sale en cuanto la IA la termina. Si el turno se corta antes,
+    cerrar() espera lo que quedó de la respuesta (para cobrarlo) y no ejecuta nada de eso."""
+
+    def __init__(self, cola, hilo, primero, parado):
+        self.cola, self.hilo, self.pendientes, self.parado = cola, hilo, [primero], parado
+        self.usd, self.terminado = 0.0, False
+        self.espero = 0.0  # cuánto esperó cerrar() a que la IA terminara de escribir
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.terminado or self.parado.is_set():  # cortado: lo que haya llegado o llegue no se entrega (se cobra en cerrar())
+            raise StopIteration
+        kind, val = self.pendientes.pop(0) if self.pendientes else self.cola.get()
+        if kind == "paso":
+            return val
+        self.terminado = True
+        if kind == "fin":
+            self.usd = val
+            raise StopIteration
+        raise _falla(val)
+
+    def parar(self):
+        """Corta el turno sin esperar a la IA: lo que siga escribiendo no se ejecuta. El costo se pide después con cerrar(),
+        mientras tanto se puede ir mirando la pantalla; antes de volver a consultar a la IA hay que llamar a cerrar()."""
+        self.parado.set()
+
+    def cerrar(self):
+        """El costo total de este turno. Idempotente. No ejecuta los pasos que quedan."""
+        self.parado.set()
+        t0, faltaba = time.monotonic(), not self.terminado
+        while not self.terminado and time.monotonic() - t0 < 40:
+            try:
+                kind, val = self.cola.get(timeout=1)
+            except queue.Empty:
+                continue
+            if kind == "fin":
+                self.usd = val
+                self.terminado = True
+            elif kind == "error":
+                self.terminado = True
+        if faltaba:
+            self.espero = time.monotonic() - t0
+        return self.usd
+
+
+def _falla(e):
+    """El error de la IA como FallaIA (con la espera si la red o la API lo piden)."""
+    import voz_llm
+    if isinstance(e, voz_llm.FaltaKey):
+        return reglas.FallaIA(str(e))
+    if isinstance(e, voz_llm.ErrorCuenta):      # clave, saldo o límite: que la persona sepa qué hacer
+        return reglas.FallaIA(str(e), reglas.web.espera_de(str(e)))
+    if isinstance(e, (voz_llm.ErrorRed, voz_llm.ErrorAPI)):
+        print(f"[ia] {e}", file=sys.stderr)
+        return reglas.FallaIA("La IA no respondió, así que frené.", reglas.web.espera_de(str(e), isinstance(e, voz_llm.ErrorRed)))
+    return reglas.FallaIA("La IA no respondió, así que frené.")
+
+
+def ia_deepseek():
+    """La configuración de DeepSeek si está elegida y tiene clave; si no, None (la IA normal de Lexa)."""
+    if not os.path.exists(CON_DEEPSEEK):
+        return None
+    with contextlib.suppress(OSError), open(CLAVE_DEEPSEEK, encoding="utf-8") as f:
+        if clave := f.read().strip():
+            return {"proveedor": "compatible", "key": clave, "modelo": "deepseek-flash", "url": "https://api.deepseek.com"}
+    return None
+
+
+def elegir_ia(cual):
+    if cual == "deepseek":
+        if not os.path.exists(CLAVE_DEEPSEEK):
+            import getpass
+            clave = getpass.getpass("Clave de DeepSeek (no se ve al pegarla): ").strip()
+            if not clave:
+                print("Sin clave no cambio nada.")
+                return 1
+            os.makedirs(os.path.dirname(CLAVE_DEEPSEEK), mode=0o700, exist_ok=True)
+            with os.fdopen(os.open(CLAVE_DEEPSEEK, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+                f.write(clave + "\n")
+        os.makedirs(DIR, mode=0o700, exist_ok=True)
+        open(CON_DEEPSEEK, "w").close()
+    elif cual in ("normal", "borrar"):
+        quitar(CON_DEEPSEEK)
+        if cual == "borrar":
+            quitar(CLAVE_DEEPSEEK)
+    elif cual:
+        print("uso: voz-escritorio ia deepseek|normal|borrar", file=sys.stderr)
+        return 2
+    print("La pantalla la mira:", "DeepSeek" if ia_deepseek() else "la IA normal de Lexa")
+    return 0
+
+
+def ultimos_pasos(pasos, cortada, clasico):
+    """Los pasos del último renglón de la respuesta. cortada: la IA llegó al tope de largo y ese renglón quedó por la mitad.
+    Un texto se escribe hasta donde llegó y se avisa (la IA sigue desde ahí); cualquier otra orden a medias no se hace
+    (un `LISTO` con la frase cortada, una caja con un número de menos). En modo clásico queda como siempre."""
+    if not cortada or not pasos:
+        return pasos
+    ultimo = pasos[-1]
+    if ultimo.get("tipo") == "escribir":
+        return [*pasos[:-1], {**ultimo, "cortado": True}]
+    if clasico or ultimo.get("tipo") == "invalido":
+        return pasos
+    return [*pasos[:-1], {"tipo": "invalido", "texto": "(la respuesta se cortó por larga en la mitad de una orden)"}]
+
+
+def ia_real(mensaje, imagen, fuerte):
+    """El modelo barato mira siempre; el de visión (caro) solo si el paso anterior no salió. Devuelve los pasos en streaming:
+    cada línea completa sale apenas la IA la termina (ver voz_escritorio_lineas)."""
+    import voz_llm
+    if not voz_llm.permitir("escritorio"):
+        raise reglas.FallaIA(voz_llm.MSG_SIN_MEDIR if voz_llm.medicion_fallo else voz_llm.MSG_TOPE)
+    medida = re.search(r"CAPTURA: (\d+)x(\d+)", mensaje)
+    ancho, alto = (int(n) for n in medida.groups()) if medida else (1, 1)
+    contenido = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                              "data": base64.standard_b64encode(imagen).decode("ascii")}},
+                 {"type": "text", "text": mensaje}]
+    parseador = lineas.Lineas(ancho, alto, estricto=not MODO_CLASICO)
+    cola, parado, salio = queue.Queue(), threading.Event(), []
+
+    def al_texto(pedazo):
+        if not parado.is_set():  # ya se cortó el turno: lo que sigue no se ejecuta
+            for paso in parseador.alimentar(pedazo):
+                salio.append(1)
+                cola.put(("paso", paso))
+
+    def consultar():
+        return voz_llm.consultar(reglas.SISTEMA_CLASICO if MODO_CLASICO else reglas.SISTEMA, [{"role": "user", "content": contenido}],
+                                 modelo=voz_llm.modelo_vision() if fuerte else voz_llm.modelo_rapido(),
+                                 max_tokens=800, sin_pensar=True, timeout=30, nivel=2, al_texto=al_texto)
+
+    def pedir():
+        nonlocal parseador
+        try:
+            r, otra = None, None if fuerte else ia_deepseek()  # si un paso no salió, mira la de visión de siempre
+            if otra:
+                try:
+                    with voz_llm.usar_ia(otra):
+                        r = consultar()
+                except (voz_llm.ErrorAPI, voz_llm.ErrorRed) as e:
+                    if salio or parado.is_set():  # ya mandó pasos: no se empieza de nuevo
+                        raise
+                    print(f"[ia] DeepSeek no respondió ({type(e).__name__}); sigue la normal", file=sys.stderr)
+                    parseador = lineas.Lineas(ancho, alto, estricto=not MODO_CLASICO)
+            r = r or consultar()
+            for paso in ultimos_pasos(parseador.cerrar(), (r.get("raw") or {}).get("stop_reason") == "max_tokens", MODO_CLASICO):
+                cola.put(("paso", paso))
+            u, usd = r["uso"], 0.0
+            if voz_llm.proveedor_activo() != "ollama":
+                usd = voz_llm._gasto_mod().calcular_usd(r["modelo"], u["input_tokens"], u["output_tokens"], u["cache_write_tokens"],
+                                                        u["cache_read_tokens"], estimar_si_falta=True) or 0.0
+            print(f"[ia] {r['modelo']} {u['input_tokens'] + u['cache_read_tokens'] + u['cache_write_tokens']}+{u['output_tokens']} "
+                  f"tokens, USD {usd:.5f}, {parseador.descartadas} líneas que no eran comandos", file=sys.stderr)
+            cola.put(("fin", usd))
+        except BaseException as e:  # lo que sea: se reporta al que espera el primer paso
+            cola.put(("error", e))
+
+    hilo = threading.Thread(target=pedir, daemon=True)
+    hilo.start()
+    primero = cola.get()  # la primera línea, o el fin o el error: ahí la espera de la red se puede reintentar
+    if primero[0] == "error":
+        raise _falla(primero[1])
+    return Flujo(cola, hilo, primero, parado), 0.0
+
+
+def ia_guion(ruta):
+    with open(ruta, encoding="utf-8") as f:
+        turnos = iter(json.load(f))
+    return lambda mensaje, imagen, fuerte: (next(turnos, []), 0.0)
+
+
+# ------------------------------------------------------------------ tareas
+
+_RE_ABRI = re.compile(r"\s*(?:abr[ií](?:me|r)?|abre|open)\s+(?:(?:el|la|the)\s+)?(?P<app>[^,;]+?)\s*(?:,|;|\s(?:y|and|then|despu[eé]s|luego)\s)", re.I)
+
+
+def marcar_ocupado(si_libre=False):
+    """Deja el pid para que «Lexa, pará» llegue acá. si_libre: solo si no hay otra tarea viva marcada."""
+    if si_libre and ocupado():
+        return
+    with open(OCUPADO, "w", encoding="utf-8") as f:
+        f.write(str(os.getpid()))
+
+
+def soltar_ocupado():
+    with contextlib.suppress(OSError, ValueError), open(OCUPADO, encoding="utf-8") as f:
+        if int(f.read()) != os.getpid():
+            return
+    quitar(OCUPADO)
+
+
+_RE_EN_ARCHIVOS = re.compile(r"^\s*(?:abr[ií](?:me|r)?|abre|en|us[aá](?:ndo)?|desde)\s+(?:el\s+)?(?:dolphin|explorador(?:\s+de\s+archivos)?|"
+                             r"(?:gestor\s+de\s+)?archivos)\s*[,;]?\s*(?:y\s+)?", re.I)
+_RE_IR_A = re.compile(r"^\s*(?:and[aá]|ir|entr[aá]|ve|and[aá]te)\s+a\s+(?:la\s+carpeta\s+(?:de\s+)?|mis?\s+)?(?P<d>[^,;]+?)\s*(?:,|;|\s+y\s+)\s*",
+                     re.I)
+
+
+def orden_local(pedido):
+    """El comando local que ya hace el pedido sin mirar la pantalla (0 USD, al instante), o None.
+    "abrí Dolphin, andá a Descargas y creá una carpeta que se llame X" -> voz-carpetas crear X descargas.
+    "abrí Dolphin, andá a Documentos y decime cuántas carpetas hay" -> voz-carpetas contar Documentos carpetas."""
+    t = _RE_EN_ARCHIVOS.sub("", pedido or "", count=1)
+    donde = None
+    m = _RE_IR_A.match(t)
+    if m:
+        donde, t = m.group("d").strip(), t[m.end():]
+    m = re.match(r"[\s¿¡]*(?:(?:dec[ií]|dime|contame)(?:me)?\s+)?(?:cu[aá]nt[oa]s|el\s+n[uú]mero\s+de)\s+(?P<q>carpetas|archivos|cosas)"
+                 r"(?:\s+(?:hay|tiene|tengo))?(?:\s+(?:en|dentro\s+de)\s+(?:la\s+carpeta\s+(?:de\s+)?|mis?\s+)?(?P<d>[^,;?]+?))?\s*[?.!]*\s*$", t, re.I)
+    if m:
+        donde = (m.group("d") or donde or "").strip()
+        que = {"carpetas": "carpetas", "archivos": "archivos"}.get(m.group("q").lower(), "todo")
+        return f"voz-carpetas contar {shlex.quote(donde) if donde else '-'} {que}"
+    if not re.match(r"\s*(?:cre[aá]|hac[eé]|arm[aá])(?:me)?\s+(?:una\s+)?carpeta", t, re.I):
+        return None
+    if donde and not re.search(r"\s(?:en|dentro\s+de|in)\s+(?:la\s+carpeta\s+(?:de\s+)?|mis?\s+)?\S+\s*$", t, re.I):
+        t += f" en {donde}"
+    try:
+        import voz_clave
+        r = voz_clave.pedido_crear_carpeta(re.sub(r"^\W+", "", voz_clave.normalizar(t)), t)
+    except Exception as e:  # sin la orden local, sigue la IA como siempre
+        print(f"[escritorio] orden local: {type(e).__name__}: {e}", file=sys.stderr)
+        return None
+    return r[1] if r else None
+
+
+def hacer(pedido, receta=None, sola=False):
+    """Espera su turno en la fila de las manos (voz_fila) y hace el pedido. Nada se rechaza por estar ocupado.
+    Lo que una orden local ya sabe hacer (crear una carpeta) no espera ni mira la pantalla.
+    sola: la tarea arrancó por voz sin «encargate de…»: solo calculadora o editor de texto (reglas.fuera_de_sola)."""
+    for ruta in (RUN, DIR):
+        os.makedirs(ruta, mode=0o700, exist_ok=True)
+    local = None if receta or sola else orden_local(pedido)
+    if local:
+        print(f"[escritorio] sin IA: {local}", file=sys.stderr)
+        return subprocess.call(shlex.split(local))
+    if ojos.sin_hyprland():
+        avisar(ojos.MSG_SOLO_HYPRLAND)
+        return 1
+    quitar(FRENO)
+    marcar_ocupado(si_libre=True)
+    try:
+        with voz_fila.turno("escritorio", pedido, avisar, frenado=lambda: os.path.exists(FRENO)):
+            return _hacer(pedido, receta, sola)
+    except voz_fila.Cancelado as e:
+        avisar(str(e))
+        return 1
+    finally:
+        soltar_ocupado()
+
+
+def calentar():
+    """Abre la conexión con la IA en otro hilo mientras el piloto arranca y mira la pantalla (~0,1 a 0,2 s que antes
+    esperaba la primera consulta). Devuelve cómo esperar a que termine: la conexión no se puede usar desde dos hilos."""
+    def abrir():
+        with contextlib.suppress(Exception):  # si no se puede, la abre la primera consulta como siempre
+            import voz_llm
+            voz_llm.calentar_conexion()
+    hilo = threading.Thread(target=abrir, daemon=True)
+    hilo.start()
+    return hilo.join
+
+
+def _hacer(pedido, receta=None, sola=False):
+    global MODO_CLASICO
+    sola = sola or bool(receta and receta.get("sola"))  # la marca viaja con la receta, la llame quien la llame
+    quitar(FRENO)
+    marcar_ocupado()
+    escribir_json(ULTIMO, {"pedido": pedido, **({"sola": True} if sola else {})})
+    t0 = time.monotonic()
+    pc = None
+    try:
+        MODO_CLASICO = os.path.exists(CLASICO)
+        if not MUDO:
+            lectura_rapida()
+        # Antes acá se esperaba 1,2 s a que leyeras el cartel «Voy…» y 0,3 s a que se cerrara, pero los avisos de Lexa ya no
+        # dibujan cartel (van al panel de charla): era 1,5 s sin hacer nada en cada tarea.
+        avisar("Voy. Tocá una tecla o decí «Lexa, pará» para frenarme.", 2)
+        pc, antes = Compu(), []
+        pedida = receta
+        # La receta pedida si cabe en los turnos de una tarea; si no hay, lo mismo que ya salió bien dos veces igual: sin IA
+        # (si falla, sigue la IA).
+        # Una tarea «sola» no repite por su cuenta nada guardado: pudo salir de una tarea pedida con la frase, con otros
+        # permisos. Solo vale la receta que se pidió por su nombre y que nació de una tarea «sola» (main): se repite con el
+        # mismo límite, paso por paso.
+        if sola:
+            receta = pedida if pedida and reglas.receta_cabe(pedida) else None
+        else:
+            receta = reglas.receta_elegida(receta, pedido, tareas_previas)
+        if pedida and receta is not pedida:
+            print("[receta] tiene más tandas que turnos una tarea: la hace la IA", file=sys.stderr)
+        guion = os.environ.get("VOZ_ESCRITORIO_GUION")
+        ia = ia_guion(guion) if guion else ia_real
+        if not guion and not receta and not MUDO and not ia_deepseek():
+            lista = calentar()
+            ia = lambda *a, ia=ia: (lista(), ia(*a))[1]
+        if not MUDO:
+            pc.soltar()
+        m = _RE_ABRI.match(pedido)
+        if m and sola and reglas.fuera_de_sola("abrir", {}, m.group("app"), {}, pc.id_de_app(m.group("app"))):
+            m = None  # sin «encargate de…» solo se abre la calculadora o el editor de texto; lo demás lo decide el bucle
+        if m and not receta and pc.app_exacta(m.group("app")):  # "abrí Kate y...": el primer paso no necesita IA
+            motivo = pc.abrir(m.group("app"))
+            antes = [f"abriste {m.group('app')}" + (f" → {motivo}" if motivo else "")]
+        correr = lambda ia, antes: reglas.correr(pedido, pc, ia, confirmar, hoy=time.strftime("%Y-%m-%d %H:%M"),
+                                                 frenado=lambda: os.path.exists(FRENO), hecho_antes=antes, clasico=MODO_CLASICO,
+                                                 sola=sola)
+        if receta:
+            final = receta.get("texto_final") or (f"Listo, hice «{receta.get('nombre', 'la receta')}»."
+                                                  + (f" Dice: «{receta['evidencia'][:90]}»." if 0 < len(receta.get("evidencia") or "") <= 90 else ""))
+            r = correr(reglas.repetidor(receta, final), [])
+            if r["estado"] == "listo" and receta.get("automatica"):
+                r["repetida"] = True
+            if r["estado"] == "error" and r["texto"].startswith(reglas.ROTA):
+                print(f"[receta] {r['texto']}", file=sys.stderr)
+                avisar("No salió igual que antes. Sigo con la IA." if receta.get("automatica") else "La receta no salió como antes. Sigo con la IA.")
+                r = correr(ia, ["probaste una receta guardada y falló: la pantalla puede estar a medias"])
+                r["receta_rota"] = True
+        else:
+            r = correr(ia, antes)
+            if antes and "→" not in antes[0] and m:   # el "abrí X" de arranque no pasó por la IA: queda para la receta
+                r["pasos"].insert(0, {"tipo": "abrir", "app": "", "que": antes[0], "t": 0, "texto": m.group("app")})
+    except Exception as e:
+        print(f"[escritorio] {type(e).__name__}: {e}", file=sys.stderr)
+        r = {"estado": "error", "texto": "Algo falló y frené.", "usd": 0.0, "turnos": 0, "pasos": []}
+    finally:
+        soltar_ocupado()
+    r["segundos"] = round(time.monotonic() - t0, 1)
+    if pc is not None:
+        with contextlib.suppress(Exception):  # una nota para ir más rápido la próxima vez: si falla no cambia nada
+            pc.anotar_unicas()
+    with os.fdopen(os.open(TAREAS, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as f:
+        f.write(json.dumps({"fecha": time.strftime("%F %T"), "pedido": pedido, "ia": "deepseek" if ia_deepseek() else "normal",
+                            "modo": "clasico" if MODO_CLASICO else "rapido", **({"sola": True} if sola else {}), **r},
+                           ensure_ascii=False) + "\n")
+    escribir_json(ULTIMO, {"pedido": pedido, "espera": r["estado"] in ("necesito", "frenado"), "t": time.time(),
+                           **({"sola": True} if sola else {})})
+    avisar(r["texto"], 12)
+    hablar(r["texto"])
+    primera = (r.get("medidas") or [{}])[0].get("desde_pedido_s", "-")
+    print(f"[{r['estado']}] {r['turnos']} miradas, {r['segundos']} s, primera acción a los {primera} s, USD {r['usd']:.5f}")
+    return 0 if r["estado"] == "listo" else 1
+
+
+def tareas_previas():
+    """Todas las tareas guardadas (las líneas rotas se saltean)."""
+    filas = []
+    with contextlib.suppress(OSError), open(TAREAS, encoding="utf-8") as f:
+        for l in f:
+            with contextlib.suppress(ValueError):
+                if l.strip() and isinstance(t := json.loads(l), dict):
+                    filas.append(t)
+    return filas
+
+
+def gasto():
+    filas = tareas_previas()
+    for t in filas[-10:]:
+        print(f"{t['fecha']}  {t['estado']:<9} USD {t['usd']:.5f}  {t['turnos']:>2} miradas  {t['segundos']:>5} s  {t['pedido'][:60]}")
+    print(f"Total: {len(filas)} tareas, USD {sum(t['usd'] for t in filas):.4f}")
+    return 0
+
+
+def main(a):
+    cmd, resto = (a[0] if a else ""), " ".join(a[1:]).strip()
+    if resto.startswith("b64:"):
+        resto = base64.urlsafe_b64decode(resto[4:].encode("ascii")).decode("utf-8").strip()
+    if cmd == "hacer" and resto:
+        return hacer(resto)
+    if cmd == "sola" and resto:  # lo que arrancó por voz sin «encargate de…»: solo calculadora o editor de texto
+        return hacer(resto, sola=True)
+    if cmd == "seguir":
+        try:
+            with open(ULTIMO, encoding="utf-8") as f:
+                ultimo = json.load(f)
+            return hacer(ultimo["pedido"], sola=bool(ultimo.get("sola")))  # «seguí» no le da más permisos a una tarea «sola»
+        except (OSError, ValueError, KeyError):
+            avisar("No tengo ningún pedido para seguir.")
+            return 1
+    if cmd == "receta":
+        import voz_recetas
+        receta = voz_recetas.buscar(resto)
+        if not receta or receta.get("tipo") != "escritorio":
+            avisar("No tengo esa receta.")
+            return 1
+        # Una receta que nació de una tarea «sola» se repite con ese límite: si se rompe y sigue la IA, no gana permisos.
+        return hacer(receta.get("pedido") or resto, receta, sola=bool(receta.get("sola")))
+    if cmd == "parar":  # frena todo: esta tarea, la del navegador y la fila
+        habia = voz_fila.frenar_todo()
+        if habia:
+            voz_aviso.cerrar("lexa-escritorio")
+        avisar("Freno." if habia else "No estaba haciendo nada en la compu.")
+        return 0
+    if cmd in ("prender", "apagar"):
+        os.makedirs(DIR, mode=0o700, exist_ok=True)
+        open(PRENDIDO, "w").close() if cmd == "prender" else quitar(PRENDIDO)
+        print(f"Piloto de escritorio por voz {'prendido' if cmd == 'prender' else 'apagado'}.")
+        return 0
+    if cmd == "estado":
+        n = len(Vigia().aparatos)
+        print("Por voz:", "prendido" if os.path.exists(PRENDIDO) else "apagado")
+        print("Ahora:", "trabajando" if ocupado() else "quieto")
+        print("Frena si tocás el teclado:", "sí" if n else "no, solo el mouse (falta el grupo input)")
+        return 0
+    if cmd == "ia":
+        return elegir_ia(resto)
+    if cmd == "modo":
+        if resto in ("rapido", "rápido", "clasico", "clásico"):
+            os.makedirs(DIR, mode=0o700, exist_ok=True)
+            quitar(CLASICO) if resto.startswith("r") else open(CLASICO, "w").close()
+        elif resto:
+            print("uso: voz-escritorio modo rapido|clasico", file=sys.stderr)
+            return 2
+        print("Modo del piloto:", "clásico (una mirada por cada cosa)" if os.path.exists(CLASICO)
+              else "rápido (más pasos por mirada)")
+        return 0
+    if cmd == "gasto":
+        return gasto()
+    print("uso: voz-escritorio hacer PEDIDO | sola PEDIDO | seguir | parar | gasto | prender | apagar | estado | ia | modo", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

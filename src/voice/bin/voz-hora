@@ -1,0 +1,6 @@
+#!/bin/sh
+# "qué hora es": la hora de la compu, sin IA. Con F12 sale escrita (voz-hablar respeta VOZ_SIN_VOZ).
+# En inglés si preguntaron en inglés (VOZ_IDIOMA; sin eso, el idioma de la app).
+ID=${VOZ_IDIOMA:-$(python3 "$(dirname "$(readlink -f "$0")")/voz_idioma.py" ui 2>/dev/null)}
+[ "$ID" = en ] && exec voz-hablar "It's $(LC_ALL=C date '+%-I:%M %p')."
+exec voz-hablar "Son las $(date +%H:%M)."
