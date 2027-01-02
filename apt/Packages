@@ -1,0 +1,86 @@
+Package: lexa
+Version: 1.11.2
+Architecture: all
+Maintainer: Vurix Research <282371509+vurix-research@users.noreply.github.com>
+Installed-Size: 2960
+Depends: bash, python3, curl | wget
+Filename: ./lexa_1.11.2_all.deb
+Size: 2780510
+MD5sum: f36a22710d68a5a2d42aee7dd0060784
+SHA1: 969294bd42d5f69e23a2c6eca35295b2e870baf1
+SHA256: f9f7dcc4ee40d04517119937f7a44f7a28b8018bc105f3b7461e03fa60cfc263
+Section: utils
+Priority: optional
+Homepage: https://github.com/vurix-research/lexa-linux
+Description: Lexa, asistente de voz local y privado
+ Dictado por voz, notas de llamadas y asistente.
+ .
+ Después de instalar: abrí «Lexa Agent» desde el menú de aplicaciones. La
+ primera vez termina de prepararse sola (5 a 20 minutos, con internet).
+ .
+ After installing: open "Lexa Agent" from the applications menu. The first
+ time it finishes setting itself up (5 to 20 minutes, needs internet).
+
+Package: lexa
+Version: 1.12.0
+Architecture: all
+Maintainer: Vurix Research <282371509+vurix-research@users.noreply.github.com>
+Installed-Size: 3008
+Depends: bash, python3, curl | wget
+Filename: ./lexa_1.12.0_all.deb
+Size: 2829582
+MD5sum: f3d4fdc335756dcf2abe7450a2517c24
+SHA1: 4ff28648cbfe3769d9ccece12df1bd822f49d0a7
+SHA256: 810005142651ffe75852547f372230a990a1ac22e821fbc4e0643aeb9a1c73b2
+Section: utils
+Priority: optional
+Homepage: https://github.com/vurix-research/lexa-linux
+Description: Local and private voice assistant: dictation, voice commands and meeting notes
+ After installing: open "Lexa Agent" from the applications menu. The first
+ time it finishes setting itself up (5 to 20 minutes, needs internet).
+ .
+ Después de instalar: abrí «Lexa Agent» desde el menú de aplicaciones. La
+ primera vez termina de prepararse sola (5 a 20 minutos, con internet).
+
+Package: lexa
+Version: 1.12.1
+Architecture: all
+Maintainer: Vurix Research <282371509+vurix-research@users.noreply.github.com>
+Installed-Size: 3008
+Depends: bash, python3, curl | wget
+Filename: ./lexa_1.12.1_all.deb
+Size: 2828364
+MD5sum: e5d34252b59a8a0521a6dc5d98e04c60
+SHA1: 19fcdd92ba02544d6ae7b9783ad227555284db28
+SHA256: 86ea18688b772d5e1092536fe2ef15dfc4fc77a0c6b21983aee7226181450f66
+Section: utils
+Priority: optional
+Homepage: https://github.com/vurix-research/lexa-linux
+Description: Local and private voice assistant: dictation, voice commands and meeting notes
+ After installing: open "Lexa Agent" from the applications menu. The first
+ time it finishes setting itself up (5 to 20 minutes, needs internet).
+ .
+ Después de instalar: abrí «Lexa Agent» desde el menú de aplicaciones. La
+ primera vez termina de prepararse sola (5 a 20 minutos, con internet).
+
+Package: lexa
+Version: 1.12.2
+Architecture: all
+Maintainer: Vurix Research <282371509+vurix-research@users.noreply.github.com>
+Installed-Size: 3008
+Depends: bash, python3, curl | wget
+Filename: ./lexa_1.12.2_all.deb
+Size: 2827660
+MD5sum: eaa74e515e8eb93b264a6ba37b6fd085
+SHA1: fa6d4ed484047025c384a6e1ef3d8d689bda82a4
+SHA256: 2773f869b2fb74182a78fbdadf480cb33ade98fa0fa27d226065bda072c7e997
+Section: utils
+Priority: optional
+Homepage: https://github.com/vurix-research/lexa-linux
+Description: Local and private voice assistant: dictation, voice commands and meeting notes
+ After installing: open "Lexa Agent" from the applications menu. The first
+ time it finishes setting itself up (5 to 20 minutes, needs internet).
+ .
+ Después de instalar: abrí «Lexa Agent» desde el menú de aplicaciones. La
+ primera vez termina de prepararse sola (5 a 20 minutos, con internet).
+
